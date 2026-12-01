@@ -201,6 +201,11 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const anchor = useRef<string | null>(null);
   const drag = useRef<{ add: boolean; base: Set<string> } | null>(null);
+  // Latest diff text and freshness, readable after an await.
+  const textRef = useRef<string | null>(null);
+  textRef.current = text;
+  const freshRef = useRef(false);
+  freshRef.current = fresh;
 
   // Working-tree diffs are re-read whenever the repository state refreshes.
   // Every re-read clears the selection: positions only mean something for
@@ -333,6 +338,7 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
   const apply = async (mode: Mode, targets: { hunk: Hunk; lines: number[] | null }[], what: string) => {
     if (!targets.length || locked) return;
     if (mode === 'discard') {
+      const shown = textRef.current;
       const ok = await ctx.ask({
         title: `Discard ${what} in ${spec.path}?`,
         message: 'The changes are removed from the working tree. This cannot be undone.',
@@ -340,6 +346,13 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
         danger: true,
       });
       if (!ok) return;
+      // The positions were picked from the diff as it was when the dialog
+      // opened; if it was re-read with different content since, they could
+      // name other lines, and a discard cannot be undone.
+      if (!freshRef.current || textRef.current !== shown) {
+        ctx.toast('The file changed while the dialog was open. Nothing was discarded; pick the changes again.', 'error');
+        return;
+      }
     }
     setActing(true);
     setSelected(new Set());

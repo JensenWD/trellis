@@ -118,6 +118,11 @@ export default async function ({ page, port, work, check }) {
   check(await page.locator('.diff .hunk-actions').count() === 0 && await page.locator('.diff tr.pick').count() === 0, 'renamed file: no hunk or line actions');
   check(await page.locator('.diff header button:text-is("Stage file")').count() === 1, 'renamed file still has Stage file');
 
+  // A discard confirmed after the file changed does nothing.
+  await page.click('.diff button[aria-label="Close diff"]');
+  await fileRow('Unstaged', 'README.md').click();
+  await staleDiscard({ page, work, check, refresh });
+
   // Drag-select a range in README (unstaged, tracked).
   await page.click('.diff button[aria-label="Close diff"]');
   await fileRow('Unstaged', 'README.md').click();
@@ -146,4 +151,21 @@ export async function split({ page, check }) {
   check((await page.locator('.diff td.ln.add.sel').count()) === 1, 'split: one click selects one added line');
   await page.locator('.diff td.ln.del.pick').first().click();
   check((await page.locator('.diff td.ln.sel').count()) === 2, 'split: removed lines are picked on the left');
+}
+
+/** A discard confirmed after the file changed underneath does nothing. */
+export async function staleDiscard({ page, work, check, refresh }) {
+  await page.waitForSelector('.diff tr.dl.add');
+  await page.locator('.diff tr.dl.add td.ln').first().click();
+  await page.click('.diff header button:has-text("Discard 1 line")');
+  await page.waitForSelector('.dialog');
+  // Same number of lines, different content: the hunk header would not change.
+  const before = fs.readFileSync(`${work}/README.md`, 'utf8');
+  const edited = before.replace('Edited but not staged.', 'Edited, and changed again!');
+  fs.writeFileSync(`${work}/README.md`, edited);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForTimeout(600);
+  await page.click('.dialog button[type=submit]');
+  await page.waitForSelector('.toast.error:has-text("Nothing was discarded")');
+  check(fs.readFileSync(`${work}/README.md`, 'utf8') === edited, 'stale discard refused, file untouched');
 }
