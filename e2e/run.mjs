@@ -1,0 +1,83 @@
+// Browser tests: each test file gets a fresh fixture repository and its own
+// dev server, and is driven in headless Chrome.
+//
+//   pnpm e2e                 # every test
+//   pnpm e2e conflicts       # tests whose file name contains "conflicts"
+//
+// Needs Google Chrome (or set TRELLIS_CHROME to a Chromium-based browser).
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+import { checker } from './lib.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.dirname(here);
+const server = path.join(root, 'target/debug/trellis-devserver');
+const chrome =
+  process.env.TRELLIS_CHROME ??
+  {
+    darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    linux: '/usr/bin/google-chrome',
+    win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  }[process.platform];
+
+const filter = process.argv[2] ?? '';
+const tests = fs
+  .readdirSync(here)
+  .filter((f) => f.endsWith('.test.mjs') && f.includes(filter))
+  .sort();
+
+function startServer(port, fixture) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(server, ['--port', String(port), '--fixture', fixture, '--dist', path.join(root, 'dist')], {
+      cwd: root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    const onData = (d) => {
+      out += d;
+      const m = /\?repo=(.+)/.exec(out);
+      if (m) resolve({ child, work: m[1].trim() });
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', (d) => (out += d));
+    child.on('exit', (code) => reject(new Error(`dev server exited (${code}): ${out}`)));
+  });
+}
+
+let failed = 0;
+let port = 5400 + Math.floor(Math.random() * 400);
+const browser = await chromium.launch({ executablePath: chrome, headless: true });
+for (const file of tests) {
+  console.log(`\n${file}`);
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'trellis-e2e-'));
+  const { child, work } = await startServer(++port, fixture);
+  const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => m.type() === 'error' && !m.text().startsWith('Failed to load resource') && errors.push(m.text()));
+  page.on('response', (r) => r.status() >= 400 && !r.url().endsWith('/favicon.ico') && errors.push(`HTTP ${r.status()} ${r.url()}`));
+  page.on('dialog', (d) => {
+    errors.push(`unexpected native dialog: ${d.message()}`);
+    void d.dismiss();
+  });
+  const { check, failures } = checker();
+  try {
+    const test = await import(path.join(here, file));
+    await test.default({ page, port, work, check });
+  } catch (e) {
+    check(false, `threw: ${e.stack ?? e}`);
+  }
+  check(errors.length === 0, 'no page errors', errors);
+  failed += failures();
+  await context.close();
+  child.kill();
+  fs.rmSync(fixture, { recursive: true, force: true });
+}
+await browser.close();
+console.log(failed ? `\n${failed} check(s) failed` : `\nAll ${tests.length} browser test file(s) passed`);
+process.exitCode = failed ? 1 : 0;

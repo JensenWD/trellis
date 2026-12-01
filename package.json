@@ -11,20 +11,24 @@
     "vite:build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "cargo test -p trellis-core",
-    "devserver": "vite build && cargo run -p trellis-devserver --"
+    "devserver": "vite build && cargo run -p trellis-devserver --",
+    "e2e": "vite build && cargo build -q -p trellis-devserver && node e2e/run.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "lucide-react": "^1.85.0",
+    "prismjs": "1.30.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",
+    "@types/prismjs": "1.26.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "playwright-core": "1.49.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
   }

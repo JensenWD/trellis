@@ -611,6 +611,13 @@ fn commit_details_and_diffs() {
     assert!(read::diff(&f.work, "unstaged", "README.md", None, None, None).unwrap().contains("+Edited but not staged."));
     assert!(read::diff(&f.work, "untracked", "notes.txt", None, None, None).unwrap().contains("+remember to write tests"));
 
+    // The markup fixture diff pairs a removed and an added line full of markup.
+    let bump = s.rows.iter().find(|r| r.subject == "Bump app to v2").unwrap();
+    let detail = read::commit_detail(&f.work, &bump.id).unwrap();
+    let page = read::diff(&f.work, "commit", "web/page.html", None, Some(&bump.id), Some(&detail.parents[0])).unwrap();
+    let body: Vec<&str> = page.lines().filter(|l| l.starts_with('-') || l.starts_with('+')).filter(|l| !l.starts_with("---") && !l.starts_with("+++")).collect();
+    assert_eq!(body, vec![format!("-{}", fixture::PAGE_V1.lines().nth(1).unwrap()), format!("+{}", fixture::PAGE_V2.lines().nth(1).unwrap())]);
+
     let stash = read::commit_detail(&f.work, &s.stashes[0].sha).unwrap();
     assert!(!stash.message.is_empty());
     assert!(read::resolve(&f.dir).is_err());

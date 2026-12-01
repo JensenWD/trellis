@@ -1168,6 +1168,173 @@ h2 {
   background: rgba(242, 118, 126, 0.26);
 }
 
+/* Side-by-side layout: cells carry the add/del colouring. */
+.diff table.split {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 0;
+}
+
+.diff table.split col.col-ln {
+  width: 52px;
+}
+
+.diff table.split col.col-sign {
+  width: 24px;
+}
+
+.diff table.split td.code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff tr.sl td:nth-child(4) {
+  border-left: 1px solid var(--border);
+}
+
+.diff td.add {
+  background: rgba(122, 217, 143, 0.13);
+}
+
+.diff td.del {
+  background: rgba(242, 118, 126, 0.13);
+}
+
+.diff td.sign.add {
+  color: var(--add);
+}
+
+.diff td.sign.del {
+  color: var(--del);
+}
+
+.diff td.filler {
+  background: repeating-linear-gradient(-45deg, transparent 0 5px, rgba(255, 255, 255, 0.025) 5px 10px);
+}
+
+.diff td.pick.ln,
+.diff td.pick.sign {
+  cursor: pointer;
+}
+
+.diff tr.sl td.pick.ln:hover,
+.diff tr.sl td.pick.sign:hover {
+  color: var(--text);
+}
+
+.diff td.ln.sel,
+.diff td.sign.sel {
+  background: rgba(94, 234, 212, 0.28);
+  color: var(--text);
+}
+
+.diff td.code.add.sel {
+  background: rgba(122, 217, 143, 0.26);
+}
+
+.diff td.code.del.sel {
+  background: rgba(242, 118, 126, 0.26);
+}
+
+/* Word-level changes inside a paired removed/added line. */
+.dl.add .wd,
+td.add .wd {
+  background: rgba(122, 217, 143, 0.36);
+  border-radius: 2px;
+}
+
+.dl.del .wd,
+td.del .wd {
+  background: rgba(242, 118, 126, 0.36);
+  border-radius: 2px;
+}
+
+/* Syntax colours. */
+.tk-comment,
+.tk-prolog,
+.tk-doctype {
+  color: #6c7590;
+  font-style: italic;
+}
+
+.tk-keyword,
+.tk-atrule,
+.tk-important {
+  color: #c49bff;
+}
+
+.tk-string,
+.tk-char,
+.tk-attr-value,
+.tk-url,
+.tk-inserted {
+  color: #b9dd8b;
+}
+
+.tk-number,
+.tk-boolean,
+.tk-constant,
+.tk-symbol {
+  color: #f5a97f;
+}
+
+.tk-function,
+.tk-class-name,
+.tk-title {
+  color: #8ab4ff;
+}
+
+.tk-tag,
+.tk-selector,
+.tk-deleted {
+  color: #f47f8a;
+}
+
+.tk-attr-name,
+.tk-property,
+.tk-variable,
+.tk-namespace {
+  color: #ffd27a;
+}
+
+.tk-builtin,
+.tk-macro,
+.tk-regex,
+.tk-entity {
+  color: #5ce1e6;
+}
+
+.tk-operator {
+  color: #9fd8f0;
+}
+
+.tk-punctuation {
+  color: #a3abbd;
+}
+
+.segmented {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.segmented button {
+  padding: 2px 10px;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.segmented button + button {
+  border-left: 1px solid var(--border);
+}
+
+.segmented button.on {
+  background: var(--hover);
+  color: var(--text);
+}
+
 .dl.note td {
   color: var(--dim);
   font-style: italic;

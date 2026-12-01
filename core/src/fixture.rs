@@ -52,6 +52,11 @@ fn write(repo: &Path, file: &str, body: &str) -> Result<(), String> {
     std::fs::write(path, body).map_err(|e| e.to_string())
 }
 
+/// A page whose diff pairs two lines full of markup and entities, so the UI
+/// can be checked to show them as text with highlighting and word changes.
+pub const PAGE_V1: &str = "<!doctype html>\n<p>Hello <img src=x onerror=window.__xss=1> &lt;world&gt;</p>\n<p>footer</p>\n";
+pub const PAGE_V2: &str = "<!doctype html>\n<p>Goodbye <img src=x onerror=window.__xss=2> &lt;there&gt;</p>\n<p>footer</p>\n";
+
 /// Creates the fixture inside `dir` (which must be empty or missing) and
 /// returns the path of the main working repository.
 pub fn build(dir: &Path) -> Result<PathBuf, String> {
@@ -68,12 +73,15 @@ pub fn build(dir: &Path) -> Result<PathBuf, String> {
     b.git(&work, &["remote", "add", "origin", origin.to_str().unwrap()])?;
 
     b.commit(&work, "README.md", "# Fixture\n", "Initial commit")?;
+    // Markup that must always be displayed as text, never interpreted.
+    write(&work, "web/page.html", PAGE_V1)?;
     b.commit(&work, "src/app.txt", "app v1\n", "Add app skeleton")?;
 
     b.git(&work, &["checkout", "-q", "-b", "feature/login"])?;
     b.commit(&work, "src/login.txt", "login form\n", "Add login form")?;
     b.commit(&work, "src/login.txt", "login form\nvalidation\n", "Validate login input")?;
     b.git(&work, &["checkout", "-q", "main"])?;
+    write(&work, "web/page.html", PAGE_V2)?;
     b.commit(&work, "src/app.txt", "app v2\n", "Bump app to v2")?;
     b.git(&work, &["merge", "-q", "--no-ff", "-m", "Merge branch 'feature/login'", "feature/login"])?;
     b.git(&work, &["tag", "v0.1.0"])?;

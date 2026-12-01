@@ -1,9 +1,13 @@
-// Unified diff viewer shown over the graph. Working-tree diffs of ordinary
-// tracked files can be staged, unstaged or discarded one hunk, or a few
-// selected lines, at a time.
+// Diff viewer shown over the graph, inline or side by side, with syntax
+// highlighting and word-level changes. Working-tree diffs of ordinary tracked
+// files can be staged, unstaged or discarded one hunk, or a few selected
+// lines, at a time.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { core } from './api.ts';
+import { languageOf, lineHtml, loadHighlighter, wordDiff } from './highlight.ts';
+import type { Highlighter, Range, Segment } from './highlight.ts';
 import type { DiffSpec } from './types.ts';
 import { shortSha, useApp } from './ui.tsx';
 
@@ -34,6 +38,8 @@ interface Hunk {
 
 interface Parsed {
   hunks: Hunk[];
+  /** Body lines shown, over all hunks. */
+  count: number;
   binary: boolean;
   clipped: boolean;
   /** The diff creates or deletes the file: whole hunks only. */
@@ -91,12 +97,97 @@ export function parse(diff: string): Parsed {
     else current.lines.push({ type: 'ctx', text: text.slice(1), oldNo: oldNo++, newNo: newNo++, ...at });
   }
   if (truncated && hunks.length) hunks[hunks.length - 1].complete = false;
-  return { hunks, binary, clipped, wholeFile };
+  return { hunks, count, binary, clipped, wholeFile };
 }
 
 const keyOf = (l: { hunk: number; body: number }) => `${l.hunk}:${l.body}`;
 const isChange = (l: Line) => l.type === 'add' || l.type === 'del';
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+type Layout = 'inline' | 'split';
+const LAYOUT_KEY = 'trellis.diffLayout';
+
+function savedLayout(): Layout {
+  try {
+    return localStorage.getItem(LAYOUT_KEY) === 'split' ? 'split' : 'inline';
+  } catch {
+    return 'inline';
+  }
+}
+
+/** Larger diffs are shown as plain text: no highlighting, no word changes. */
+const PLAIN_OVER_LINES = 5000;
+const PLAIN_OVER_CHARS = 600_000;
+/** Longer lines are never highlighted; word changes stop sooner. */
+const MAX_HIGHLIGHT_LINE = 1000;
+const MAX_WORD_LINE = 500;
+
+/** Change blocks (removals then additions) of a hunk, with the notes that
+ *  follow a block. Removed and added lines pair up by position. */
+function blocks(h: Hunk): { ctx?: Line; dels: Line[]; adds: Line[]; notes: Line[] }[] {
+  const out: { ctx?: Line; dels: Line[]; adds: Line[]; notes: Line[] }[] = [];
+  let cur = { dels: [] as Line[], adds: [] as Line[], notes: [] as Line[] };
+  const flush = () => {
+    if (cur.dels.length || cur.adds.length || cur.notes.length) out.push(cur);
+    cur = { dels: [], adds: [], notes: [] };
+  };
+  for (const l of h.lines) {
+    if (l.type === 'del') {
+      if (cur.adds.length) flush();
+      cur.dels.push(l);
+    } else if (l.type === 'add') cur.adds.push(l);
+    else if (l.type === 'note') cur.notes.push(l);
+    else {
+      flush();
+      out.push({ ctx: l, dels: [], adds: [], notes: [] });
+    }
+  }
+  flush();
+  return out;
+}
+
+/** HTML for each line that gets highlighting or word changes, by line key.
+ *  Each side of a hunk is tokenized as one text, so constructs spanning
+ *  several lines (comments, strings) are coloured correctly. */
+function decorate(parsed: Parsed, hl: Highlighter | null, language: string | null): Map<string, string> {
+  const words = new Map<string, Range[]>();
+  for (const h of parsed.hunks) {
+    for (const b of blocks(h)) {
+      for (let i = 0; i < Math.min(b.dels.length, b.adds.length); i++) {
+        const [d, a] = [b.dels[i], b.adds[i]];
+        if (d.text.length > MAX_WORD_LINE || a.text.length > MAX_WORD_LINE) continue;
+        const diff = wordDiff(d.text, a.text);
+        if (diff) {
+          words.set(keyOf(d), diff[0]);
+          words.set(keyOf(a), diff[1]);
+        }
+      }
+    }
+  }
+  const tokens = new Map<string, Segment[]>();
+  if (hl && language) {
+    for (const h of parsed.hunks) {
+      for (const side of ['del', 'add'] as const) {
+        const lines = h.lines.filter((l) => l.type === 'ctx' || l.type === side);
+        const short = (l: Line) => l.text.length <= MAX_HIGHLIGHT_LINE;
+        const result = hl.lines(lines.map((l) => (short(l) ? l.text : '')).join('\n'), language);
+        lines.forEach((l, i) => {
+          if (short(l) && !(side === 'add' && l.type === 'ctx')) tokens.set(keyOf(l), result[i] ?? []);
+        });
+      }
+    }
+  }
+  const out = new Map<string, string>();
+  for (const h of parsed.hunks) {
+    for (const l of h.lines) {
+      const k = keyOf(l);
+      const segs = tokens.get(k);
+      const ranges = words.get(k);
+      if (l.type !== 'note' && (segs || ranges)) out.set(k, lineHtml(segs ?? [{ text: l.text, cls: '' }], ranges ?? []));
+    }
+  }
+  return out;
+}
 
 export function DiffView({ spec }: { spec: DiffSpec }) {
   const ctx = useApp();
@@ -134,6 +225,35 @@ export function DiffView({ spec }: { spec: DiffSpec }) {
   }, [spec, version, snap.repo.root]);
 
   const parsed = useMemo(() => (text === null ? null : parse(text)), [text]);
+  const [layout, setLayout] = useState<Layout>(savedLayout);
+  const changeLayout = (next: Layout) => {
+    setLayout(next);
+    try {
+      localStorage.setItem(LAYOUT_KEY, next);
+    } catch {
+      /* not remembered */
+    }
+  };
+
+  // Highlighting loads on first use; until then (and for large diffs) lines
+  // are plain text.
+  const language = useMemo(() => languageOf(spec.path), [spec.path]);
+  const plain = !parsed || parsed.count > PLAIN_OVER_LINES || (text?.length ?? 0) > PLAIN_OVER_CHARS;
+  const [hl, setHl] = useState<Highlighter | null>(null);
+  useEffect(() => {
+    if (!language || plain || hl) return;
+    let live = true;
+    loadHighlighter()
+      .then((h) => live && setHl(h))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [language, plain, hl]);
+  const decor = useMemo(
+    () => (parsed && !plain ? decorate(parsed, hl, language) : new Map<string, string>()),
+    [parsed, plain, hl, language],
+  );
   const file = snap.files.find((f) => f.path === spec.path);
   const wip = spec.kind === 'staged' || spec.kind === 'unstaged';
   const stillThere =
@@ -263,6 +383,103 @@ export function DiffView({ spec }: { spec: DiffSpec }) {
     });
   };
 
+  /** The code cell: highlighted HTML (built from escaped text) when there
+   *  is any, otherwise plain text. */
+  const code = (l: Line, cls = '') => {
+    const html = decor.get(keyOf(l));
+    return html !== undefined ? (
+      <td className={`code ${cls}`} dangerouslySetInnerHTML={{ __html: html || ' ' }} />
+    ) : (
+      <td className={`code ${cls}`}>{l.text || ' '}</td>
+    );
+  };
+
+  const gutter = (l: Line) => ({
+    onMouseDown: (e: React.MouseEvent) => pressLine(e, l),
+    onMouseEnter: () => enterLine(l),
+  });
+
+  const sign = (l: Line) => (l.type === 'add' ? '+' : l.type === 'del' ? '−' : '');
+
+  const inlineRows = (h: Hunk) =>
+    h.lines.map((l) => {
+      const k = keyOf(l);
+      const g = gutter(l);
+      return (
+        <tr key={k} className={`dl ${l.type} ${selected.has(k) ? 'sel' : ''} ${pickable(l) ? 'pick' : ''}`}>
+          <td className="ln" {...g}>
+            {l.oldNo ?? ''}
+          </td>
+          <td className="ln" {...g}>
+            {l.newNo ?? ''}
+          </td>
+          <td className="sign" {...g}>
+            {sign(l)}
+          </td>
+          {code(l)}
+        </tr>
+      );
+    });
+
+  /** One half of a side-by-side row: old (left) or new (right). */
+  const half = (l: Line | null, side: 'old' | 'new'): ReactNode => {
+    if (!l) {
+      return (
+        <>
+          <td className="ln filler" />
+          <td className="sign filler" />
+          <td className="code filler" />
+        </>
+      );
+    }
+    const k = keyOf(l);
+    const cls = `${l.type === 'ctx' ? '' : l.type} ${selected.has(k) ? 'sel' : ''} ${pickable(l) ? 'pick' : ''}`;
+    const g = isChange(l) ? gutter(l) : {};
+    return (
+      <>
+        <td className={`ln ${cls}`} {...g}>
+          {side === 'old' ? l.oldNo : l.newNo}
+        </td>
+        <td className={`sign ${cls}`} {...g}>
+          {sign(l)}
+        </td>
+        {code(l, cls)}
+      </>
+    );
+  };
+
+  const splitRows = (h: Hunk) => {
+    const rows: ReactNode[] = [];
+    for (const b of blocks(h)) {
+      if (b.ctx) {
+        rows.push(
+          <tr key={keyOf(b.ctx)} className="sl">
+            {half(b.ctx, 'old')}
+            {half(b.ctx, 'new')}
+          </tr>,
+        );
+        continue;
+      }
+      for (let i = 0; i < Math.max(b.dels.length, b.adds.length); i++) {
+        const [d, a] = [b.dels[i] ?? null, b.adds[i] ?? null];
+        rows.push(
+          <tr key={keyOf((d ?? a)!)} className="sl">
+            {half(d, 'old')}
+            {half(a, 'new')}
+          </tr>,
+        );
+      }
+      for (const n of b.notes) {
+        rows.push(
+          <tr key={keyOf(n)} className="dl note">
+            <td colSpan={6}>{n.text}</td>
+          </tr>,
+        );
+      }
+    }
+    return rows;
+  };
+
   const source =
     spec.kind === 'commit' ? shortSha(spec.sha ?? '') : spec.kind === 'staged' ? 'Staged' : 'Unstaged';
   const n = selected.size;
@@ -274,6 +491,13 @@ export function DiffView({ spec }: { spec: DiffSpec }) {
         <span className="chip">{source}</span>
         <span className="diff-path">{spec.orig ? `${spec.orig} → ${spec.path}` : spec.path}</span>
         <span className="spacer" />
+        <div className="segmented" role="group" aria-label="Diff layout">
+          {(['inline', 'split'] as const).map((l) => (
+            <button key={l} aria-pressed={layout === l} className={layout === l ? 'on' : ''} onClick={() => changeLayout(l)}>
+              {l === 'inline' ? 'Inline' : 'Split'}
+            </button>
+          ))}
+        </div>
         {n > 0 && (
           <>
             <span className="dim diff-count">{plural(n, 'line')} selected</span>
@@ -311,8 +535,12 @@ export function DiffView({ spec }: { spec: DiffSpec }) {
           <X size={16} />
         </button>
       </header>
-      {lineMode && parsed && n === 0 && parsed.hunks.length > 0 && (
-        <div className="diff-hint">Click line numbers to pick lines (shift-click or drag for a range).</div>
+      {/* Stays put while lines are picked: a layout shift under a pressed
+          mouse button would extend the selection by itself. */}
+      {lineMode && parsed && parsed.hunks.length > 0 && (
+        <div className="diff-hint">
+          Click line numbers to pick lines (shift-click or drag for a range{n ? '; Esc clears' : ''}).
+        </div>
       )}
       <div className="diff-body">
         {error && <div className="empty">{error}</div>}
@@ -325,12 +553,22 @@ export function DiffView({ spec }: { spec: DiffSpec }) {
           </div>
         )}
         {parsed && parsed.hunks.length > 0 && (
-          <table className={lineMode ? 'pickable' : undefined}>
+          <table className={`${layout} ${lineMode ? 'pickable' : ''}`}>
+            {layout === 'split' && (
+              <colgroup>
+                <col className="col-ln" />
+                <col className="col-sign" />
+                <col />
+                <col className="col-ln" />
+                <col className="col-sign" />
+                <col />
+              </colgroup>
+            )}
             <tbody>
               {parsed.hunks.map((h) => (
                 <Fragment key={h.index}>
                   <tr className="dl hunk">
-                    <td colSpan={4}>
+                    <td colSpan={layout === 'split' ? 6 : 4}>
                       <div className="hunk-bar">
                         <span className="hunk-header">{h.header}</span>
                         {partial && (
@@ -359,28 +597,7 @@ export function DiffView({ spec }: { spec: DiffSpec }) {
                       </div>
                     </td>
                   </tr>
-                  {h.lines.map((l) => {
-                    const k = keyOf(l);
-                    const on = selected.has(k);
-                    const gutter = {
-                      onMouseDown: (e: React.MouseEvent) => pressLine(e, l),
-                      onMouseEnter: () => enterLine(l),
-                    };
-                    return (
-                      <tr key={k} className={`dl ${l.type} ${on ? 'sel' : ''} ${pickable(l) ? 'pick' : ''}`}>
-                        <td className="ln" {...gutter}>
-                          {l.oldNo ?? ''}
-                        </td>
-                        <td className="ln" {...gutter}>
-                          {l.newNo ?? ''}
-                        </td>
-                        <td className="sign" {...gutter}>
-                          {l.type === 'add' ? '+' : l.type === 'del' ? '−' : ''}
-                        </td>
-                        <td className="code">{l.text || ' '}</td>
-                      </tr>
-                    );
-                  })}
+                  {layout === 'inline' ? inlineRows(h) : splitRows(h)}
                 </Fragment>
               ))}
             </tbody>

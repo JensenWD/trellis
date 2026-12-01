@@ -1,0 +1,43 @@
+// Shared helpers for the browser tests.
+import { execFileSync } from 'node:child_process';
+
+export function git(cwd, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' });
+}
+
+/** Waits until the visible repository has no operation or load in flight. */
+export async function idle(page) {
+  await page.waitForFunction(
+    () => {
+      const p = document.querySelector('.app:not([hidden]) .progress');
+      return p && !p.classList.contains('on');
+    },
+    null,
+    { timeout: 20000 },
+  );
+  await page.waitForTimeout(150);
+}
+
+export async function open(page, port, repo) {
+  await page.goto(`http://127.0.0.1:${port}/?repo=${encodeURIComponent(repo)}`);
+  await page.waitForSelector('.row');
+  await idle(page);
+}
+
+/** Re-reads the repository, as the app does when its window regains focus. */
+export async function refresh(page) {
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await idle(page);
+}
+
+export function checker() {
+  let failures = 0;
+  const check = (cond, label, extra) => {
+    if (cond) console.log(`  ok   ${label}`);
+    else {
+      failures++;
+      console.log(`  FAIL ${label}${extra !== undefined ? ` — ${JSON.stringify(extra)}` : ''}`);
+    }
+  };
+  return { check, failures: () => failures };
+}
