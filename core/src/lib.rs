@@ -7,6 +7,7 @@ pub mod fixture;
 pub mod git;
 pub mod graph;
 pub mod ops;
+pub mod patch;
 pub mod read;
 
 use serde_json::{json, Value};

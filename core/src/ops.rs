@@ -10,6 +10,7 @@
 //! with `reset --keep`, which refuses to run over local modifications.
 
 use crate::git;
+use crate::patch;
 use crate::read::{self, RepoInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -245,6 +246,44 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             if !untracked.is_empty() {
                 git::write(root, &with_paths(&["clean", "-f", "-q"], &untracked))?;
             }
+            None
+        }
+        // Stage, unstage or discard one hunk, or selected lines of it.
+        "applyLines" => {
+            let file_path = text(p, "path")?;
+            let mode = text(p, "mode")?;
+            let (staged, reverse, cached) = match mode {
+                "stage" => (false, false, true),
+                "unstage" => (true, true, true),
+                "discard" => (false, true, false),
+                other => return Err(format!("Unknown mode {other}")),
+            };
+            let diff = read::wip_diff(root, staged, file_path)?;
+            let file = patch::parse(&diff);
+            let index = p.get("hunk").and_then(Value::as_u64).ok_or("Missing \"hunk\"")? as usize;
+            // The UI names the hunk it was looking at; refuse if the file moved on.
+            let seen = text(p, "header")?;
+            if file.hunks.get(index).map(|h| String::from_utf8_lossy(&h.header).into_owned()).as_deref()
+                != Some(seen)
+            {
+                return Err("The file changed since this diff was shown. Reopen it and try again.".into());
+            }
+            let lines: Option<Vec<usize>> = p.get("lines").and_then(Value::as_array).map(|a| {
+                a.iter().filter_map(Value::as_u64).map(|n| n as usize).collect()
+            });
+            let built = patch::build(&file, index, lines.as_deref(), reverse)?;
+            let mut args = vec!["apply", "--whitespace=nowarn"];
+            if cached {
+                args.push("--cached");
+            }
+            if reverse {
+                args.push("--reverse");
+            }
+            if built.zero_context {
+                args.push("--unidiff-zero");
+            }
+            args.push("-");
+            git::write_stdin(root, &args, &built.text)?;
             None
         }
         "discardAll" => {

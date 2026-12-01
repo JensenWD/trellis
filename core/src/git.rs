@@ -4,7 +4,7 @@
 //! interactive prompts and editors, and is killed if it exceeds its timeout so
 //! a credential prompt can never hang the app.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -20,6 +20,12 @@ pub const NETWORK_TIMEOUT: u64 = 300;
 pub struct Output {
     pub code: i32,
     pub stdout: String,
+    pub stderr: String,
+}
+
+pub struct RawOutput {
+    pub code: i32,
+    pub stdout: Vec<u8>,
     pub stderr: String,
 }
 
@@ -41,6 +47,23 @@ fn search_path() -> String {
 
 /// Runs git and returns its raw output regardless of exit code.
 pub fn run(cwd: &Path, args: &[&str], write: bool, timeout_secs: u64) -> Result<Output, String> {
+    let raw = run_raw(cwd, args, write, timeout_secs, None)?;
+    Ok(Output {
+        code: raw.code,
+        stdout: String::from_utf8_lossy(&raw.stdout).into_owned(),
+        stderr: raw.stderr,
+    })
+}
+
+/// Like [`run`], but keeps stdout as bytes (file contents and patches are not
+/// always UTF-8) and can feed `input` to the command's stdin.
+pub fn run_raw(
+    cwd: &Path,
+    args: &[&str],
+    write: bool,
+    timeout_secs: u64,
+    input: Option<&[u8]>,
+) -> Result<RawOutput, String> {
     let mut cmd = Command::new("git");
     cmd.args(["-c", "core.quotepath=off", "-c", "color.ui=false"])
         .args(args)
@@ -51,7 +74,7 @@ pub fn run(cwd: &Path, args: &[&str], write: bool, timeout_secs: u64) -> Result<
         .env("GIT_SEQUENCE_EDITOR", "true")
         .env("GIT_MERGE_AUTOEDIT", "no")
         .env("GIT_PAGER", "cat")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if !write {
@@ -62,6 +85,13 @@ pub fn run(cwd: &Path, args: &[&str], write: bool, timeout_secs: u64) -> Result<
         .spawn()
         .map_err(|e| format!("Could not run git: {e}. Is git installed and on your PATH?"))?;
 
+    // Feed stdin from its own thread and close it, so a large patch cannot
+    // deadlock against git filling its output pipes.
+    let in_thread = child.stdin.take().zip(input.map(<[u8]>::to_vec)).map(|(mut pipe, data)| {
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&data);
+        })
+    });
     let mut out_pipe = child.stdout.take().expect("stdout piped");
     let mut err_pipe = child.stderr.take().expect("stderr piped");
     let out_thread = std::thread::spawn(move || {
@@ -89,9 +119,32 @@ pub fn run(cwd: &Path, args: &[&str], write: bool, timeout_secs: u64) -> Result<
             ));
         }
     };
-    let stdout = String::from_utf8_lossy(&out_thread.join().unwrap_or_default()).into_owned();
+    if let Some(thread) = in_thread {
+        let _ = thread.join();
+    }
+    let stdout = out_thread.join().unwrap_or_default();
     let stderr = String::from_utf8_lossy(&err_thread.join().unwrap_or_default()).into_owned();
-    Ok(Output { code: status.code().unwrap_or(-1), stdout, stderr })
+    Ok(RawOutput { code: status.code().unwrap_or(-1), stdout, stderr })
+}
+
+fn raw_error(args: &[&str], out: &RawOutput) -> String {
+    if !out.stderr.trim().is_empty() {
+        out.stderr.trim().to_string()
+    } else {
+        format!("git {} failed with exit code {}", args.first().copied().unwrap_or(""), out.code)
+    }
+}
+
+/// Read-only call returning stdout bytes.
+pub fn read_bytes(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = run_raw(cwd, args, false, READ_TIMEOUT, None)?;
+    if out.code == 0 { Ok(out.stdout) } else { Err(raw_error(args, &out)) }
+}
+
+/// Mutating local call that reads `input` on stdin.
+pub fn write_stdin(cwd: &Path, args: &[&str], input: &[u8]) -> Result<(), String> {
+    let out = run_raw(cwd, args, true, WRITE_TIMEOUT, Some(input))?;
+    if out.code == 0 { Ok(()) } else { Err(raw_error(args, &out)) }
 }
 
 fn check(args: &[&str], out: Output) -> Result<String, String> {

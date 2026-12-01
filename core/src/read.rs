@@ -778,6 +778,38 @@ pub fn commit_detail(root: &Path, sha: &str) -> Result<CommitDetail, String> {
     })
 }
 
+/// True when `path` is a plain relative path that stays inside the repository.
+pub fn is_inside(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('-')
+        && Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// The working-tree diff of one file, exactly as the partial-staging code
+/// sees it. The viewer shows this same output so that hunk and line positions
+/// chosen in the UI mean the same thing when the patch is built. Options are
+/// pinned because user configuration (`diff.noprefix`, external diff drivers,
+/// textconv) would otherwise produce patches `git apply` cannot read.
+pub fn wip_diff(root: &Path, staged: bool, path: &str) -> Result<Vec<u8>, String> {
+    if !is_inside(path) {
+        return Err(format!("Invalid path {path}"));
+    }
+    let mut args = vec![
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-renames",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+    ];
+    if staged {
+        args.push("--cached");
+    }
+    args.extend(["--", path]);
+    git::read_bytes(root, &args)
+}
+
 /// Unified diff for one file. `kind` is `commit`, `staged`, `unstaged` or `untracked`.
 pub fn diff(
     root: &Path,
@@ -789,12 +821,14 @@ pub fn diff(
 ) -> Result<String, String> {
     // Paths come from the UI; keep them inside the repository.
     for p in std::iter::once(path).chain(orig) {
-        let inside = Path::new(p)
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)));
-        if !inside || p.starts_with('-') {
+        if !is_inside(p) {
             return Err(format!("Invalid path {p}"));
         }
+    }
+    // Plain staged/unstaged diffs go through the partial-staging code path.
+    if orig.is_none() && (kind == "staged" || kind == "unstaged") {
+        let bytes = wip_diff(root, kind == "staged", path)?;
+        return Ok(truncate(String::from_utf8_lossy(&bytes).into_owned()));
     }
     let base = ["--no-ext-diff", "--no-color", "-M"];
     let mut args: Vec<&str> = Vec::new();

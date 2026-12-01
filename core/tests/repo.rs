@@ -454,3 +454,148 @@ fn empty_repository_loads() {
     assert_eq!(s.rows[0].kind, "wip");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- partial staging ----------------------------------------------------------
+
+fn show(work: &Path, spec: &str) -> Vec<u8> {
+    git::read_bytes(work, &["show", spec]).unwrap()
+}
+
+/// Hunk headers and body lines of a file's diff, as the UI would see them.
+fn hunks(work: &Path, staged: bool, path: &str) -> Vec<(String, Vec<String>)> {
+    let text = read::diff(work, if staged { "staged" } else { "unstaged" }, path, None, None, None).unwrap();
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for line in text.lines() {
+        if line.starts_with("@@ ") {
+            out.push((line.to_string(), Vec::new()));
+        } else if let Some(last) = out.last_mut() {
+            last.1.push(line.to_string());
+        }
+    }
+    out
+}
+
+fn changed_lines(body: &[String]) -> Vec<usize> {
+    body.iter().enumerate().filter(|(_, l)| l.starts_with('+') || l.starts_with('-')).map(|(i, _)| i).collect()
+}
+
+/// A committed file and an edited working copy with additions, removals and a
+/// replacement spread over two hunks.
+fn partial_fixture(f: &Fixture, old: &str, new: &str) {
+    f.clean();
+    std::fs::write(f.work.join("poem.txt"), old).unwrap();
+    f.ok("commit", json!({ "message": "Add poem", "stageAll": true }));
+    std::fs::write(f.work.join("poem.txt"), new).unwrap();
+}
+
+const OLD: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\nthirteen\nfourteen\nfifteen\nsixteen\n";
+const NEW: &str = "zero\none\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\nthirteen\nfifteen\nsixteen\nseventeen\n";
+
+#[test]
+fn staging_single_lines_never_touches_the_working_tree() {
+    let f = Fixture::new();
+    partial_fixture(&f, OLD, NEW);
+    let all = hunks(&f.work, false, "poem.txt");
+    assert_eq!(all.len(), 2);
+
+    for (h, (header, body)) in all.iter().enumerate() {
+        for line in changed_lines(body) {
+            let index_before = show(&f.work, ":poem.txt");
+            f.ok("applyLines", json!({ "path": "poem.txt", "mode": "stage", "hunk": h, "header": header, "lines": [line] }));
+            assert_eq!(std::fs::read_to_string(f.work.join("poem.txt")).unwrap(), NEW, "worktree must not change");
+            assert_ne!(show(&f.work, ":poem.txt"), index_before, "line {line} of hunk {h} must be staged");
+            // Undo by unstaging that same line from the staged diff.
+            let staged = hunks(&f.work, true, "poem.txt");
+            assert_eq!(staged.len(), 1);
+            let only = changed_lines(&staged[0].1);
+            assert_eq!(only.len(), 1);
+            f.ok("applyLines", json!({ "path": "poem.txt", "mode": "unstage", "hunk": 0, "header": staged[0].0, "lines": only }));
+            assert_eq!(show(&f.work, ":poem.txt"), index_before, "unstaging restores the index");
+        }
+    }
+
+    // Exact result: staging only the added first line.
+    let (header, body) = &all[0];
+    let zero = body.iter().position(|l| l == "+zero").unwrap();
+    f.ok("applyLines", json!({ "path": "poem.txt", "mode": "stage", "hunk": 0, "header": header, "lines": [zero] }));
+    assert_eq!(String::from_utf8(show(&f.work, ":poem.txt")).unwrap(), format!("zero\n{OLD}"));
+}
+
+#[test]
+fn staging_every_hunk_stages_the_whole_file() {
+    let f = Fixture::new();
+    partial_fixture(&f, OLD, NEW);
+    // Hunks shift as earlier ones are staged, so always take the first that is left.
+    for _ in 0..2 {
+        let left = hunks(&f.work, false, "poem.txt");
+        f.ok("applyLines", json!({ "path": "poem.txt", "mode": "stage", "hunk": 0, "header": left[0].0 }));
+    }
+    assert!(hunks(&f.work, false, "poem.txt").is_empty());
+    assert_eq!(String::from_utf8(show(&f.work, ":poem.txt")).unwrap(), NEW);
+
+    // Unstage one hunk again.
+    let staged = hunks(&f.work, true, "poem.txt");
+    f.ok("applyLines", json!({ "path": "poem.txt", "mode": "unstage", "hunk": 1, "header": staged[1].0 }));
+    assert_eq!(hunks(&f.work, true, "poem.txt").len(), 1);
+    assert_eq!(hunks(&f.work, false, "poem.txt").len(), 1);
+    assert_eq!(std::fs::read_to_string(f.work.join("poem.txt")).unwrap(), NEW);
+}
+
+#[test]
+fn discarding_lines_never_touches_the_index() {
+    let f = Fixture::new();
+    partial_fixture(&f, OLD, NEW);
+    let index = show(&f.work, ":poem.txt");
+
+    // Discard only the "+seventeen" line of the second hunk.
+    let all = hunks(&f.work, false, "poem.txt");
+    let line = all[1].1.iter().position(|l| l == "+seventeen").unwrap();
+    f.ok("applyLines", json!({ "path": "poem.txt", "mode": "discard", "hunk": 1, "header": all[1].0, "lines": [line] }));
+    assert_eq!(std::fs::read_to_string(f.work.join("poem.txt")).unwrap(), NEW.replace("seventeen\n", ""));
+    assert_eq!(show(&f.work, ":poem.txt"), index);
+
+    // Discard only the removal of "fourteen": the line comes back.
+    let all = hunks(&f.work, false, "poem.txt");
+    let line = all[1].1.iter().position(|l| l == "-fourteen").unwrap();
+    f.ok("applyLines", json!({ "path": "poem.txt", "mode": "discard", "hunk": 1, "header": all[1].0, "lines": [line] }));
+    assert!(std::fs::read_to_string(f.work.join("poem.txt")).unwrap().contains("thirteen\nfourteen\nfifteen\n"));
+    assert!(hunks(&f.work, false, "poem.txt").len() == 1);
+
+    // Discard the remaining hunk entirely: the file is back to the commit.
+    let all = hunks(&f.work, false, "poem.txt");
+    f.ok("applyLines", json!({ "path": "poem.txt", "mode": "discard", "hunk": 0, "header": all[0].0 }));
+    assert_eq!(std::fs::read_to_string(f.work.join("poem.txt")).unwrap(), OLD);
+    assert_eq!(show(&f.work, ":poem.txt"), index);
+}
+
+#[test]
+fn partial_staging_edge_cases() {
+    let f = Fixture::new();
+    // No trailing newline before or after, plus CRLF and non-UTF-8 bytes.
+    partial_fixture(&f, "a\nb", "a\nb\nc");
+    let all = hunks(&f.work, false, "poem.txt");
+    let c = all[0].1.iter().position(|l| l == "+c").unwrap();
+    let err = f.op("applyLines", json!({ "path": "poem.txt", "mode": "stage", "hunk": 0, "header": all[0].0, "lines": [c] })).unwrap_err();
+    assert!(err.contains("whole hunk"), "{err}");
+    assert_eq!(String::from_utf8(show(&f.work, ":poem.txt")).unwrap(), "a\nb");
+    f.ok("applyLines", json!({ "path": "poem.txt", "mode": "stage", "hunk": 0, "header": all[0].0 }));
+    assert_eq!(String::from_utf8(show(&f.work, ":poem.txt")).unwrap(), "a\nb\nc");
+
+    let old: &[u8] = b"caf\xe9\r\nline two\r\nline three\r\n";
+    let new: &[u8] = b"caf\xe9\r\nline 2\r\nline three\r\nna\xefve\r\n";
+    f.clean();
+    std::fs::write(f.work.join("latin1.txt"), old).unwrap();
+    f.ok("commit", json!({ "message": "Latin-1", "stageAll": true }));
+    std::fs::write(f.work.join("latin1.txt"), new).unwrap();
+    let all = hunks(&f.work, false, "latin1.txt");
+    let added: Vec<usize> = all[0].1.iter().enumerate().filter(|(_, l)| l.starts_with('+') && l.contains("na")).map(|(i, _)| i).collect();
+    f.ok("applyLines", json!({ "path": "latin1.txt", "mode": "stage", "hunk": 0, "header": all[0].0, "lines": added }));
+    assert_eq!(show(&f.work, ":latin1.txt"), b"caf\xe9\r\nline two\r\nline three\r\nna\xefve\r\n".to_vec());
+    assert_eq!(std::fs::read(f.work.join("latin1.txt")).unwrap(), new);
+
+    // A stale hunk header is refused, and nothing is applied.
+    let before = show(&f.work, ":latin1.txt");
+    assert!(f.op("applyLines", json!({ "path": "latin1.txt", "mode": "stage", "hunk": 0, "header": "@@ -9,9 +9,9 @@" })).is_err());
+    assert!(f.op("applyLines", json!({ "path": "../other/REMOTE.md", "mode": "stage", "hunk": 0, "header": "@@" })).is_err());
+    assert_eq!(show(&f.work, ":latin1.txt"), before);
+}
