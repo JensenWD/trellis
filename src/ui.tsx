@@ -1,6 +1,7 @@
 // Shared UI plumbing: app context, dialogs, context menus, toasts, formatting.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
+import type { GraphFilter } from './filter.ts';
 import type { DiffSpec, FileTab, Snapshot } from './types.ts';
 
 export const LANE_COLORS = [
@@ -65,6 +66,9 @@ export interface Ctx {
   openFile(path: string, tab: FileTab, rev?: string | null): void;
   /** Selects a commit in the graph if it is loaded; says so if not. */
   showCommit(sha: string): void;
+  /** Refs hidden or soloed in this repository's graph. */
+  filter: GraphFilter;
+  setFilter(filter: GraphFilter): void;
   toast(text: string, kind?: 'info' | 'error'): void;
   openRepo(path: string): Promise<void>;
   copy(text: string, what?: string): void;

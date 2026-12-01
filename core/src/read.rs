@@ -5,7 +5,7 @@ use crate::conflict;
 use crate::git::{self, FS, RS};
 use crate::graph::{self, Layout};
 use crate::ops;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -134,6 +134,83 @@ pub struct Snapshot {
     /// True for a first-paint snapshot: working-tree status and ahead/behind
     /// counts are not loaded yet and a complete snapshot will follow.
     pub partial: bool,
+    /// The graph filter the rows were built with (normalized).
+    pub filter: GraphFilter,
+}
+
+/// Which refs the commit graph is built from.
+///
+/// * `hide`: refs whose commits are left out unless another shown ref (or
+///   HEAD) reaches them. An entry ending in `/` hides everything under it:
+///   `refs/remotes/origin/` a whole remote, `refs/tags/` every tag. HEAD is
+///   always a tip, so the checked-out branch cannot be hidden.
+/// * `solo`: when it names any existing ref, only those refs' history is
+///   shown (no HEAD, stashes or other worktrees); `hide` is then ignored.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct GraphFilter {
+    pub hide: Vec<String>,
+    pub solo: Vec<String>,
+}
+
+const REF_KINDS: [(&str, &str); 3] =
+    [("refs/heads/", "--branches"), ("refs/tags/", "--tags"), ("refs/remotes/", "--remotes")];
+
+impl GraphFilter {
+    /// Keeps only full branch, remote-branch and tag names (or those prefixes
+    /// ending in `/`), sorted and without duplicates. Anything else, such as
+    /// a glob or an option, is dropped.
+    pub fn normalized(&self) -> GraphFilter {
+        let ok = |name: &String| {
+            REF_KINDS.iter().any(|(prefix, _)| name.starts_with(prefix))
+                && !name.contains("..")
+                && !name.contains("@{")
+                && !name.chars().any(|c| c.is_whitespace() || c.is_control() || "*?[\\:^~".contains(c))
+        };
+        let clean = |list: &[String]| {
+            let mut out: Vec<String> = list.iter().filter(|n| ok(n)).cloned().collect();
+            out.sort();
+            out.dedup();
+            out
+        };
+        GraphFilter { hide: clean(&self.hide), solo: clean(&self.solo).into_iter().filter(|n| !n.ends_with('/')).collect() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.hide.is_empty() && self.solo.is_empty()
+    }
+}
+
+/// The soloed refs that exist; names of deleted refs are dropped.
+fn existing_refs(root: &Path, names: &[String]) -> Vec<String> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let mut args = vec!["for-each-ref", "--format=%(refname)"];
+    args.extend(names.iter().map(String::as_str));
+    // for-each-ref also matches refs below a name; keep exact matches only.
+    git::read(root, &args)
+        .map(|out| out.lines().filter(|l| names.iter().any(|n| n == l)).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// `git log` arguments selecting the refs to draw, honouring `hide`.
+fn ref_selection(filter: &GraphFilter) -> Vec<String> {
+    let mut args = Vec::new();
+    for (prefix, option) in REF_KINDS {
+        let hidden: Vec<&str> =
+            filter.hide.iter().filter_map(|h| h.strip_prefix(prefix)).collect();
+        if hidden.contains(&"") {
+            continue; // the whole kind is hidden
+        }
+        // Exclusions apply to the next --branches/--tags/--remotes only, and
+        // are matched without that option's prefix.
+        for rest in hidden {
+            args.push(if rest.ends_with('/') { format!("--exclude={rest}*") } else { format!("--exclude={rest}") });
+        }
+        args.push(option.to_string());
+    }
+    args
 }
 
 #[derive(Serialize, Debug)]
@@ -503,18 +580,15 @@ struct LogCommit {
     subject: String,
 }
 
-fn log(root: &Path, tips: &[String], limit: usize) -> Result<(Vec<LogCommit>, bool), String> {
+fn log(root: &Path, tips: &[String], limit: usize, filter: &GraphFilter) -> Result<(Vec<LogCommit>, bool), String> {
     let count = format!("-n{}", limit + 1);
-    let mut args: Vec<&str> = vec![
-        "log",
-        "--date-order",
-        &count,
-        "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1e",
-        "--branches",
-        "--tags",
-        "--remotes",
-    ];
+    let mut args: Vec<&str> = vec!["log", "--date-order", &count, "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1e"];
+    let selection = ref_selection(filter);
+    args.extend(selection.iter().map(String::as_str));
     args.extend(tips.iter().map(String::as_str));
+    if args.len() == 4 {
+        return Ok((Vec::new(), false)); // everything is hidden and there is no HEAD
+    }
     let out = match git::read(root, &args) {
         Ok(out) => out,
         // An unborn HEAD (no commits on the current branch yet) cannot be a tip.
@@ -552,12 +626,17 @@ pub fn snapshot(path: &Path, limit: usize) -> Result<Snapshot, String> {
     snapshot_with(path, limit, false)
 }
 
+pub fn snapshot_with(path: &Path, limit: usize, fast: bool) -> Result<Snapshot, String> {
+    snapshot_filtered(path, limit, fast, &GraphFilter::default())
+}
+
 /// Builds a snapshot with every git call running concurrently.
 ///
 /// `fast` skips the two slow parts, working-tree status and per-branch
 /// ahead/behind counts, to get the graph on screen sooner; the result is
 /// marked `partial` and a complete snapshot is expected to follow.
-pub fn snapshot_with(path: &Path, limit: usize, fast: bool) -> Result<Snapshot, String> {
+pub fn snapshot_filtered(path: &Path, limit: usize, fast: bool, filter: &GraphFilter) -> Result<Snapshot, String> {
+    let filter = filter.normalized();
     let repo = match locate(path) {
         Some(repo) => repo,
         None => resolve(path)?,
@@ -576,7 +655,17 @@ pub fn snapshot_with(path: &Path, limit: usize, fast: bool) -> Result<Snapshot, 
             let st = (!fast).then(|| s.spawn(|| status(root)));
             let sh = s.spawn(|| stashes(root));
             let wt = s.spawn(|| worktrees(root, &repo.root));
-            let lg = s.spawn(|| log(root, &tips, limit));
+            let lg = s.spawn(|| {
+                // Solo: only the soloed refs that still exist are tips. If
+                // none do, the graph falls back to the hide filter.
+                let solo = existing_refs(root, &filter.solo);
+                if solo.is_empty() {
+                    (log(root, &tips, limit, &GraphFilter { hide: filter.hide.clone(), solo: Vec::new() }), false)
+                } else {
+                    let nothing_else = REF_KINDS.iter().map(|(prefix, _)| prefix.to_string()).collect();
+                    (log(root, &solo, limit, &GraphFilter { hide: nothing_else, solo: Vec::new() }), true)
+                }
+            });
             (
                 rm.join().unwrap(),
                 r.join().unwrap(),
@@ -587,6 +676,7 @@ pub fn snapshot_with(path: &Path, limit: usize, fast: bool) -> Result<Snapshot, 
             )
         });
     let mut ref_list = ref_list?;
+    let (logged, soloed) = logged;
     let (commits, has_more) = logged?;
     worktree_list.retain(|w| !w.path.is_empty());
 
@@ -635,10 +725,13 @@ pub fn snapshot_with(path: &Path, limit: usize, fast: bool) -> Result<Snapshot, 
 
     let mut rows: Vec<Row> = Vec::with_capacity(commits.len() + 1);
     if !st.files.is_empty() {
+        // While soloing another branch HEAD may not be drawn; the working
+        // tree node then stands alone instead of a lane to nowhere.
+        let head_shown = !soloed || st.head.as_ref().is_some_and(|h| commits.iter().any(|c| &c.sha == h));
         rows.push(Row {
             id: "WIP".into(),
             kind: "wip",
-            parents: st.head.iter().cloned().collect(),
+            parents: if head_shown { st.head.iter().cloned().collect() } else { Vec::new() },
             author: String::new(),
             email: String::new(),
             date: 0,
@@ -695,6 +788,7 @@ pub fn snapshot_with(path: &Path, limit: usize, fast: bool) -> Result<Snapshot, 
         rows,
         max_lanes,
         has_more,
+        filter,
     };
     if !fast {
         write_cache(&mut snap);

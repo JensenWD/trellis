@@ -1006,3 +1006,75 @@ fn remote_branches_and_tags_with_the_same_name_are_never_confused() {
     assert!(remote_refs(&elsewhere).is_empty());
     assert!(remote_refs(&origin).contains(&"refs/heads/main".to_string()));
 }
+
+// ---- graph filters --------------------------------------------------------------
+
+#[test]
+fn graph_filters_hide_and_solo_refs_in_fast_and_complete_snapshots() {
+    let f = Fixture::new();
+    let filter = |hide: &[&str], solo: &[&str]| read::GraphFilter {
+        hide: hide.iter().map(|s| s.to_string()).collect(),
+        solo: solo.iter().map(|s| s.to_string()).collect(),
+    };
+    let commits = |s: &read::Snapshot| -> Vec<String> {
+        s.rows.iter().filter(|r| r.kind != "wip").map(|r| r.id.clone()).collect()
+    };
+    let subjects = |s: &read::Snapshot| -> Vec<String> { s.rows.iter().map(|r| r.subject.clone()).collect() };
+    // The first paint and the complete snapshot must agree, or the graph flips.
+    let both = |flt: read::GraphFilter| {
+        let full = read::snapshot_filtered(&f.work, 3000, false, &flt).unwrap();
+        let fast = read::snapshot_filtered(&f.work, 3000, true, &flt).unwrap();
+        assert_eq!(commits(&fast), commits(&full), "fast and complete rows match for {flt:?}");
+        assert_eq!(fast.filter, full.filter);
+        let layouts: Vec<&graph::Layout> = full.rows.iter().map(|r| &r.layout).collect();
+        assert!(graph::is_continuous(&layouts));
+        full
+    };
+    let all = both(read::GraphFilter::default());
+
+    // Hiding feature/search removes exactly its two commits; the ref is still
+    // listed so it can be shown again.
+    let s = both(filter(&["refs/heads/feature/search"], &[]));
+    assert!(!subjects(&s).iter().any(|t| t == "Add search box" || t == "Rank search results"));
+    assert_eq!(commits(&s).len(), commits(&all).len() - 2);
+    assert!(s.refs.iter().any(|r| r.short == "feature/search"));
+
+    // Soloing hotfix shows only its ancestry: no stash, no other branch.
+    let s = both(filter(&[], &["refs/heads/hotfix"]));
+    let ancestry: Vec<String> =
+        git::read(&f.work, &["rev-list", "--date-order", "hotfix"]).unwrap().lines().map(str::to_string).collect();
+    assert_eq!(commits(&s), ancestry);
+    assert!(s.rows.iter().all(|r| r.kind != "stash"));
+    // HEAD (main) is not drawn, so the working-tree node stands alone.
+    let wip = s.rows.iter().find(|r| r.kind == "wip").unwrap();
+    assert!(wip.parents.is_empty());
+    // Solo wins over hide.
+    let s2 = both(filter(&["refs/heads/hotfix"], &["refs/heads/hotfix"]));
+    assert_eq!(commits(&s2), ancestry);
+
+    // The checked-out branch cannot be hidden: HEAD is always drawn.
+    let s = both(filter(&["refs/heads/main"], &[]));
+    assert!(subjects(&s).iter().any(|t| t == "Tune startup performance"));
+    assert_eq!(s.rows[0].kind, "wip");
+    assert_eq!(s.rows[0].parents, vec![s.head.clone().unwrap()]);
+
+    // A whole remote: "Document the release process" is only on origin/main.
+    let s = both(filter(&["refs/remotes/origin/"], &[]));
+    assert!(!subjects(&s).iter().any(|t| t == "Document the release process"));
+    let s = both(filter(&["refs/remotes/"], &[]));
+    assert!(!subjects(&s).iter().any(|t| t == "Document the release process"));
+    let s = both(filter(&["refs/tags/"], &[]));
+    assert_eq!(commits(&s), commits(&all), "every tagged commit is on a branch here");
+
+    // Deleted or malformed names never break the load.
+    let s = both(filter(&["refs/heads/gone", "--all", "HEAD", "refs/heads/*", "refs/heads/a b"], &["refs/heads/gone", "-p"]));
+    assert_eq!(commits(&s), commits(&all));
+    assert_eq!(s.filter, filter(&["refs/heads/gone"], &["refs/heads/gone"]));
+    let s = dispatch("snapshot", &json!({ "root": f.work, "filter": "nonsense" })).unwrap();
+    assert_eq!(s["filter"], json!({ "hide": [], "solo": [] }));
+
+    // The cache records the filter its rows were built with.
+    both(filter(&["refs/heads/feature/search"], &[]));
+    let cached: Value = serde_json::from_str(&read::cached(&f.work).unwrap()).unwrap();
+    assert_eq!(cached["filter"]["hide"], json!(["refs/heads/feature/search"]));
+}

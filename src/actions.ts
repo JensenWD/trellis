@@ -1,5 +1,6 @@
 // User-facing actions: prompts and confirmations in front of core operations.
 import { pickDirectory, core } from './api.ts';
+import { isHidden, isSoloed, toggleHidden, toggleSolo } from './filter.ts';
 import type { FileStatus, RefInfo, Row, Stash, Worktree } from './types.ts';
 import type { Ctx, MenuItem } from './ui.tsx';
 import { baseName, shortSha } from './ui.tsx';
@@ -402,6 +403,10 @@ export function remoteMenu(ctx: Ctx, remote: string): MenuItem[] {
     { label: 'Rename…', onClick: () => renameRemote(ctx, remote) },
     { label: 'Remove…', danger: true, onClick: () => removeRemote(ctx, remote) },
     sep,
+    {
+      label: isHidden(ctx.filter, `refs/remotes/${remote}/`) ? `Show ${remote} in graph` : `Hide ${remote} in graph`,
+      onClick: () => ctx.setFilter(toggleHidden(ctx.filter, `refs/remotes/${remote}/`)),
+    },
     { label: 'Copy name', onClick: () => ctx.copy(remote, 'Name') },
   ];
 }
@@ -463,8 +468,24 @@ export function branchMenu(ctx: Ctx, ref: RefInfo): MenuItem[] {
       },
     );
   }
-  items.push(sep, { label: 'Copy name', onClick: () => ctx.copy(ref.short, 'Name') });
+  items.push(sep, ...graphFilterItems(ctx, ref), sep, { label: 'Copy name', onClick: () => ctx.copy(ref.short, 'Name') });
   return items;
+}
+
+/** Hide / solo a ref in the graph. The checked-out branch is always shown. */
+export function graphFilterItems(ctx: Ctx, ref: RefInfo): MenuItem[] {
+  const { filter } = ctx;
+  const hidden = isHidden(filter, ref.name);
+  const soloed = isSoloed(filter, ref.name);
+  return [
+    ref.current
+      ? { label: 'Hide in graph (checked out: always shown)', disabled: true }
+      : { label: hidden ? 'Show in graph' : 'Hide in graph', onClick: () => ctx.setFilter(toggleHidden(filter, ref.name)) },
+    {
+      label: soloed ? 'Stop soloing' : filter.solo.length ? 'Add to solo' : 'Solo (show only this)',
+      onClick: () => ctx.setFilter(toggleSolo(filter, ref.name)),
+    },
+  ];
 }
 
 export function stashMenu(ctx: Ctx, stash: Stash): MenuItem[] {

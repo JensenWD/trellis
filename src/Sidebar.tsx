@@ -1,7 +1,20 @@
 // Left panel: branches, remotes, tags, stashes and worktrees.
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { Archive, Check, ChevronDown, ChevronRight, Cloud, FolderTree, GitBranch, Plus, Tag } from 'lucide-react';
+import {
+  Archive,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Cloud,
+  Crosshair,
+  Eye,
+  EyeOff,
+  FolderTree,
+  GitBranch,
+  Plus,
+  Tag,
+} from 'lucide-react';
 import {
   addRemote,
   addWorktree,
@@ -14,6 +27,7 @@ import {
   worktreeMenu,
 } from './actions.ts';
 import type { RefInfo } from './types.ts';
+import { isHidden, isShown, isSoloed, toggleHidden } from './filter.ts';
 import { baseName, useApp } from './ui.tsx';
 
 function Section({
@@ -21,12 +35,15 @@ function Section({
   count,
   onAdd,
   addLabel,
+  extra,
   children,
 }: {
   title: string;
   count: number;
   onAdd?: () => void;
   addLabel?: string;
+  /** More header buttons, before the add button. */
+  extra?: ReactNode;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(true);
@@ -38,6 +55,7 @@ function Section({
           <span>{title}</span>
           <span className="count">{count}</span>
         </button>
+        {extra}
         {onAdd && (
           <button className="icon-btn" aria-label={addLabel} title={addLabel} onClick={onAdd}>
             <Plus size={14} />
@@ -68,13 +86,31 @@ function Limited<T>({ items, children }: { items: T[]; children: (item: T) => Re
   );
 }
 
+/** Shows or hides a whole group of refs (all tags, all remote branches). */
+function GroupEye({ prefix, what }: { prefix: string; what: string }) {
+  const ctx = useApp();
+  const hidden = isHidden(ctx.filter, prefix);
+  return (
+    <button
+      className={`icon-btn ${hidden ? 'on' : ''}`}
+      aria-label={hidden ? `Show ${what} in graph` : `Hide ${what} in graph`}
+      title={hidden ? `Show ${what} in graph` : `Hide ${what} in graph`}
+      onClick={() => ctx.setFilter(toggleHidden(ctx.filter, prefix))}
+    >
+      {hidden ? <EyeOff size={13} /> : <Eye size={13} />}
+    </button>
+  );
+}
+
 function RefItem({ r, label }: { r: RefInfo; label?: string }) {
   const ctx = useApp();
   const Icon = r.kind === 'tag' ? Tag : r.kind === 'remote' ? Cloud : r.current ? Check : GitBranch;
+  const hidden = !r.current && isHidden(ctx.filter, r.name);
+  const soloed = isSoloed(ctx.filter, r.name);
   return (
     <button
-      className={`side-item ${r.current ? 'current' : ''} ${ctx.selected === r.sha ? 'active' : ''}`}
-      title={r.worktree ? `${r.short} — checked out in ${r.worktree}` : r.short}
+      className={`side-item ${r.current ? 'current' : ''} ${ctx.selected === r.sha ? 'active' : ''} ${isShown(ctx.filter, r) ? '' : 'filtered'}`}
+      title={`${r.worktree ? `${r.short} — checked out in ${r.worktree}` : r.short}${hidden ? ' (hidden from the graph)' : ''}${soloed ? ' (soloed)' : ''}`}
       onClick={() => ctx.select(r.sha, true)}
       onDoubleClick={() => void checkoutRef(ctx, r)}
       onContextMenu={(e) => ctx.menu(e, branchMenu(ctx, r))}
@@ -85,6 +121,22 @@ function RefItem({ r, label }: { r: RefInfo; label?: string }) {
       {r.gone && <span className="chip warn">gone</span>}
       {r.behind > 0 && <span className="chip">↓{r.behind}</span>}
       {r.ahead > 0 && <span className="chip">↑{r.ahead}</span>}
+      {soloed && <Crosshair size={12} className="solo-mark" aria-label="Soloed" />}
+      {!r.current && (
+        // Quick toggle; the context menu offers the same (and solo) by keyboard.
+        <span
+          className={`side-eye ${hidden ? 'on' : ''}`}
+          aria-hidden="true"
+          title={hidden ? 'Show in graph' : 'Hide in graph'}
+          onClick={(e) => {
+            e.stopPropagation();
+            ctx.setFilter(toggleHidden(ctx.filter, r.name));
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
+          {hidden ? <EyeOff size={12} /> : <Eye size={12} />}
+        </span>
+      )}
     </button>
   );
 }
@@ -117,15 +169,21 @@ export function Sidebar() {
         <Section title="Local" count={heads.length} onAdd={() => void createBranch(ctx)} addLabel="Create branch">
           <Limited items={heads}>{(r) => <RefItem key={r.name} r={r} />}</Limited>
         </Section>
-        <Section title="Remote" count={remoteRefs.length} onAdd={() => void addRemote(ctx)} addLabel="Add remote">
+        <Section
+          title="Remote"
+          count={remoteRefs.length}
+          onAdd={() => void addRemote(ctx)}
+          addLabel="Add remote"
+          extra={<GroupEye prefix="refs/remotes/" what="remote branches" />}
+        >
           {snap.remotes.map((remote) => {
             const items = remoteRefs.filter((r) => r.remote === remote);
             if (!items.length && q && !match(remote)) return null;
             return (
               <div key={remote}>
                 <button
-                  className="side-group"
-                  title={`${remote}: right-click to fetch, edit, rename or remove`}
+                  className={`side-group ${isHidden(ctx.filter, `refs/remotes/${remote}/`) ? 'filtered' : ''}`}
+                  title={`${remote}: click for fetch, edit, rename, remove and hide`}
                   onContextMenu={(e) => ctx.menu(e, remoteMenu(ctx, remote))}
                   onClick={(e) => ctx.menu(e, remoteMenu(ctx, remote))}
                 >
@@ -139,7 +197,7 @@ export function Sidebar() {
           })}
           {snap.remotes.length === 0 && <div className="side-empty">No remotes</div>}
         </Section>
-        <Section title="Tags" count={tags.length}>
+        <Section title="Tags" count={tags.length} extra={<GroupEye prefix="refs/tags/" what="tags" />}>
           <Limited items={tags}>{(r) => <RefItem key={r.name} r={r} />}</Limited>
         </Section>
         <Section title="Stashes" count={stashes.length} onAdd={() => void stashChanges(ctx)} addLabel="Stash changes">

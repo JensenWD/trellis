@@ -1,37 +1,97 @@
 // The commit graph: a virtualised list of rows, each with ref badges, the
-// lane drawing computed by the Rust core, and commit metadata.
+// lane drawing computed by the Rust core, and commit metadata. Columns can be
+// resized, reordered and hidden; rows can be searched and filtered by author
+// (non-matching rows are dimmed, never removed: lanes are laid out over the
+// full list).
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Archive, Check, Cloud, GitBranch, Search, Tag } from 'lucide-react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
+import { Archive, Check, ChevronDown, ChevronUp, Cloud, GitBranch, Search, Tag, User, X } from 'lucide-react';
 import { branchMenu, checkoutRef, commitMenu } from './actions.ts';
+import { NO_FILTER, isEmpty, isHidden } from './filter.ts';
 import type { RefInfo, Row, Snapshot } from './types.ts';
 import { formatDate, formatShortDate, laneColor, shortSha, useApp } from './ui.tsx';
 
 export const ROW_H = 34;
 const PAD = 14;
 const MAX_GRAPH_W = 200;
-const COL = { refs: 170, author: 130, date: 148, sha: 78, subjectMin: 180 };
 const OVERSCAN = 12;
 
 /** Lanes get narrower when a history has many parallel branches. */
 const laneWidth = (lanes: number) => (lanes > 18 ? 10 : 16);
+
+// ---- columns -------------------------------------------------------------------
+
+type ColumnId = 'refs' | 'graph' | 'subject' | 'author' | 'date' | 'sha';
+
+const COLUMNS: Record<ColumnId, { label: string; width: number; min: number }> = {
+  refs: { label: 'Branch / Tag', width: 170, min: 70 },
+  graph: { label: 'Graph', width: 0, min: 40 },
+  subject: { label: 'Message', width: 0, min: 180 },
+  author: { label: 'Author', width: 130, min: 70 },
+  date: { label: 'Date', width: 148, min: 80 },
+  sha: { label: 'Hash', width: 78, min: 60 },
+};
+const DEFAULT_ORDER: ColumnId[] = ['refs', 'graph', 'subject', 'author', 'date', 'sha'];
+/** Dropped first, in this order, when the panel is too narrow for the message. */
+const AUTO_HIDE: ColumnId[] = ['date', 'author'];
+const COLUMNS_KEY = 'trellis.columns';
+
+interface ColumnPrefs {
+  order: ColumnId[];
+  /** Hidden by the user; wins over the automatic hiding for narrow panels. */
+  hidden: ColumnId[];
+  widths: Partial<Record<ColumnId, number>>;
+}
+
+const isColumn = (c: unknown): c is ColumnId => typeof c === 'string' && c in COLUMNS;
+
+function loadColumns(): ColumnPrefs {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? 'null') as Partial<ColumnPrefs> | null;
+    const order = Array.isArray(raw?.order) ? raw.order.filter(isColumn) : [];
+    const valid = order.length === DEFAULT_ORDER.length && new Set(order).size === order.length;
+    const widths: ColumnPrefs['widths'] = {};
+    for (const [c, w] of Object.entries(raw?.widths ?? {})) {
+      if (isColumn(c) && typeof w === 'number' && Number.isFinite(w)) widths[c] = Math.max(COLUMNS[c].min, Math.round(w));
+    }
+    return {
+      order: valid ? order : DEFAULT_ORDER,
+      hidden: (Array.isArray(raw?.hidden) ? raw.hidden.filter(isColumn) : []).filter((c) => c !== 'subject'),
+      widths,
+    };
+  } catch {
+    return { order: DEFAULT_ORDER, hidden: [], widths: {} };
+  }
+}
+
+function saveColumns(prefs: ColumnPrefs) {
+  try {
+    localStorage.setItem(COLUMNS_KEY, JSON.stringify(prefs));
+  } catch {
+    /* not remembered */
+  }
+}
 
 function refOrder(r: RefInfo): number {
   if (r.current) return 0;
   return r.kind === 'head' ? 1 : r.kind === 'remote' ? 2 : 3;
 }
 
+// ---- rows ----------------------------------------------------------------------
+
 function GraphCell({
   row,
   width,
   laneW,
   isHead,
-  hasRefs,
+  connect,
 }: {
   row: Row;
   width: number;
   laneW: number;
   isHead: boolean;
-  hasRefs: boolean;
+  /** Draw the line from the ref badges (directly to the left) to the node. */
+  connect: boolean;
 }) {
   const laneX = (lane: number) => PAD + lane * laneW;
   const R = laneW / 2 - 1; // corner radius of lane turns
@@ -41,7 +101,7 @@ function GraphCell({
   const dashed = row.kind !== 'commit';
   return (
     <svg className="graph-cell" width={width} height={ROW_H} aria-hidden="true">
-      {hasRefs && <path d={`M0 ${mid}H${xc}`} stroke={color} strokeWidth={1} opacity={0.45} />}
+      {connect && <path d={`M0 ${mid}H${xc}`} stroke={color} strokeWidth={1} opacity={0.45} />}
       {row.through.map(([lane, c]) => (
         <path key={`t${lane}`} d={`M${laneX(lane)} 0V${ROW_H}`} stroke={laneColor(c)} />
       ))}
@@ -112,19 +172,94 @@ function RefBadge({ r, color }: { r: RefInfo; color: string }) {
 interface RowProps {
   row: Row;
   refs: RefInfo[] | undefined;
+  columns: ColumnId[];
   graphWidth: number;
   laneW: number;
+  connect: boolean;
   selected: boolean;
   isHead: boolean;
   dim: boolean;
   fileCount: number;
 }
 
-const GraphRow = memo(function GraphRow({ row, refs, graphWidth, laneW, selected, isHead, dim, fileCount }: RowProps) {
+const GraphRow = memo(function GraphRow({
+  row,
+  refs,
+  columns,
+  graphWidth,
+  laneW,
+  connect,
+  selected,
+  isHead,
+  dim,
+  fileCount,
+}: RowProps) {
   const ctx = useApp();
   const color = laneColor(row.color);
   const shown = refs?.slice(0, 2) ?? [];
   const extra = (refs?.length ?? 0) - shown.length;
+  const cell = (c: ColumnId) => {
+    switch (c) {
+      case 'refs':
+        return (
+          <div key={c} className="cell refs">
+            {shown.map((r) => (
+              <RefBadge key={r.name} r={r} color={color} />
+            ))}
+            {extra > 0 && (
+              <span className="ref-more" title={refs!.slice(2).map((r) => r.short).join('\n')}>
+                +{extra}
+              </span>
+            )}
+          </div>
+        );
+      case 'graph':
+        return (
+          <GraphCell
+            key={c}
+            row={row}
+            width={graphWidth}
+            laneW={laneW}
+            isHead={isHead}
+            connect={connect && shown.length > 0}
+          />
+        );
+      case 'subject':
+        return (
+          <div key={c} className="cell subject">
+            {row.kind === 'wip' ? (
+              <span className="wip-label">
+                Uncommitted changes <span className="count">{fileCount}</span>
+              </span>
+            ) : row.kind === 'stash' ? (
+              <span className="stash-label">
+                <Archive size={12} /> {row.subject}
+              </span>
+            ) : (
+              row.subject
+            )}
+          </div>
+        );
+      case 'author':
+        return (
+          <div key={c} className="cell author">
+            {row.author}
+          </div>
+        );
+      case 'date':
+        return (
+          <div key={c} className="cell date" title={formatDate(row.date)}>
+            {formatShortDate(row.date)}
+          </div>
+        );
+      case 'sha':
+        return (
+          <div key={c} className="cell sha">
+            {row.kind === 'wip' ? '' : shortSha(row.id)}
+          </div>
+        );
+    }
+  };
   return (
     <div
       className={`row ${selected ? 'selected' : ''} ${dim ? 'dim' : ''} ${row.kind}`}
@@ -137,38 +272,12 @@ const GraphRow = memo(function GraphRow({ row, refs, graphWidth, laneW, selected
         ctx.menu(e, commitMenu(ctx, row));
       }}
     >
-      <div className="cell refs">
-        {shown.map((r) => (
-          <RefBadge key={r.name} r={r} color={color} />
-        ))}
-        {extra > 0 && (
-          <span className="ref-more" title={refs!.slice(2).map((r) => r.short).join('\n')}>
-            +{extra}
-          </span>
-        )}
-      </div>
-      <GraphCell row={row} width={graphWidth} laneW={laneW} isHead={isHead} hasRefs={shown.length > 0} />
-      <div className="cell subject">
-        {row.kind === 'wip' ? (
-          <span className="wip-label">
-            Uncommitted changes <span className="count">{fileCount}</span>
-          </span>
-        ) : row.kind === 'stash' ? (
-          <span className="stash-label">
-            <Archive size={12} /> {row.subject}
-          </span>
-        ) : (
-          row.subject
-        )}
-      </div>
-      <div className="cell author">{row.author}</div>
-      <div className="cell date" title={formatDate(row.date)}>
-        {formatShortDate(row.date)}
-      </div>
-      <div className="cell sha">{row.kind === 'wip' ? '' : shortSha(row.id)}</div>
+      {columns.map(cell)}
     </div>
   );
 });
+
+// ---- graph ---------------------------------------------------------------------
 
 export function Graph({
   snap,
@@ -185,26 +294,48 @@ export function Graph({
   const [size, setSize] = useState({ w: 900, h: 600 });
   const height = size.h;
   const [query, setQuery] = useState('');
-  const [matchAt, setMatchAt] = useState(0);
+  const [author, setAuthor] = useState<string | null>(null);
+  const [matchAt, setMatchAt] = useState(-1);
+  const [prefs, setPrefs] = useState<ColumnPrefs>(loadColumns);
+  const [dragging, setDragging] = useState<ColumnId | null>(null);
+  const [dropAt, setDropAt] = useState<{ column: ColumnId; after: boolean } | null>(null);
   const { rows } = snap;
+  const filter = ctx.filter ?? NO_FILTER;
 
+  const updatePrefs = (next: ColumnPrefs) => {
+    setPrefs(next);
+    saveColumns(next);
+  };
+
+  // Badges: refs hidden from the graph lose theirs (the checked-out branch
+  // always keeps its badge).
   const refsBySha = useMemo(() => {
     const map = new Map<string, RefInfo[]>();
     for (const r of snap.refs) {
+      if (!r.current && isHidden(filter, r.name)) continue;
       const list = map.get(r.sha);
       if (list) list.push(r);
       else map.set(r.sha, [r]);
     }
     for (const list of map.values()) list.sort((a, b) => refOrder(a) - refOrder(b));
     return map;
-  }, [snap.refs]);
+  }, [snap.refs, filter]);
 
+  const authors = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of rows) if (r.kind === 'commit') counts.set(r.author, (counts.get(r.author) ?? 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [rows]);
+
+  // Rows matching both the search text and the author filter; the rest dim.
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return null;
+    if (!q && author === null) return null;
     const hits: number[] = [];
     rows.forEach((r, i) => {
+      if (author !== null && (r.kind !== 'commit' || r.author !== author)) return;
       if (
+        !q ||
         r.subject.toLowerCase().includes(q) ||
         r.author.toLowerCase().includes(q) ||
         r.id.toLowerCase().startsWith(q) ||
@@ -213,7 +344,7 @@ export function Graph({
         hits.push(i);
     });
     return hits;
-  }, [query, rows, refsBySha]);
+  }, [query, author, rows, refsBySha]);
   const matchSet = useMemo(() => (matches ? new Set(matches) : null), [matches]);
 
   useLayoutEffect(() => {
@@ -242,57 +373,220 @@ export function Graph({
 
   const jump = (delta: number) => {
     if (!matches?.length) return;
-    const next = (matchAt + delta + matches.length) % matches.length;
+    const next = matchAt < 0 && delta < 0 ? matches.length - 1 : (matchAt + delta + matches.length) % matches.length;
     setMatchAt(next);
     scrollToIndex(matches[next]);
     ctx.select(rows[matches[next]].id);
   };
 
   const laneW = laneWidth(snap.maxLanes);
-  const graphWidth = Math.min(MAX_GRAPH_W, Math.max(56, PAD * 2 + (snap.maxLanes - 1) * laneW));
-  // Drop the least important columns when the panel is too narrow for the message.
-  const room = size.w - COL.refs - graphWidth - COL.sha - COL.subjectMin;
-  const showDate = room >= COL.date;
-  const showAuthor = room >= COL.date + COL.author;
-  const cols = [
-    `${COL.refs}px`,
-    `${graphWidth}px`,
-    'minmax(0, 1fr)',
-    ...(showAuthor ? [`${COL.author}px`] : []),
-    ...(showDate ? [`${COL.date}px`] : []),
-    `${COL.sha}px`,
-  ].join(' ');
+  const autoGraph = Math.min(MAX_GRAPH_W, Math.max(56, PAD * 2 + (snap.maxLanes - 1) * laneW));
+  const width = (c: ColumnId) => prefs.widths[c] ?? (c === 'graph' ? autoGraph : COLUMNS[c].width);
+  const graphWidth = width('graph');
+
+  // Columns the user shows, then the automatic hiding for narrow panels:
+  // date first, then author, until the message has room. A column the user
+  // hid stays hidden however wide the panel is. Memoized so rows only
+  // re-render when the columns really change.
+  const columnKey = (() => {
+    let list = prefs.order.filter((c) => !prefs.hidden.includes(c));
+    const fixed = (l: ColumnId[]) => l.filter((c) => c !== 'subject').reduce((sum, c) => sum + width(c), 0);
+    for (const c of AUTO_HIDE) {
+      if (size.w - fixed(list) >= COLUMNS.subject.min) break;
+      list = list.filter((x) => x !== c);
+    }
+    return list.join(',');
+  })();
+  const columns = useMemo(() => columnKey.split(',') as ColumnId[], [columnKey]);
+  // The badge-to-node line assumes the badges sit directly left of the graph.
+  const connect = columns.indexOf('refs') >= 0 && columns.indexOf('refs') + 1 === columns.indexOf('graph');
+  const template = columns.map((c) => (c === 'subject' ? 'minmax(0, 1fr)' : `${width(c)}px`)).join(' ');
+
   const first = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN);
   const last = Math.min(rows.length, Math.ceil((scrollTop + height) / ROW_H) + OVERSCAN);
-  const style = { '--cols': cols, '--row-h': `${ROW_H}px` } as React.CSSProperties;
+  const style = { '--cols': template, '--row-h': `${ROW_H}px` } as React.CSSProperties;
+
+  const startResize = (e: ReactPointerEvent, c: ColumnId) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const target = e.currentTarget as HTMLElement;
+    target.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const startW = width(c);
+    let latest = prefs;
+    const move = (ev: PointerEvent) => {
+      const w = Math.max(COLUMNS[c].min, Math.round(startW + ev.clientX - startX));
+      latest = { ...prefs, widths: { ...prefs.widths, [c]: w } };
+      setPrefs(latest);
+    };
+    const up = () => {
+      target.removeEventListener('pointermove', move);
+      target.removeEventListener('pointerup', up);
+      target.removeEventListener('pointercancel', up);
+      saveColumns(latest);
+    };
+    target.addEventListener('pointermove', move);
+    target.addEventListener('pointerup', up);
+    target.addEventListener('pointercancel', up);
+  };
+
+  const drop = (target: ColumnId, after: boolean) => {
+    if (!dragging || dragging === target) return;
+    const order = prefs.order.filter((c) => c !== dragging);
+    order.splice(order.indexOf(target) + (after ? 1 : 0), 0, dragging);
+    updatePrefs({ ...prefs, order });
+  };
+
+  const columnMenu = (e: React.MouseEvent) =>
+    ctx.menu(e, [
+      ...DEFAULT_ORDER.filter((c) => c !== 'subject').map((c) => {
+        const hidden = prefs.hidden.includes(c);
+        return {
+          label: `${hidden ? 'Show' : 'Hide'} ${COLUMNS[c].label} column`,
+          onClick: () =>
+            updatePrefs({ ...prefs, hidden: hidden ? prefs.hidden.filter((x) => x !== c) : [...prefs.hidden, c] }),
+        };
+      }),
+      { separator: true },
+      { label: 'Reset columns', onClick: () => updatePrefs({ order: DEFAULT_ORDER, hidden: [], widths: {} }) },
+    ]);
+
+  const authorMenu = (e: React.MouseEvent) =>
+    ctx.menu(e, [
+      { label: author === null ? '✓ All authors' : 'All authors', onClick: () => setAuthor(null) },
+      { separator: true },
+      ...authors.slice(0, 40).map(([name, count]) => ({
+        label: `${name === author ? '✓ ' : ''}${name} (${count})`,
+        onClick: () => {
+          setAuthor(name);
+          setMatchAt(-1);
+        },
+      })),
+    ]);
+
+  const soloNames = filter.solo.map((n) => snap.refs.find((r) => r.name === n)?.short ?? n);
 
   return (
-    <div className={`graph ${showAuthor ? '' : 'no-author'} ${showDate ? '' : 'no-date'}`} style={style}>
-      <div className="graph-head" role="row">
-        <div className="cell">Branch / Tag</div>
-        <div className="cell">Graph</div>
-        <div className="cell search">
-          <Search size={13} />
-          <input
-            type="search"
-            aria-label="Search commits"
-            placeholder="Search commits, authors, hashes…"
-            value={query}
-            spellCheck={false}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setMatchAt(-1);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') jump(e.shiftKey ? -1 : 1);
-              if (e.key === 'Escape') setQuery('');
-            }}
-          />
-          {matches && <span className="match-count">{matches.length} found</span>}
+    <div className="graph" style={style}>
+      {!isEmpty(filter) && (
+        <div className="graph-filter" role="status">
+          {filter.solo.length ? (
+            <span>
+              Showing only <strong>{soloNames.join(', ')}</strong>
+            </span>
+          ) : (
+            <span>
+              {filter.hide.length} hidden from the graph:{' '}
+              <span className="dim">{filter.hide.map((h) => h.replace(/^refs\/(heads|remotes|tags)\//, '').replace(/^refs\//, '') || 'all').join(', ')}</span>
+            </span>
+          )}
+          <span className="spacer" />
+          <button className="btn small" onClick={() => ctx.setFilter(NO_FILTER)}>
+            Show all
+          </button>
         </div>
-        <div className="cell author">Author</div>
-        <div className="cell date">Date</div>
-        <div className="cell">Hash</div>
+      )}
+      <div className="graph-head" role="row" onContextMenu={columnMenu}>
+        {columns.map((c) => (
+          <div
+            key={c}
+            className={`cell head-${c} ${dragging === c ? 'dragging' : ''} ${dropAt?.column === c ? (dropAt.after ? 'drop-after' : 'drop-before') : ''}`}
+            onDragOver={(e) => {
+              if (!dragging || dragging === c) return;
+              e.preventDefault();
+              const box = e.currentTarget.getBoundingClientRect();
+              setDropAt({ column: c, after: e.clientX > box.left + box.width / 2 });
+            }}
+            onDragLeave={() => setDropAt(null)}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (dropAt) drop(dropAt.column, dropAt.after);
+              setDropAt(null);
+              setDragging(null);
+            }}
+          >
+            {c === 'subject' ? (
+              <div className="search">
+                <Search size={13} />
+                <input
+                  type="search"
+                  aria-label="Search commits"
+                  placeholder="Search commits, authors, hashes…"
+                  value={query}
+                  spellCheck={false}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setMatchAt(-1);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') jump(e.shiftKey ? -1 : 1);
+                    if (e.key === 'Escape') setQuery('');
+                  }}
+                />
+                {author !== null && (
+                  <span className="chip author-chip" title={`Only commits by ${author} are highlighted`}>
+                    by {author}
+                    <button aria-label="Clear author filter" onClick={() => setAuthor(null)}>
+                      <X size={11} />
+                    </button>
+                  </span>
+                )}
+                {matches && (
+                  <>
+                    <span className="match-count">
+                      {matchAt >= 0 && matches.length ? `${matchAt + 1} of ${matches.length}` : `${matches.length} found`}
+                    </span>
+                    <button className="icon-btn" aria-label="Previous match" disabled={!matches.length} onClick={() => jump(-1)}>
+                      <ChevronUp size={14} />
+                    </button>
+                    <button className="icon-btn" aria-label="Next match" disabled={!matches.length} onClick={() => jump(1)}>
+                      <ChevronDown size={14} />
+                    </button>
+                  </>
+                )}
+                <button
+                  className={`icon-btn ${author !== null ? 'on' : ''}`}
+                  aria-label="Filter by author"
+                  title="Filter by author"
+                  onClick={authorMenu}
+                >
+                  <User size={14} />
+                </button>
+              </div>
+            ) : (
+              <span
+                className="head-label"
+                draggable
+                title="Drag to reorder; right-click to show or hide columns"
+                onDragStart={(e) => {
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', c);
+                  setDragging(c);
+                }}
+                onDragEnd={() => {
+                  setDragging(null);
+                  setDropAt(null);
+                }}
+              >
+                {COLUMNS[c].label}
+              </span>
+            )}
+            {c !== 'subject' && (
+              <span
+                className="col-resize"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={`Resize ${COLUMNS[c].label} column`}
+                onPointerDown={(e) => startResize(e, c)}
+                onDoubleClick={() => {
+                  const widths = { ...prefs.widths };
+                  delete widths[c];
+                  updatePrefs({ ...prefs, widths });
+                }}
+              />
+            )}
+          </div>
+        ))}
       </div>
       <div
         className="graph-scroll"
@@ -308,8 +602,10 @@ export function Graph({
                 key={row.id}
                 row={row}
                 refs={refsBySha.get(row.id)}
+                columns={columns}
                 graphWidth={graphWidth}
                 laneW={laneW}
+                connect={connect}
                 selected={ctx.selected === row.id}
                 isHead={row.id === snap.head}
                 dim={matchSet !== null && !matchSet.has(first + i)}

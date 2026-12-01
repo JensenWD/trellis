@@ -575,6 +575,38 @@ button.side-group:hover {
   color: var(--accent);
 }
 
+.side-item.filtered > .side-label,
+.side-item.filtered > svg:first-child,
+.side-group.filtered {
+  opacity: 0.45;
+}
+
+.side-eye {
+  display: inline-flex;
+  visibility: hidden;
+  padding: 2px;
+  border-radius: 4px;
+  color: var(--dim);
+}
+
+.side-item:hover .side-eye,
+.side-eye.on {
+  visibility: visible;
+}
+
+.side-eye:hover {
+  background: var(--select);
+  color: var(--text);
+}
+
+.side-eye.on {
+  color: var(--accent);
+}
+
+.side-item .solo-mark {
+  color: var(--accent);
+}
+
 .side-empty {
   padding: 4px 10px 6px 26px;
   color: var(--dim);
@@ -610,17 +642,90 @@ button.side-group:hover {
 }
 
 .graph-head .cell {
+  position: relative;
   padding: 0 8px;
   color: var(--dim);
   font-size: 12px;
 }
 
-.no-author .cell.author,
-.no-date .cell.date {
-  display: none;
+.head-label {
+  cursor: grab;
+}
+
+.graph-head .cell.dragging {
+  opacity: 0.4;
+}
+
+.graph-head .cell.drop-before {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.graph-head .cell.drop-after {
+  box-shadow: inset -2px 0 0 var(--accent);
+}
+
+.col-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.col-resize::after {
+  content: '';
+  position: absolute;
+  top: 9px;
+  bottom: 9px;
+  right: 0;
+  width: 1px;
+  background: var(--border);
+}
+
+.col-resize:hover::after {
+  width: 2px;
+  background: var(--accent);
+}
+
+.graph-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 12px;
+  background: #172234;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  flex: none;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.graph-filter > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.author-chip {
+  gap: 4px;
+  color: var(--text);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.author-chip button {
+  display: inline-flex;
+  color: var(--dim);
+}
+
+.icon-btn.on {
+  color: var(--accent);
 }
 
 .graph-head .search {
+  height: 100%;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1412,6 +1517,8 @@ td.del .wd {
 .menu {
   position: fixed;
   z-index: 60;
+  max-height: min(70vh, 600px);
+  overflow-y: auto;
   min-width: 190px;
   max-width: 480px;
   padding: 5px;

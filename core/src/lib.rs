@@ -36,7 +36,10 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
                 .map(|n| n as usize)
                 .unwrap_or(read::DEFAULT_LIMIT);
             let fast = args.get("fast").and_then(Value::as_bool).unwrap_or(false);
-            to_value(read::snapshot_with(Path::new(text(args, "root")?), limit, fast)?)
+            // A malformed filter is ignored rather than failing the load.
+            let filter: read::GraphFilter =
+                args.get("filter").and_then(|f| serde_json::from_value(f.clone()).ok()).unwrap_or_default();
+            to_value(read::snapshot_filtered(Path::new(text(args, "root")?), limit, fast, &filter)?)
         }
         "cached" => Ok(read::cached(Path::new(text(args, "path")?)).map_or(Value::Null, Value::String)),
         "detail" => to_value(read::commit_detail(Path::new(text(args, "root")?), text(args, "sha")?)?),

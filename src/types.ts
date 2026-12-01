@@ -1,3 +1,5 @@
+import type { GraphFilter } from './filter.ts';
+
 export interface RepoInfo {
   root: string;
   gitDir: string;
@@ -94,6 +96,8 @@ export interface Snapshot {
   journal: { undo: string | null; redo: string | null };
   /** First-paint data: status and ahead/behind counts are still loading. */
   partial: boolean;
+  /** The graph filter the rows were built with. */
+  filter: GraphFilter;
 }
 
 export interface ChangedFile {

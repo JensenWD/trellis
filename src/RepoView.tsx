@@ -20,6 +20,8 @@ import { ConflictView } from './ConflictView.tsx';
 import { DiffView } from './DiffView.tsx';
 import { FileView } from './FileView.tsx';
 import { Graph } from './Graph.tsx';
+import { loadFilter, normalize, prune, same, saveFilter } from './filter.ts';
+import type { GraphFilter } from './filter.ts';
 import { Sidebar } from './Sidebar.tsx';
 import type { DiffSpec, FileTab, Overlay, RepoInfo, Snapshot } from './types.ts';
 import { AppContext } from './ui.tsx';
@@ -95,6 +97,10 @@ export function RepoView({
   const [overlay, setOverlay] = useState<Overlay | null>(null);
   const [busy, setBusy] = useState(0);
   const [draft, setDraft] = useState({ message: '', amend: false });
+  // Remembered per repository; read before the first snapshot so the first
+  // paint is already filtered.
+  const [filter, setFilterState] = useState<GraphFilter>(() => loadFilter(path));
+  const filterRef = useRef(filter);
 
   const rootRef = useRef(path);
   const infoRef = useRef<RepoInfo | null>(null);
@@ -117,7 +123,9 @@ export function RepoView({
     try {
       do {
         again.current = false;
-        setSnap(await core<Snapshot>('snapshot', { root: rootRef.current, limit: limitRef.current }));
+        setSnap(
+          await core<Snapshot>('snapshot', { root: rootRef.current, limit: limitRef.current, filter: filterRef.current }),
+        );
       } while (again.current);
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -142,10 +150,12 @@ export function RepoView({
         } catch {
           first = null;
         }
+        // A cache drawn with another filter would make the graph flip.
+        if (first && !same(first.filter, filterRef.current)) first = null;
       }
       if (!first) {
         source = 'git';
-        first = await core<Snapshot>('snapshot', { root: path, limit: FIRST_PAGE, fast: true });
+        first = await core<Snapshot>('snapshot', { root: path, limit: FIRST_PAGE, fast: true, filter: filterRef.current });
       }
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -238,6 +248,28 @@ export function RepoView({
     [select, toast],
   );
 
+  const setFilter = useCallback(
+    (next: GraphFilter) => {
+      const tidy = normalize(next);
+      filterRef.current = tidy;
+      setFilterState(tidy);
+      saveFilter(infoRef.current?.root ?? path, tidy);
+      void refresh();
+    },
+    [path, refresh],
+  );
+
+  // Forget hidden or soloed refs that no longer exist.
+  useEffect(() => {
+    if (!snap || snap.partial) return;
+    const kept = prune(filterRef.current, snap.refs);
+    if (!same(kept, filterRef.current)) {
+      filterRef.current = normalize(kept);
+      setFilterState(filterRef.current);
+      saveFilter(snap.repo.root, filterRef.current);
+    }
+  }, [snap]);
+
   const copy = useCallback(
     (text: string, what = 'Text') => {
       navigator.clipboard.writeText(text).then(
@@ -248,10 +280,16 @@ export function RepoView({
     [toast],
   );
 
-  // Drop a selection that no longer exists (e.g. an undone commit).
+  // Drop a selection that disappeared (e.g. an undone commit). A commit that
+  // was never drawn (a hidden branch picked in the sidebar) stays selected.
+  const drawn = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!snap || !selected) return;
-    const exists = selected === 'WIP' ? snap.files.length > 0 : snap.rows.some((r) => r.id === selected);
+    if (!snap) return;
+    const ids = new Set(snap.rows.map((r) => r.id));
+    const was = drawn.current;
+    drawn.current = ids;
+    if (!selected) return;
+    const exists = selected === 'WIP' ? snap.files.length > 0 : ids.has(selected) || !was.has(selected);
     if (!exists && !snap.hasMore) setSelected(null);
   }, [snap, selected]);
 
@@ -271,11 +309,31 @@ export function RepoView({
         openConflict,
         openFile,
         showCommit,
+        filter,
+        setFilter,
         toast,
         openRepo: shell.openRepo,
         copy,
       },
-    [snap, busy, selected, draft, op, ask, menu, select, openDiff, openConflict, openFile, showCommit, toast, shell.openRepo, copy],
+    [
+      snap,
+      busy,
+      selected,
+      draft,
+      op,
+      ask,
+      menu,
+      select,
+      openDiff,
+      openConflict,
+      openFile,
+      showCommit,
+      filter,
+      setFilter,
+      toast,
+      shell.openRepo,
+      copy,
+    ],
   );
 
   // Undo / redo shortcuts for the visible tab, except while typing.
