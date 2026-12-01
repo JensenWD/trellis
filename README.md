@@ -3,6 +3,7 @@
 A fast, native visual Git client. Rust core, Tauri shell, a small React UI for the graph.
 
 - **Commit graph** — every branch, tag, remote and stash drawn as coloured lanes, virtualised so large histories stay smooth. Uncommitted work shows as a node on top of `HEAD`.
+- **Tabs** — keep several repositories open at once; tabs are restored on launch and load on first view. ⌘T opens, ⌘1–9 jumps, Ctrl+Tab cycles, middle-click closes.
 - **Sidebar** — local branches (with ahead/behind counts), remotes, tags, stashes and worktrees, including which branch is checked out in which worktree.
 - **Toolbar** — Undo, Redo, Fetch, Pull (fast-forward / fast-forward only / rebase), Push (and force-with-lease), Branch, Stash, Pop.
 - **Working tree** — stage, unstage and discard files, view diffs, commit or amend.
@@ -22,7 +23,7 @@ pnpm build                 # release build → target/release/bundle/macos/Trell
 target/release/trellis /path/to/repo   # open a specific repository
 ```
 
-The app reopens the last repository on launch; use the **Repository** button to open or switch.
+The app restores your open tabs on launch; use **+** in the tab bar (or the **Repository** button) to open another repository.
 
 ## Loading
 

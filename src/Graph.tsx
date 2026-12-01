@@ -9,7 +9,7 @@ import { formatDate, formatShortDate, laneColor, shortSha, useApp } from './ui.t
 export const ROW_H = 34;
 const PAD = 14;
 const MAX_GRAPH_W = 200;
-const COL = { refs: 170, author: 130, date: 148, sha: 78, subjectMin: 190 };
+const COL = { refs: 170, author: 130, date: 148, sha: 78, subjectMin: 180 };
 const OVERSCAN = 12;
 
 /** Lanes get narrower when a history has many parallel branches. */

@@ -1,106 +1,59 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { MouseEvent, ReactNode } from 'react';
-import {
-  Archive,
-  ArchiveRestore,
-  ArrowDownToLine,
-  ArrowUpFromLine,
-  ChevronDown,
-  FolderOpen,
-  GitBranch,
-  Redo2,
-  RefreshCw,
-  Undo2,
-} from 'lucide-react';
-import { createBranch, push, stashChanges } from './actions.ts';
-import { core, initialRepo, onRepoChanged, pickDirectory, watch } from './api.ts';
-import { Detail } from './Detail.tsx';
-import { DiffView } from './DiffView.tsx';
-import { Graph } from './Graph.tsx';
-import { Sidebar } from './Sidebar.tsx';
-import type { DiffSpec, RepoInfo, Snapshot } from './types.ts';
-import { AppContext, ContextMenu, Dialog, Toasts, baseName } from './ui.tsx';
-import type { Answers, AskConfig, Ctx, MenuItem, OpResult, Toast } from './ui.tsx';
+// The window shell: repository tabs, the welcome screen and app-wide overlays.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MouseEvent } from 'react';
+import { FolderGit2, FolderOpen, Plus, X } from 'lucide-react';
+import { initialRepo, pickDirectory } from './api.ts';
+import { RepoView } from './RepoView.tsx';
+import type { Shell } from './RepoView.tsx';
+import type { RepoInfo } from './types.ts';
+import { ContextMenu, Dialog, Toasts, baseName } from './ui.tsx';
+import type { Answers, AskConfig, MenuItem, Toast } from './ui.tsx';
 
-const PAGE = 3000;
-/** Rows requested for the first paint of a repository with no cache. */
-const FIRST_PAGE = 400;
 const RECENT_KEY = 'trellis.recent';
+const TABS_KEY = 'trellis.tabs';
 
-function loadRecent(): string[] {
+interface Tab {
+  id: number;
+  path: string;
+  name: string;
+}
+
+function readJson<T>(key: string, fallback: T): T {
   try {
-    const list = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]');
-    return Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [];
+    const value = JSON.parse(localStorage.getItem(key) ?? 'null');
+    return value ?? fallback;
   } catch {
-    return [];
+    return fallback;
   }
 }
 
-function saveRecent(list: string[]) {
+function writeJson(key: string, value: unknown) {
   try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 12)));
+    localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    /* storage unavailable: recents just won't persist */
+    /* storage unavailable: tabs and recents just won't persist */
   }
 }
 
-function ToolButton({
-  icon,
-  label,
-  title,
-  badge,
-  disabled,
-  onClick,
-  onMore,
-  moreLabel,
-}: {
-  icon: ReactNode;
-  label: string;
-  title?: string;
-  badge?: number;
-  disabled?: boolean;
-  onClick: () => void;
-  onMore?: (e: MouseEvent) => void;
-  moreLabel?: string;
-}) {
-  return (
-    <div className="tool">
-      <button className="tool-btn" title={title ?? label} disabled={disabled} onClick={onClick}>
-        <span className="tool-icon">
-          {icon}
-          {badge ? <span className="tool-badge">{badge}</span> : null}
-        </span>
-        <span>{label}</span>
-      </button>
-      {onMore && (
-        <button className="tool-more" aria-label={moreLabel} title={moreLabel} disabled={disabled} onClick={onMore}>
-          <ChevronDown size={12} />
-        </button>
-      )}
-    </div>
-  );
-}
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : [];
+
+const normalize = (path: string) => (path.length > 1 ? path.replace(/\/+$/, '') : path);
 
 export function App() {
-  const [root, setRoot] = useState<string | null>(null);
-  const [snap, setSnap] = useState<Snapshot | null>(null);
-  const [recent, setRecent] = useState<string[]>(loadRecent);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [revealRequest, setRevealRequest] = useState<{ id: string; n: number } | null>(null);
-  const [diff, setDiff] = useState<DiffSpec | null>(null);
-  const [busy, setBusy] = useState(0);
+  const [tabs, setTabs] = useState<Tab[]>([]);
+  const [activeId, setActiveId] = useState<number | null>(null);
+  const [recent, setRecent] = useState<string[]>(() => strings(readJson(RECENT_KEY, [])));
+  const [booted, setBooted] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [dialog, setDialog] = useState<{ config: AskConfig; resolve: (a: Answers | null) => void } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
-  const [draft, setDraft] = useState({ message: '', amend: false });
-  const [booted, setBooted] = useState(false);
 
-  const rootRef = useRef<string | null>(null);
-  const limitRef = useRef(PAGE);
-  const loading = useRef(false);
-  const again = useRef(false);
-  const openSeq = useRef(0);
-  const opening = useRef<{ started: number; source: string; data: number; name: string } | null>(null);
+  const tabsRef = useRef<Tab[]>([]);
+  tabsRef.current = tabs;
+  const activeRef = useRef<number | null>(null);
+  activeRef.current = activeId;
+  const nextId = useRef(1);
   const toastId = useRef(0);
 
   const toast = useCallback((text: string, kind: 'info' | 'error' = 'info') => {
@@ -108,136 +61,6 @@ export function App() {
     setToasts((t) => [...t.slice(-3), { id, text, kind }]);
     window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 9000 : 3500);
   }, []);
-
-  const refreshRef = useRef<() => Promise<void>>(async () => undefined);
-  const refresh = useCallback(async () => {
-    const target = rootRef.current;
-    if (!target) return;
-    if (loading.current) {
-      again.current = true;
-      return;
-    }
-    loading.current = true;
-    try {
-      do {
-        again.current = false;
-        const next = await core<Snapshot>('snapshot', { root: target, limit: limitRef.current });
-        if (rootRef.current === target) setSnap(next);
-      } while (again.current && rootRef.current === target);
-    } catch (e) {
-      toast((e as Error).message, 'error');
-    } finally {
-      loading.current = false;
-      // The repository was switched while this load was running.
-      if (rootRef.current && rootRef.current !== target) void refreshRef.current();
-    }
-  }, [toast]);
-  refreshRef.current = refresh;
-
-  const openRepo = useCallback(
-    async (path: string) => {
-      // First paint comes from the fastest source available, then a complete
-      // snapshot replaces it:
-      //   1. the on-disk cache from the last visit (one file read, no git), or
-      //   2. a reduced snapshot that skips status and ahead/behind counts.
-      const seq = ++openSeq.current;
-      const started = performance.now();
-      let first: Snapshot | null = null;
-      let source = 'cache';
-      try {
-        const text = await core<string | null>('cached', { path }).catch(() => null);
-        if (text) {
-          try {
-            first = { ...(JSON.parse(text) as Snapshot), partial: true };
-          } catch {
-            first = null;
-          }
-        }
-        if (!first) {
-          source = 'git';
-          first = await core<Snapshot>('snapshot', { root: path, limit: FIRST_PAGE, fast: true });
-        }
-      } catch (e) {
-        toast((e as Error).message, 'error');
-        return;
-      }
-      if (seq !== openSeq.current) return;
-      const info: RepoInfo = first.repo;
-      rootRef.current = info.root;
-      limitRef.current = PAGE;
-      setSelected(null);
-      setDiff(null);
-      setDraft({ message: '', amend: false });
-      setRoot(info.root);
-      setSnap(first);
-      setRecent((list) => {
-        const next = [info.root, ...list.filter((p) => p !== info.root)];
-        saveRecent(next);
-        return next;
-      });
-      watch(info.commonDir);
-      opening.current = { started, source, data: performance.now() - started, name: info.name };
-      await refresh();
-    },
-    [refresh, toast],
-  );
-
-  const chooseRepo = useCallback(async () => {
-    const path = await pickDirectory('Open a Git repository');
-    if (path) await openRepo(path);
-  }, [openRepo]);
-
-  // Load timing: `rendered` is when the first snapshot is in the DOM (the
-  // browser paints it on the next frame).
-  useLayoutEffect(() => {
-    const o = opening.current;
-    if (!o || !snap) return;
-    opening.current = null;
-    const rendered = performance.now() - o.started;
-    (window as unknown as { __trellisLoad: unknown }).__trellisLoad = { source: o.source, data: o.data, rendered };
-    console.info(`Trellis: ${o.name} on screen in ${rendered.toFixed(1)} ms (data from ${o.source}: ${o.data.toFixed(1)} ms)`);
-  }, [snap]);
-
-  // Startup: a path from the command line / URL, else the last repository.
-  useEffect(() => {
-    void (async () => {
-      const initial = (await initialRepo().catch(() => null)) ?? loadRecent()[0];
-      if (initial) await openRepo(initial);
-      setBooted(true);
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    const onFocus = () => void refresh();
-    window.addEventListener('focus', onFocus);
-    const off = onRepoChanged(() => void refresh());
-    return () => {
-      window.removeEventListener('focus', onFocus);
-      off();
-    };
-  }, [refresh]);
-
-  const op = useCallback(
-    async (name: string, params: Record<string, unknown> = {}, opts: { quiet?: boolean } = {}): Promise<OpResult> => {
-      const target = rootRef.current;
-      if (!target) return { ok: false, error: 'No repository open' };
-      setBusy((n) => n + 1);
-      try {
-        const res = await core<{ message: string | null }>('op', { root: target, op: name, params });
-        if (res.message) toast(res.message);
-        return { ok: true };
-      } catch (e) {
-        const error = (e as Error).message;
-        if (!opts.quiet) toast(error, 'error');
-        return { ok: false, error };
-      } finally {
-        await refresh();
-        setBusy((n) => n - 1);
-      }
-    },
-    [refresh, toast],
-  );
 
   const ask = useCallback(
     (config: AskConfig) => new Promise<Answers | null>((resolve) => setDialog({ config, resolve })),
@@ -249,73 +72,224 @@ export function App() {
     if (items.length) setMenu({ x: e.clientX, y: e.clientY, items });
   }, []);
 
-  const select = useCallback((id: string | null, reveal = false) => {
-    setSelected(id);
-    setDiff(null);
-    if (id && reveal) setRevealRequest((r) => ({ id, n: (r?.n ?? 0) + 1 }));
+  const openRepo = useCallback(async (path: string) => {
+    const wanted = normalize(path);
+    const existing = tabsRef.current.find((t) => t.path === wanted);
+    if (existing) {
+      setActiveId(existing.id);
+      return;
+    }
+    const tab = { id: nextId.current++, path: wanted, name: baseName(wanted) };
+    tabsRef.current = [...tabsRef.current, tab];
+    setTabs(tabsRef.current);
+    setActiveId(tab.id);
   }, []);
 
-  const copy = useCallback(
-    (text: string, what = 'Text') => {
-      navigator.clipboard.writeText(text).then(
-        () => toast(`${what} copied`),
-        () => toast('Could not access the clipboard', 'error'),
-      );
+  const closeTab = useCallback((id: number) => {
+    const list = tabsRef.current;
+    const index = list.findIndex((t) => t.id === id);
+    if (index < 0) return;
+    const next = list.filter((t) => t.id !== id);
+    tabsRef.current = next;
+    setTabs(next);
+    if (activeRef.current === id) setActiveId((next[index] ?? next[index - 1])?.id ?? null);
+  }, []);
+
+  /** A tab finished loading: record the canonical path, merging duplicates. */
+  const loaded = useCallback(
+    (id: number, info: RepoInfo) => {
+      const twin = tabsRef.current.find((t) => t.id !== id && t.path === info.root);
+      if (twin) {
+        // The same repository was opened through another path (e.g. a symlink).
+        closeTab(id);
+        setActiveId(twin.id);
+        return;
+      }
+      tabsRef.current = tabsRef.current.map((t) => (t.id === id ? { ...t, path: info.root, name: info.name } : t));
+      setTabs(tabsRef.current);
+      setRecent((list) => {
+        const next = [info.root, ...list.filter((p) => p !== info.root)].slice(0, 12);
+        writeJson(RECENT_KEY, next);
+        return next;
+      });
     },
-    [toast],
+    [closeTab],
   );
 
-  // Drop a selection that no longer exists (e.g. an undone commit).
+  const chooseRepo = useCallback(async () => {
+    const path = await pickDirectory('Open a Git repository');
+    if (path) await openRepo(path);
+  }, [openRepo]);
+
+  const repoMenu = useCallback(
+    (e: MouseEvent, current: string | null) => {
+      const open = new Set(tabsRef.current.map((t) => t.path));
+      const others = recent.filter((p) => p !== current && !open.has(p));
+      showMenu(e, [
+        { label: 'Open repository in new tab…', onClick: () => void chooseRepo() },
+        ...(others.length ? [{ separator: true }] : []),
+        ...others.map((p) => ({ label: `${baseName(p)}  —  ${p}`, onClick: () => void openRepo(p) })),
+      ]);
+    },
+    [recent, showMenu, chooseRepo, openRepo],
+  );
+
+  // Startup: restore the previous session's tabs, plus any repository given
+  // on the command line / URL (which becomes the active tab).
   useEffect(() => {
-    if (!snap || !selected) return;
-    const exists = selected === 'WIP' ? snap.files.length > 0 : snap.rows.some((r) => r.id === selected);
-    if (!exists && !snap.hasMore) setSelected(null);
-  }, [snap, selected]);
+    void (async () => {
+      const saved = readJson<{ paths?: unknown; active?: unknown }>(TABS_KEY, {});
+      let paths = strings(saved.paths);
+      if (paths.length === 0) paths = strings(readJson(RECENT_KEY, [])).slice(0, 1);
+      const restored = paths.map((p) => ({ id: nextId.current++, path: normalize(p), name: baseName(p) }));
+      tabsRef.current = restored;
+      setTabs(restored);
+      const initial = await initialRepo().catch(() => null);
+      if (initial) await openRepo(initial);
+      else setActiveId((restored.find((t) => t.path === saved.active) ?? restored[0])?.id ?? null);
+      setBooted(true);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const ctx = useMemo<Ctx | null>(
-    () =>
-      snap && {
-        snap,
-        busy: busy > 0 || snap.partial,
-        selected,
-        draft,
-        setDraft,
-        op,
-        ask,
-        menu: showMenu,
-        select,
-        openDiff: setDiff,
-        toast,
-        openRepo,
-        copy,
-      },
-    [snap, busy, selected, draft, op, ask, showMenu, select, toast, openRepo, copy],
-  );
+  useEffect(() => {
+    if (!booted) return;
+    writeJson(TABS_KEY, { paths: tabs.map((t) => t.path), active: tabs.find((t) => t.id === activeId)?.path ?? null });
+  }, [booted, tabs, activeId]);
 
-  // Undo / redo shortcuts, except while typing.
+  // Tab shortcuts: ⌘/Ctrl+T opens, ⌘/Ctrl+1…9 jumps, Ctrl+Tab cycles.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'z') return;
-      const el = e.target as HTMLElement;
-      if (el.closest('input, textarea, select') || dialog) return;
-      e.preventDefault();
-      void op(e.shiftKey ? 'redo' : 'undo');
+      const list = tabsRef.current;
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        void chooseRepo();
+      } else if (mod && /^[1-9]$/.test(e.key)) {
+        const tab = e.key === '9' ? list[list.length - 1] : list[Number(e.key) - 1];
+        if (tab) {
+          e.preventDefault();
+          setActiveId(tab.id);
+        }
+      } else if (e.ctrlKey && e.key === 'Tab' && list.length > 1) {
+        e.preventDefault();
+        const at = list.findIndex((t) => t.id === activeRef.current);
+        setActiveId(list[(at + (e.shiftKey ? -1 : 1) + list.length) % list.length].id);
+      }
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [op, dialog]);
+  }, [chooseRepo]);
 
-  const repoMenu = (e: MouseEvent) =>
-    showMenu(e, [
-      { label: 'Open repository…', onClick: () => void chooseRepo() },
-      ...(recent.filter((p) => p !== root).length ? [{ separator: true }] : []),
-      ...recent
-        .filter((p) => p !== root)
-        .map((p) => ({ label: `${baseName(p)}  —  ${p}`, onClick: () => void openRepo(p) })),
-    ]);
+  const shell = useMemo<Shell>(
+    () => ({ toast, ask, menu: showMenu, openRepo, repoMenu }),
+    [toast, ask, showMenu, openRepo, repoMenu],
+  );
 
-  const overlays = (
-    <>
+  // Tabs mount when first shown, so restoring many tabs costs nothing up front.
+  const [visited, setVisited] = useState<Set<number>>(new Set());
+  useEffect(() => {
+    if (activeId !== null && !visited.has(activeId)) setVisited(new Set(visited).add(activeId));
+  }, [activeId, visited]);
+
+  // Two tabs can share a folder name; show the parent folder to tell them apart.
+  const label = (tab: Tab) =>
+    tabs.some((t) => t.id !== tab.id && t.name === tab.name)
+      ? `${tab.name} — ${baseName(tab.path.slice(0, tab.path.lastIndexOf('/')))}`
+      : tab.name;
+
+  return (
+    <div className="shell">
+      {tabs.length > 0 && (
+        <div className="tabs" role="tablist" aria-label="Open repositories">
+          {tabs.map((tab) => (
+            <div
+              key={tab.id}
+              role="tab"
+              tabIndex={0}
+              aria-selected={tab.id === activeId}
+              className={`tab ${tab.id === activeId ? 'active' : ''}`}
+              title={tab.path}
+              onClick={() => setActiveId(tab.id)}
+              onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setActiveId(tab.id)}
+              onAuxClick={(e) => e.button === 1 && closeTab(tab.id)}
+              onContextMenu={(e) =>
+                showMenu(e, [
+                  { label: 'Close tab', onClick: () => closeTab(tab.id) },
+                  {
+                    label: 'Close other tabs',
+                    disabled: tabs.length < 2,
+                    onClick: () => tabs.filter((t) => t.id !== tab.id).forEach((t) => closeTab(t.id)),
+                  },
+                  { separator: true },
+                  {
+                    label: 'Copy path',
+                    onClick: () => void navigator.clipboard.writeText(tab.path).then(() => toast('Path copied')),
+                  },
+                ])
+              }
+            >
+              <FolderGit2 size={14} />
+              <span className="tab-name">{label(tab)}</span>
+              <button
+                className="icon-btn tab-close"
+                aria-label={`Close ${tab.name}`}
+                title="Close tab"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  closeTab(tab.id);
+                }}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+          <button
+            className="icon-btn tab-add"
+            aria-label="Open repository in new tab"
+            title="Open repository in new tab"
+            onClick={(e) => repoMenu(e, null)}
+          >
+            <Plus size={16} />
+          </button>
+        </div>
+      )}
+      <div className="views">
+        {tabs
+          .filter((tab) => visited.has(tab.id) || tab.id === activeId)
+          .map((tab) => (
+            <RepoView
+              key={tab.id}
+              path={tab.path}
+              active={tab.id === activeId}
+              shell={shell}
+              onLoaded={(info) => loaded(tab.id, info)}
+              onFailed={() => closeTab(tab.id)}
+            />
+          ))}
+        {booted && tabs.length === 0 && (
+          <div className="welcome">
+            <div className="welcome-card">
+              <h1>Trellis</h1>
+              <p>A fast visual Git client. Open a repository to see its history.</p>
+              <button className="btn primary" onClick={() => void chooseRepo()}>
+                <FolderOpen size={15} /> Open repository…
+              </button>
+              {recent.length > 0 && (
+                <div className="recent">
+                  <h2>Recent</h2>
+                  {recent.map((p) => (
+                    <button key={p} className="recent-item" onClick={() => void openRepo(p)}>
+                      <strong>{baseName(p)}</strong>
+                      <span>{p}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
       {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
       {dialog && (
         <Dialog
@@ -327,182 +301,6 @@ export function App() {
         />
       )}
       <Toasts toasts={toasts} dismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
-    </>
-  );
-
-  if (!snap || !ctx) {
-    return (
-      <div className="welcome">
-        {booted && !root && (
-          <div className="welcome-card">
-            <h1>Trellis</h1>
-            <p>A fast visual Git client. Open a repository to see its history.</p>
-            <button className="btn primary" onClick={() => void chooseRepo()}>
-              <FolderOpen size={15} /> Open repository…
-            </button>
-            {recent.length > 0 && (
-              <div className="recent">
-                <h2>Recent</h2>
-                {recent.map((p) => (
-                  <button key={p} className="recent-item" onClick={() => void openRepo(p)}>
-                    <strong>{baseName(p)}</strong>
-                    <span>{p}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-        {overlays}
-      </div>
-    );
-  }
-
-  const isBusy = busy > 0 || snap.partial;
-  const noBranch = !snap.branch;
-  const opNames: Record<string, string> = {
-    merge: 'Merge',
-    rebase: 'Rebase',
-    'cherry-pick': 'Cherry-pick',
-    revert: 'Revert',
-  };
-  const conflicts = snap.files.filter((f) => f.conflicted).length;
-
-  return (
-    <AppContext.Provider value={ctx}>
-      <div className="app">
-        <div className="toolbar">
-          <button className="repo-btn" title={snap.repo.root} onClick={repoMenu}>
-            <span className="repo-label">Repository</span>
-            <span className="repo-name">
-              {snap.repo.name} <ChevronDown size={13} />
-            </span>
-          </button>
-          <div className="repo-btn static" title={snap.upstream ? `Tracking ${snap.upstream}` : 'No upstream branch'}>
-            <span className="repo-label">Branch</span>
-            <span className="repo-name">
-              <GitBranch size={13} />
-              {snap.branch ?? `detached at ${snap.head?.slice(0, 7) ?? '—'}`}
-              {snap.behind > 0 && <span className="chip">↓{snap.behind}</span>}
-              {snap.ahead > 0 && <span className="chip">↑{snap.ahead}</span>}
-            </span>
-          </div>
-          <div className="tool-group">
-            <ToolButton
-              icon={<Undo2 size={18} />}
-              label="Undo"
-              title={snap.journal.undo ? `Undo: ${snap.journal.undo}` : 'Nothing to undo'}
-              disabled={isBusy || !snap.journal.undo}
-              onClick={() => void op('undo')}
-            />
-            <ToolButton
-              icon={<Redo2 size={18} />}
-              label="Redo"
-              title={snap.journal.redo ? `Redo: ${snap.journal.redo}` : 'Nothing to redo'}
-              disabled={isBusy || !snap.journal.redo}
-              onClick={() => void op('redo')}
-            />
-          </div>
-          <div className="tool-group">
-            <ToolButton
-              icon={<RefreshCw size={18} />}
-              label="Fetch"
-              title="Fetch all remotes"
-              disabled={isBusy || snap.remotes.length === 0}
-              onClick={() => void op('fetch')}
-            />
-            <ToolButton
-              icon={<ArrowDownToLine size={18} />}
-              label="Pull"
-              title="Pull (fast-forward if possible, otherwise merge)"
-              badge={snap.behind}
-              disabled={isBusy || noBranch || snap.remotes.length === 0}
-              onClick={() => void op('pull', { mode: 'ff' })}
-              moreLabel="Pull options"
-              onMore={(e) =>
-                showMenu(e, [
-                  { label: 'Pull (fast-forward if possible)', onClick: () => void op('pull', { mode: 'ff' }) },
-                  { label: 'Pull (fast-forward only)', onClick: () => void op('pull', { mode: 'ff-only' }) },
-                  { label: 'Pull (rebase)', onClick: () => void op('pull', { mode: 'rebase' }) },
-                ])
-              }
-            />
-            <ToolButton
-              icon={<ArrowUpFromLine size={18} />}
-              label="Push"
-              title={snap.upstream ? `Push to ${snap.upstream}` : 'Publish this branch'}
-              badge={snap.ahead}
-              disabled={isBusy || noBranch || snap.remotes.length === 0}
-              onClick={() => void push(ctx)}
-              moreLabel="Push options"
-              onMore={(e) =>
-                showMenu(e, [
-                  { label: 'Push', onClick: () => void push(ctx) },
-                  { label: 'Force push (with lease)…', danger: true, onClick: () => void push(ctx, true) },
-                ])
-              }
-            />
-          </div>
-          <div className="tool-group">
-            <ToolButton
-              icon={<GitBranch size={18} />}
-              label="Branch"
-              title="Create a branch at HEAD"
-              disabled={isBusy || !snap.head}
-              onClick={() => void createBranch(ctx)}
-            />
-            <ToolButton
-              icon={<Archive size={18} />}
-              label="Stash"
-              title="Stash uncommitted changes"
-              disabled={isBusy || snap.files.length === 0}
-              onClick={() => void stashChanges(ctx)}
-            />
-            <ToolButton
-              icon={<ArchiveRestore size={18} />}
-              label="Pop"
-              title="Pop the latest stash"
-              disabled={isBusy || snap.stashes.length === 0}
-              onClick={() => void op('stashPop')}
-            />
-          </div>
-          <span className="spacer" />
-          <div className={`progress ${isBusy ? 'on' : ''}`} aria-hidden="true" />
-        </div>
-        {snap.opState && (
-          <div className="banner" role="status">
-            <strong>{opNames[snap.opState]} in progress.</strong>
-            <span>
-              {conflicts > 0
-                ? `Resolve ${conflicts} conflicted file${conflicts === 1 ? '' : 's'}, stage ${conflicts === 1 ? 'it' : 'them'}, then continue.`
-                : 'All conflicts are resolved.'}
-            </span>
-            <span className="spacer" />
-            <button className="btn small" disabled={isBusy || conflicts > 0} onClick={() => void op('continue')}>
-              Continue
-            </button>
-            <button className="btn small danger" disabled={isBusy} onClick={() => void op('abort')}>
-              Abort
-            </button>
-          </div>
-        )}
-        <div className="main">
-          <Sidebar />
-          <div className="center">
-            <Graph
-              snap={snap}
-              revealRequest={revealRequest}
-              onLoadMore={() => {
-                limitRef.current += PAGE;
-                void refresh();
-              }}
-            />
-            {diff && <DiffView spec={diff} />}
-          </div>
-          <Detail />
-        </div>
-      </div>
-      {overlays}
-    </AppContext.Provider>
+    </div>
   );
 }

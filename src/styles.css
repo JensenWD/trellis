@@ -185,10 +185,107 @@ h2 {
 
 /* ---- layout ---- */
 
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.views {
+  flex: 1;
+  min-height: 0;
+}
+
 .app {
   display: flex;
   flex-direction: column;
   height: 100%;
+}
+
+.app[hidden] {
+  display: none;
+}
+
+/* ---- tabs ---- */
+
+.tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 38px;
+  padding: 0 8px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 1 220px;
+  min-width: 110px;
+  height: 32px;
+  padding: 0 6px 0 12px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.tab svg {
+  flex: none;
+}
+
+.tab:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.tab.active {
+  background: var(--panel);
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 600;
+  /* Sit on top of the bar's bottom border so the tab joins the toolbar. */
+  margin-bottom: -1px;
+  height: 33px;
+}
+
+.tab.active > svg:first-child {
+  color: var(--accent);
+}
+
+.tab-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-close {
+  visibility: hidden;
+}
+
+.tab:hover .tab-close,
+.tab.active .tab-close,
+.tab:focus-within .tab-close {
+  visibility: visible;
+}
+
+.tab-add {
+  align-self: center;
+  margin-left: 4px;
+  width: 26px;
+  height: 26px;
 }
 
 .main {
