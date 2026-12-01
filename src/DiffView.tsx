@@ -341,14 +341,14 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
       const shown = textRef.current;
       const ok = await ctx.ask({
         title: `Discard ${what} in ${spec.path}?`,
-        message: 'The changes are removed from the working tree. This cannot be undone.',
+        message: 'The changes are removed from the working tree. You can undo this.',
         confirmLabel: 'Discard',
         danger: true,
       });
       if (!ok) return;
       // The positions were picked from the diff as it was when the dialog
       // opened; if it was re-read with different content since, they could
-      // name other lines, and a discard cannot be undone.
+      // name other lines.
       if (!freshRef.current || textRef.current !== shown) {
         ctx.toast('The file changed while the dialog was open. Nothing was discarded; pick the changes again.', 'error');
         return;
@@ -357,6 +357,8 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
     setActing(true);
     setSelected(new Set());
     const ordered = [...targets].sort((a, b) => b.hunk.index - a.hunk.index);
+    // Hunks discarded in one go are one undo step.
+    const group = mode === 'discard' ? `${Date.now()}-${Math.random().toString(36).slice(2)}` : undefined;
     let done = 0;
     for (const t of ordered) {
       const res = await ctx.op(
@@ -367,6 +369,7 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
           hunk: t.hunk.index,
           header: t.hunk.header,
           ...(t.lines ? { lines: t.lines } : {}),
+          ...(group ? { group } : {}),
         },
         { quiet: true },
       );
@@ -380,6 +383,7 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
       }
       done++;
     }
+    if (mode === 'discard' && done === ordered.length) ctx.toast(`Discarded ${what}. Undo with ⌘Z.`);
     setActing(false);
   };
 

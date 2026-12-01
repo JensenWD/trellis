@@ -1,14 +1,28 @@
 // Right panel: details of the selected commit or stash, or the working-tree
 // changes with staging and the commit form.
-import { useEffect, useState } from 'react';
-import { Copy, Minus, Plus, Undo2 } from 'lucide-react';
-import { conflictMenu, discardAll, discardFiles, dropStash } from './actions.ts';
+import { useEffect, useRef, useState } from 'react';
+import { ArchiveRestore, Copy, Minus, Plus, Undo2, X } from 'lucide-react';
+import { applyStashFile, conflictMenu, discardAll, discardFiles, dropStash, filePaths, stashChanges } from './actions.ts';
 import { core } from './api.ts';
 import { Avatar, avatarsEnabled } from './Avatar.tsx';
 import type { CommitDetail, FileStatus } from './types.ts';
 import { FilePath, StatusBadge, formatDate, shortSha, useApp } from './ui.tsx';
+import type { Ctx, MenuItem } from './ui.tsx';
 
-function WipFile({ file, staged }: { file: FileStatus; staged: boolean }) {
+function WipFile({
+  file,
+  staged,
+  selected,
+  onPick,
+  onMenu,
+}: {
+  file: FileStatus;
+  staged: boolean;
+  selected: boolean;
+  /** Click with modifiers: plain opens the file, ⌘/Ctrl toggles, Shift extends. */
+  onPick: (e: React.MouseEvent | React.KeyboardEvent, open: () => void) => void;
+  onMenu: (e: React.MouseEvent) => void;
+}) {
   const ctx = useApp();
   const status = staged ? file.x : file.conflicted ? 'U' : file.y;
   const kind = staged ? 'staged' : file.untracked ? 'untracked' : 'unstaged';
@@ -20,37 +34,15 @@ function WipFile({ file, staged }: { file: FileStatus; staged: boolean }) {
       : ctx.openDiff({ kind, path: file.path, orig: staged ? file.orig : null });
   return (
     <div
-      className="file-row"
-      role="button"
+      className={`file-row ${selected ? 'selected' : ''}`}
+      role="option"
+      aria-selected={selected}
       tabIndex={0}
+      data-path={file.path}
       data-tip={file.conflicted ? 'Conflicted: click to resolve' : undefined}
-      onClick={open}
-      onKeyDown={(e) => e.key === 'Enter' && open()}
-      onContextMenu={(e) =>
-        ctx.menu(e, file.conflicted ? conflictMenu(ctx, file) : [
-          staged
-            ? { label: 'Unstage file', onClick: () => ctx.op('unstage', { paths }) }
-            : { label: 'Stage file', onClick: () => ctx.op('stage', { paths }) },
-          ...(staged
-            ? []
-            : [{ label: 'Discard changes…', danger: true, onClick: () => discardFiles(ctx, [file]) }]),
-          { separator: true },
-          // A staged rename has no history under its new name yet.
-          {
-            label: 'File history',
-            disabled: file.untracked,
-            onClick: () => ctx.openFile(file.orig && file.x === 'R' ? file.orig : file.path, 'history'),
-          },
-          {
-            label: 'Blame',
-            disabled: file.untracked,
-            // A deleted file has no working copy to blame: use the last commit.
-            onClick: () => ctx.openFile(file.path, 'blame', file.x === 'D' || file.y === 'D' ? 'HEAD' : null),
-          },
-          { separator: true },
-          { label: 'Copy path', onClick: () => ctx.copy(file.path, 'Path') },
-        ])
-      }
+      onClick={(e) => onPick(e, open)}
+      onKeyDown={(e) => e.key === 'Enter' && onPick(e, open)}
+      onContextMenu={onMenu}
     >
       <StatusBadge status={status} />
       <FilePath path={file.path} orig={file.orig} />
@@ -82,12 +74,129 @@ function WipFile({ file, staged }: { file: FileStatus; staged: boolean }) {
   );
 }
 
+/** The context menu of one working-tree file. */
+function fileMenu(ctx: Ctx, file: FileStatus, staged: boolean): MenuItem[] {
+  if (file.conflicted) return conflictMenu(ctx, file);
+  const paths = file.orig && staged ? [file.path, file.orig] : [file.path];
+  return [
+    staged
+      ? { label: 'Unstage file', onClick: () => ctx.op('unstage', { paths }) }
+      : { label: 'Stage file', onClick: () => ctx.op('stage', { paths }) },
+    ...(staged ? [] : [{ label: 'Discard changes…', danger: true, onClick: () => discardFiles(ctx, [file]) }]),
+    { label: 'Stash this file…', onClick: () => stashChanges(ctx, [file]) },
+    { separator: true },
+    // A staged rename has no history under its new name yet.
+    {
+      label: 'File history',
+      disabled: file.untracked,
+      onClick: () => ctx.openFile(file.orig && file.x === 'R' ? file.orig : file.path, 'history'),
+    },
+    {
+      label: 'Blame',
+      disabled: file.untracked,
+      // A deleted file has no working copy to blame: use the last commit.
+      onClick: () => ctx.openFile(file.path, 'blame', file.x === 'D' || file.y === 'D' ? 'HEAD' : null),
+    },
+    { separator: true },
+    { label: 'Copy path', onClick: () => ctx.copy(file.path, 'Path') },
+  ];
+}
+
+/** The context menu of several selected working-tree files. */
+function filesMenu(ctx: Ctx, files: FileStatus[], staged: boolean): MenuItem[] {
+  const n = files.length;
+  const usable = files.filter((f) => !f.conflicted);
+  return [
+    staged
+      ? { label: `Unstage ${n} files`, onClick: () => ctx.op('unstage', { paths: filePaths(files) }) }
+      : { label: `Stage ${n} files`, onClick: () => ctx.op('stage', { paths: filePaths(files) }) },
+    ...(staged
+      ? []
+      : [{ label: `Discard changes to ${n} files…`, danger: true, disabled: !usable.length, onClick: () => discardFiles(ctx, usable) }]),
+    { label: `Stash ${n} files…`, disabled: !usable.length, onClick: () => stashChanges(ctx, usable) },
+    { separator: true },
+    { label: 'Copy paths', onClick: () => ctx.copy(files.map((f) => f.path).join('\n'), 'Paths') },
+  ];
+}
+
+/** A file list's header while several of its files are selected. */
+function SelectionHeader({ count, onClear, children }: { count: number; onClear: () => void; children: React.ReactNode }) {
+  return (
+    <>
+      <span className="selection-count">{count} selected</span>
+      <button className="icon-btn" aria-label="Clear selection" data-tip="Clear selection (Esc)" onClick={onClear}>
+        <X size={13} />
+      </button>
+      <span className="spacer" />
+      {children}
+    </>
+  );
+}
+
 function WipPanel() {
   const ctx = useApp();
   const { snap, draft, setDraft } = ctx;
   const unstaged = snap.files.filter((f) => f.y !== '.' || f.conflicted);
   const staged = snap.files.filter((f) => f.x !== '.' && !f.conflicted);
   const conflicts = snap.files.filter((f) => f.conflicted).length;
+
+  // Several files can be selected in one list at a time (⌘/Ctrl-click,
+  // Shift-click); the list's header buttons then act on the selection.
+  const [sel, setSel] = useState<{ staged: boolean; paths: Set<string> }>({ staged: false, paths: new Set() });
+  const anchor = useRef<string | null>(null);
+  const listOf = (inStaged: boolean) => (inStaged ? staged : unstaged);
+  const chosen = (inStaged: boolean) =>
+    sel.staged === inStaged ? listOf(inStaged).filter((f) => sel.paths.has(f.path)) : [];
+  const many = (inStaged: boolean) => {
+    const list = chosen(inStaged);
+    return list.length > 1 ? list : null;
+  };
+  const clearSelection = () => setSel({ staged: sel.staged, paths: new Set() });
+  const pick = (file: FileStatus, inStaged: boolean) => (e: React.MouseEvent | React.KeyboardEvent, open: () => void) => {
+    const same = sel.staged === inStaged;
+    if (e.metaKey || e.ctrlKey) {
+      const paths = new Set(same ? sel.paths : []);
+      if (paths.has(file.path)) paths.delete(file.path);
+      else paths.add(file.path);
+      anchor.current = file.path;
+      setSel({ staged: inStaged, paths });
+      return;
+    }
+    const list = listOf(inStaged);
+    const from = list.findIndex((f) => f.path === anchor.current);
+    if (e.shiftKey && same && from >= 0) {
+      const to = list.findIndex((f) => f.path === file.path);
+      const range = list.slice(Math.min(from, to), Math.max(from, to) + 1).map((f) => f.path);
+      setSel({ staged: inStaged, paths: new Set(range) });
+      return;
+    }
+    anchor.current = file.path;
+    setSel({ staged: inStaged, paths: new Set([file.path]) });
+    open();
+  };
+  const menuFor = (file: FileStatus, inStaged: boolean) => (e: React.MouseEvent) => {
+    const group = many(inStaged);
+    if (group?.some((f) => f.path === file.path)) {
+      ctx.menu(e, filesMenu(ctx, group, inStaged));
+      return;
+    }
+    anchor.current = file.path;
+    setSel({ staged: inStaged, paths: new Set([file.path]) });
+    ctx.menu(e, fileMenu(ctx, file, inStaged));
+  };
+  const selectedUnstaged = many(false);
+  const selectedStaged = many(true);
+  const selecting = !!(selectedUnstaged || selectedStaged);
+  useEffect(() => {
+    if (!selecting) return;
+    const key = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.key !== 'Escape' || el.closest('input, textarea') || document.querySelector('.overlay, .menu')) return;
+      setSel((s) => ({ staged: s.staged, paths: new Set() }));
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [selecting]);
   const canCommit =
     !ctx.busy && conflicts === 0 && (draft.amend || snap.files.length > 0) && (draft.amend || draft.message.trim() !== '');
   const stageAllFirst = staged.length === 0 && !draft.amend;
@@ -130,39 +239,82 @@ function WipPanel() {
       </div>
       <div className="file-group">
         <header>
-          <span>Unstaged ({unstaged.length})</span>
-          <span className="spacer" />
-          {unstaged.length > 0 && (
+          {selectedUnstaged ? (
+            <SelectionHeader count={selectedUnstaged.length} onClear={clearSelection}>
+              <button className="btn small" onClick={() => void stashChanges(ctx, selectedUnstaged)}>
+                Stash
+              </button>
+              <button className="btn small" onClick={() => void discardFiles(ctx, selectedUnstaged.filter((f) => !f.conflicted))}>
+                Discard
+              </button>
+              <button className="btn small" onClick={() => void ctx.op('stage', { paths: filePaths(selectedUnstaged) })}>
+                Stage
+              </button>
+            </SelectionHeader>
+          ) : (
             <>
-              <button className="btn small" onClick={() => void discardAll(ctx)}>
-                Discard all
-              </button>
-              <button className="btn small" onClick={() => void ctx.op('stage')}>
-                Stage all
-              </button>
+              <span>Unstaged ({unstaged.length})</span>
+              <span className="spacer" />
+              {unstaged.length > 0 && (
+                <>
+                  <button className="btn small" onClick={() => void discardAll(ctx)}>
+                    Discard all
+                  </button>
+                  <button className="btn small" onClick={() => void ctx.op('stage')}>
+                    Stage all
+                  </button>
+                </>
+              )}
             </>
           )}
         </header>
-        <div className="file-list">
+        <div className="file-list" role="listbox" aria-multiselectable="true" aria-label="Unstaged files">
           {unstaged.map((f) => (
-            <WipFile key={f.path} file={f} staged={false} />
+            <WipFile
+              key={f.path}
+              file={f}
+              staged={false}
+              selected={!sel.staged && sel.paths.has(f.path)}
+              onPick={pick(f, false)}
+              onMenu={menuFor(f, false)}
+            />
           ))}
           {unstaged.length === 0 && <div className="side-empty">Nothing unstaged</div>}
         </div>
       </div>
       <div className="file-group">
         <header>
-          <span>Staged ({staged.length})</span>
-          <span className="spacer" />
-          {staged.length > 0 && (
-            <button className="btn small" onClick={() => void ctx.op('unstage')}>
-              Unstage all
-            </button>
+          {selectedStaged ? (
+            <SelectionHeader count={selectedStaged.length} onClear={clearSelection}>
+              <button className="btn small" onClick={() => void stashChanges(ctx, selectedStaged)}>
+                Stash
+              </button>
+              <button className="btn small" onClick={() => void ctx.op('unstage', { paths: filePaths(selectedStaged) })}>
+                Unstage
+              </button>
+            </SelectionHeader>
+          ) : (
+            <>
+              <span>Staged ({staged.length})</span>
+              <span className="spacer" />
+              {staged.length > 0 && (
+                <button className="btn small" onClick={() => void ctx.op('unstage')}>
+                  Unstage all
+                </button>
+              )}
+            </>
           )}
         </header>
-        <div className="file-list">
+        <div className="file-list" role="listbox" aria-multiselectable="true" aria-label="Staged files">
           {staged.map((f) => (
-            <WipFile key={f.path} file={f} staged />
+            <WipFile
+              key={f.path}
+              file={f}
+              staged
+              selected={sel.staged && sel.paths.has(f.path)}
+              onPick={pick(f, true)}
+              onMenu={menuFor(f, true)}
+            />
           ))}
           {staged.length === 0 && <div className="side-empty">Stage files to include them in the commit</div>}
         </div>
@@ -295,38 +447,63 @@ function CommitPanel({ sha }: { sha: string }) {
           </span>
         </header>
         <div className="file-list">
-          {detail.files.map((f) => (
-            <div
-              key={f.path}
-              className="file-row"
-              role="button"
-              tabIndex={0}
-              onClick={() =>
-                ctx.openDiff({ kind: 'commit', sha, parent: detail.parents[0] ?? null, path: f.path, orig: f.orig })
-              }
-              onKeyDown={(e) =>
-                e.key === 'Enter' &&
-                ctx.openDiff({ kind: 'commit', sha, parent: detail.parents[0] ?? null, path: f.path, orig: f.orig })
-              }
-              onContextMenu={(e) =>
-                ctx.menu(e, [
-                  { label: 'File history', onClick: () => ctx.openFile(f.path, 'history', sha) },
-                  f.status === 'D'
-                    ? {
-                        label: 'Blame before this commit',
-                        disabled: !detail.parents[0],
-                        onClick: () => ctx.openFile(f.path, 'blame', detail.parents[0]),
-                      }
-                    : { label: 'Blame at this commit', onClick: () => ctx.openFile(f.path, 'blame', sha) },
-                  { separator: true },
-                  { label: 'Copy path', onClick: () => ctx.copy(f.path, 'Path') },
-                ])
-              }
-            >
-              <StatusBadge status={f.status} />
-              <FilePath path={f.path} orig={f.orig} />
-            </div>
-          ))}
+          {detail.files.map((f) => {
+            // A stash's untracked files live in a commit of their own.
+            const open = () =>
+              ctx.openDiff(
+                f.source
+                  ? { kind: 'commit', sha: f.source, parent: null, path: f.path }
+                  : { kind: 'commit', sha, parent: detail.parents[0] ?? null, path: f.path, orig: f.orig },
+              );
+            const inHistory = !f.source;
+            return (
+              <div
+                key={`${f.source ?? ''}:${f.path}`}
+                className="file-row"
+                role="button"
+                tabIndex={0}
+                onClick={open}
+                onKeyDown={(e) => e.key === 'Enter' && open()}
+                onContextMenu={(e) =>
+                  ctx.menu(e, [
+                    ...(stash
+                      ? [
+                          { label: 'Apply this file', onClick: () => void applyStashFile(ctx, stash, f.path) },
+                          { separator: true },
+                        ]
+                      : []),
+                    { label: 'File history', disabled: !inHistory, onClick: () => ctx.openFile(f.path, 'history', sha) },
+                    f.status === 'D'
+                      ? {
+                          label: 'Blame before this commit',
+                          disabled: !detail.parents[0],
+                          onClick: () => ctx.openFile(f.path, 'blame', detail.parents[0]),
+                        }
+                      : { label: 'Blame at this commit', disabled: !inHistory, onClick: () => ctx.openFile(f.path, 'blame', sha) },
+                    { separator: true },
+                    { label: 'Copy path', onClick: () => ctx.copy(f.path, 'Path') },
+                  ])
+                }
+              >
+                <StatusBadge status={f.status} />
+                <FilePath path={f.path} orig={f.orig} />
+                {stash && (
+                  <button
+                    className="icon-btn row-action"
+                    aria-label={`Apply ${f.path} from this stash`}
+                    data-tip="Apply this file"
+                    disabled={ctx.busy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void applyStashFile(ctx, stash, f.path);
+                    }}
+                  >
+                    <ArchiveRestore size={13} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>

@@ -104,6 +104,9 @@ export interface ChangedFile {
   status: string;
   path: string;
   orig: string | null;
+  /** The commit holding this file when it is not the commit itself (a
+   *  stash's untracked files). */
+  source?: string;
 }
 
 export interface CommitDetail {

@@ -11,9 +11,10 @@ A fast, native visual Git client. Rust core, Tauri shell, a small React UI for t
 - **Sidebar** — local branches (with ahead/behind counts), remotes, tags, stashes and worktrees, including which branch is checked out in which worktree. Sections start collapsed. Names with slashes are grouped into nested folders (`astra/feature-101` sits in an `astra` folder), for local branches, each remote's branches and tags; folders start collapsed except the one holding the checked-out branch, and right-click offers expand/collapse all and hiding the whole folder from the graph. What is open is remembered per repository; typing in the filter opens everything that holds a match.
 - **Toolbar** — Undo, Redo, Fetch, Pull (fast-forward / fast-forward only / rebase), Push (and force-with-lease), Branch, Stash, Pop.
 - **Remotes** — add, rename and remove remotes, edit their URLs and fetch one at a time (click or right-click a remote's name in the sidebar). Set or unset a branch's upstream, push a tag, and delete a branch or tag on a remote; every remote delete asks first and names the remote and the ref. Refs on a remote are always addressed in full (`refs/heads/…`, `refs/tags/…`), so a branch and a tag with the same name are never confused.
-- **Working tree** — stage, unstage and discard files, view diffs, commit or amend.
+- **Working tree** — stage, unstage and discard files, view diffs, commit or amend. Select several files with ⌘-click or Shift-click; the list's header buttons and the context menu then stage, unstage, discard or stash just those.
+- **Stashes** — stash everything, or only selected files (right-click a file, or select several). A stash's panel lists its untracked files too, and any one file can be applied on its own (hover it, or right-click): Git merges it in as it would the whole stash, never overwrites local edits, and keeps the stash.
 - **Diffs** — inline or side by side (remembered), syntax highlighting chosen by file extension, and word-level highlights where a removed line is paired with an added one. The highlighter loads the first time a diff opens, so it never slows the first paint; very long lines and very large diffs are shown plain. File content is always displayed as text.
-- **Hunk and line staging** — in a working-tree diff, stage, unstage or discard one hunk at a time, or pick single lines by clicking their line numbers (shift-click or drag for a range) and act on just those. Discards ask first and cannot be undone. Untracked, renamed and conflicted files are staged as a whole; new and deleted files by whole hunk.
+- **Hunk and line staging** — in a working-tree diff, stage, unstage or discard one hunk at a time, or pick single lines by clicking their line numbers (shift-click or drag for a range) and act on just those. Discards ask first and can be undone; hunks discarded together undo in one step. Untracked, renamed and conflicted files are staged as a whole; new and deleted files by whole hunk.
 - **File history and blame** — right-click a file in the commit or working-tree panel. History lists every commit that changed the file, following renames, with the file's diff at the selected commit (each under the path it had then). Blame shows who last changed each line, grouped by commit, for the working copy or any commit; click a commit to select it in the graph.
 - **Commit actions** (right-click) — checkout, branch, tag, cherry-pick, revert, reset soft/mixed/hard, merge, rebase.
 - **Worktrees** — add, remove, prune, and double-click to switch the window to another worktree.
@@ -59,14 +60,21 @@ repository's `.git` directory, never committed) and reverses them:
 | Merge, pull, rebase, cherry-pick, revert, reset | `reset --keep` back to where the branch was |
 | Checkout | checks out what you were on (and removes a branch the checkout created) |
 | Create / delete branch or tag | deletes / restores it at the same commit |
-| Stash / drop stash | pops it / restores the dropped stash |
+| Stash (all or selected files) / drop stash | pops it / restores the dropped stash |
+| Discard files, hunks or lines | puts back exactly what was discarded (bytes, file mode, links) |
+| Discard all, hard reset over uncommitted work | brings back the staged, unstaged and untracked changes (`stash apply --index`) |
 
 Two rules keep this safe:
 
 - **Undo never discards uncommitted work.** `reset --keep` refuses to run over local edits, so the undo fails with a message instead.
 - **The journal never guesses.** If the repository changed outside Trellis since the action (HEAD is somewhere else), the undo is refused and the history is cleared.
 
-Push, remote changes (adding, removing or deleting on a remote), stash pop/apply, file discards,
+Discarded content is kept in the repository's object store, unreferenced, like a dropped stash: it
+lasts until Git's garbage collection prunes unreachable objects (two weeks by default). Undoing a
+discard is refused, with the history kept, if the files have changed since; stash or commit the newer
+work and try again. Changes discarded while a merge or rebase is in progress cannot be kept.
+
+Push, remote changes (adding, removing or deleting on a remote), stash pop/apply,
 conflict resolutions and worktree changes are not undoable. Undoing a pull or a commit you already pushed only moves your local branch.
 
 ## Layout

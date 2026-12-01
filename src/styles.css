@@ -1080,6 +1080,16 @@ button.side-group:hover {
   background: var(--hover);
 }
 
+.file-row.selected {
+  background: var(--select);
+}
+
+.selection-count {
+  color: var(--text);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
 .row-action {
   visibility: hidden;
 }

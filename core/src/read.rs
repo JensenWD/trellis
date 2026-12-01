@@ -227,6 +227,10 @@ pub struct ChangedFile {
     pub status: String,
     pub path: String,
     pub orig: Option<String>,
+    /// The commit holding this file, when it is not the commit itself: a
+    /// stash keeps untracked files in a commit of their own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -867,10 +871,10 @@ fn parse_name_status(out: &str) -> Vec<ChangedFile> {
         if letter == 'R' || letter == 'C' {
             let orig = parts.next().map(str::to_string);
             let path = parts.next().unwrap_or_default().to_string();
-            files.push(ChangedFile { status: letter.to_string(), path, orig });
+            files.push(ChangedFile { status: letter.to_string(), path, orig, source: None });
         } else {
             let path = parts.next().unwrap_or_default().to_string();
-            files.push(ChangedFile { status: letter.to_string(), path, orig: None });
+            files.push(ChangedFile { status: letter.to_string(), path, orig: None, source: None });
         }
     }
     files
@@ -895,6 +899,17 @@ pub fn commit_detail(root: &Path, sha: &str) -> Result<CommitDetail, String> {
             &["diff-tree", "--root", "-r", "--no-commit-id", "--name-status", "-z", f[0]],
         )?,
     };
+    let mut files = parse_name_status(&files_out);
+    // A stash made with untracked files keeps them in its third parent.
+    if let Some(untracked) = parents.get(2).filter(|_| stashes(root).iter().any(|s| s.sha == f[0])) {
+        let listed = git::read(root, &["ls-tree", "-r", "-z", "--name-only", untracked])?;
+        files.extend(listed.split('\0').filter(|p| !p.is_empty()).map(|path| ChangedFile {
+            status: "?".into(),
+            path: path.to_string(),
+            orig: None,
+            source: Some(untracked.clone()),
+        }));
+    }
     Ok(CommitDetail {
         sha: f[0].to_string(),
         parents,
@@ -905,7 +920,7 @@ pub fn commit_detail(root: &Path, sha: &str) -> Result<CommitDetail, String> {
         committer_email: f[6].to_string(),
         commit_date: f[7].parse().unwrap_or(0),
         message: f[8].trim_end().to_string(),
-        files: parse_name_status(&files_out),
+        files,
     })
 }
 

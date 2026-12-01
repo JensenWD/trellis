@@ -10,6 +10,7 @@
 //! with `reset --keep`, which refuses to run over local modifications.
 
 use crate::conflict;
+use crate::files;
 use crate::git;
 use crate::patch;
 use crate::read::{self, RepoInfo};
@@ -33,18 +34,44 @@ pub struct Created {
     track: bool,
 }
 
+// New fields on existing variants must be `#[serde(default)]`: journals
+// written by older versions would otherwise fail to load and be dropped.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 enum Action {
     /// The current branch (or detached HEAD) moved from one commit to another.
-    Move { mode: String, from: String, to: String, branch: Option<String> },
+    /// `discarded`: uncommitted changes a hard reset threw away, kept as a
+    /// stash-shaped commit.
+    Move {
+        mode: String,
+        from: String,
+        to: String,
+        branch: Option<String>,
+        #[serde(default)]
+        discarded: Option<String>,
+    },
     Checkout { from: Snap, to: Snap, created: Option<Created> },
     BranchCreate { name: String, sha: String },
     BranchDelete { name: String, sha: String, upstream: Option<String> },
     TagCreate { name: String, sha: String },
     TagDelete { name: String, sha: String },
-    StashPush { sha: String, message: Option<String> },
+    /// `paths`: only these files were stashed (empty: everything).
+    StashPush {
+        sha: String,
+        message: Option<String>,
+        #[serde(default)]
+        paths: Vec<String>,
+    },
     StashDrop { sha: String, message: String },
+    /// Working-tree files overwritten or removed (discards, restoring a file
+    /// from a commit). Consecutive entries with the same `group` are one step.
+    Files {
+        files: Vec<files::FileChange>,
+        #[serde(default)]
+        group: Option<String>,
+    },
+    /// Every uncommitted change, kept as a stash-shaped commit made on `head`.
+    DiscardAll { sha: String, head: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -93,6 +120,23 @@ pub fn journal_summary(repo: &RepoInfo) -> JournalSummary {
 fn record(repo: &RepoInfo, entry: Option<Entry>) {
     let Some(entry) = entry else { return };
     let mut journal = load(repo);
+    // Several file changes made as one user action (a discard of several
+    // hunks) undo together: each file keeps its first `before` and last `after`.
+    if let (Action::Files { files: new, group: Some(group) }, Some(last)) = (&entry.action, journal.undo.last_mut()) {
+        if let Action::Files { files: old, group: Some(last_group) } = &mut last.action {
+            if last_group == group {
+                for change in new {
+                    match old.iter_mut().find(|o| o.path == change.path) {
+                        Some(o) => o.after = change.after.clone(),
+                        None => old.push(change.clone()),
+                    }
+                }
+                journal.redo.clear();
+                save(repo, &journal);
+                return;
+            }
+        }
+    }
     journal.undo.push(entry);
     if journal.undo.len() > MAX_ENTRIES {
         let excess = journal.undo.len() - MAX_ENTRIES;
@@ -145,8 +189,46 @@ fn moved(root: &Path, before: &Snap, label: impl Into<String>, mode: &str) -> Op
     }
     Some(Entry {
         label: label.into(),
-        action: Action::Move { mode: mode.into(), from, to, branch: after.branch },
+        action: Action::Move { mode: mode.into(), from, to, branch: after.branch, discarded: None },
     })
+}
+
+/// Moves every uncommitted change (staged, unstaged and untracked) out of
+/// the working tree into a stash-shaped commit that is not kept in the stash
+/// list, and returns it. `None` when there was nothing to put away.
+fn put_away(root: &Path, message: &str) -> Result<Option<String>, String> {
+    let prior = rev(root, "refs/stash");
+    git::write(root, &["stash", "push", "-u", "-q", "-m", message])?;
+    let made = rev(root, "refs/stash");
+    if made.is_none() || made == prior {
+        return Ok(None);
+    }
+    git::write(root, &["stash", "drop", "-q", "stash@{0}"])?;
+    Ok(made)
+}
+
+/// Discards files (or restores them from somewhere) as one undoable step.
+/// `act` does the work; `paths` are every file it may change.
+fn file_entry(
+    root: &Path,
+    paths: &[&str],
+    label: String,
+    group: Option<&str>,
+    act: impl FnOnce() -> Result<(), String>,
+) -> Result<Option<Entry>, String> {
+    let saved = files::before(root, paths);
+    act()?;
+    Ok(files::changes(root, paths, saved).map(|files| Entry {
+        label,
+        action: Action::Files { files, group: group.map(str::to_string) },
+    }))
+}
+
+fn files_label(verb: &str, paths: &[&str]) -> String {
+    match paths {
+        [one] => format!("{verb} {one}"),
+        many => format!("{verb} {} files", many.len()),
+    }
 }
 
 fn checkout_snap(root: &Path, target: &Snap) -> Result<(), String> {
@@ -290,13 +372,24 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
         "discard" => {
             let tracked = list(p, "tracked");
             let untracked = list(p, "untracked");
-            if !tracked.is_empty() {
-                git::write(root, &with_paths(&["restore", "--worktree"], &tracked))?;
+            let paths: Vec<&str> = tracked.iter().chain(&untracked).copied().collect();
+            if paths.is_empty() {
+                return Err("No files to discard".into());
             }
-            if !untracked.is_empty() {
-                git::write(root, &with_paths(&["clean", "-f", "-q"], &untracked))?;
+            let label = files_label("Discard changes to", &paths);
+            let entry = file_entry(root, &paths, label.clone(), None, || {
+                if !tracked.is_empty() {
+                    git::write(root, &with_paths(&["--literal-pathspecs", "restore", "--worktree"], &tracked))?;
+                }
+                if !untracked.is_empty() {
+                    git::write(root, &with_paths(&["--literal-pathspecs", "clean", "-f", "-q"], &untracked))?;
+                }
+                Ok(())
+            })?;
+            if entry.is_some() {
+                message = Some(format!("{}. Undo with ⌘Z.", label.replacen("Discard", "Discarded", 1)));
             }
-            None
+            entry
         }
         // Stage, unstage or discard one hunk, or selected lines of it.
         "applyLines" => {
@@ -333,8 +426,15 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
                 args.push("--unidiff-zero");
             }
             args.push("-");
-            git::write_stdin(root, &args, &built.text)?;
-            None
+            let apply = || git::write_stdin(root, &args, &built.text).map(drop);
+            if mode == "discard" {
+                // Hunks discarded in one go share a group and undo together.
+                let label = format!("Discard changes in {file_path}");
+                file_entry(root, &[file_path], label, opt_text(p, "group"), apply)?
+            } else {
+                apply()?;
+                None
+            }
         }
         // Write a resolved conflict (one choice per conflict) and stage it.
         "resolveConflict" => {
@@ -354,11 +454,23 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             None
         }
         "discardAll" => {
+            // Kept for undo as a stash-shaped commit. Not while a merge or
+            // rebase is in progress: putting changes away would leave that
+            // operation running on a clean tree, where a hard reset ends it.
+            let kept = match (&before.head, read::op_state(&repo.git_dir)) {
+                (Some(head), None) => {
+                    put_away(root, "Trellis: discarded changes").ok().flatten().map(|sha| (head.clone(), sha))
+                }
+                _ => None,
+            };
             if before.head.is_some() {
                 git::write(root, &["reset", "--hard", "-q"])?;
             }
             git::write(root, &["clean", "-fd", "-q"])?;
-            None
+            kept.map(|(head, sha)| {
+                message = Some("Discarded all changes. Undo with ⌘Z.".into());
+                Entry { label: "Discard all changes".into(), action: Action::DiscardAll { sha, head } }
+            })
         }
         "commit" => {
             let amend = flag(p, "amend");
@@ -480,8 +592,34 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
                 "hard" => ("--hard", "--keep"),
                 other => return Err(format!("Unknown reset mode {other}")),
             };
-            git::write(root, &["reset", arg, "-q", sha])?;
-            moved(root, &before, format!("Reset to {}", short(sha)), undo_mode)
+            let target = commit_sha(root, sha).ok_or_else(|| format!("Unknown commit {sha}"))?;
+            // Changes a hard reset throws away are kept so undo can bring them back.
+            let kept = if arg == "--hard" && before.head.is_some() && read::op_state(&repo.git_dir).is_none() {
+                put_away(root, "Trellis: changes discarded by a hard reset").ok().flatten()
+            } else {
+                None
+            };
+            if let Err(e) = git::write(root, &["reset", arg, "-q", &target]) {
+                if let Some(kept) = &kept {
+                    let _ = git::write(root, &["stash", "apply", "--index", "-q", kept]);
+                }
+                return Err(e);
+            }
+            let label = format!("Reset to {}", short(sha));
+            match (moved(root, &before, label, undo_mode), kept) {
+                (Some(mut entry), kept) => {
+                    if let Action::Move { discarded, .. } = &mut entry.action {
+                        *discarded = kept;
+                    }
+                    Some(entry)
+                }
+                // A hard reset to HEAD only discards the changes.
+                (None, Some(sha)) => Some(Entry {
+                    label: "Discard all changes".into(),
+                    action: Action::DiscardAll { sha, head: before.head.clone().unwrap_or_default() },
+                }),
+                (None, None) => None,
+            }
         }
         "continue" => {
             let repo_state = read::op_state(&repo.git_dir);
@@ -647,15 +785,33 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
                 return Err("There are no changes to stash".into());
             }
             let msg = opt_text(p, "message");
-            let mut args = vec!["stash", "push", "-u", "-q"];
-            if let Some(m) = msg {
-                args.extend(["-m", m]);
+            let paths = list(p, "paths");
+            for path in &paths {
+                if !read::is_inside(path) {
+                    return Err(format!("Invalid path {path}"));
+                }
             }
-            git::write(root, &args)?;
-            rev(root, "refs/stash").map(|sha| Entry {
-                label: "Stash changes".into(),
-                action: Action::StashPush { sha, message: msg.map(str::to_string) },
+            let prior = rev(root, "refs/stash");
+            stash_push(root, msg, &paths)?;
+            let made = rev(root, "refs/stash").filter(|sha| Some(sha) != prior.as_ref());
+            let made = made.ok_or("Those files have no changes to stash")?;
+            let label = if paths.is_empty() { "Stash changes".to_string() } else { files_label("Stash", &paths) };
+            Some(Entry {
+                label,
+                action: Action::StashPush {
+                    sha: made,
+                    message: msg.map(str::to_string),
+                    paths: paths.iter().map(|s| s.to_string()).collect(),
+                },
             })
+        }
+        // Applies one file's changes from a stash, as `stash apply` would
+        // for the whole stash: merged, and refused over local changes.
+        "stashApplyFile" => {
+            let path = file_arg(p, "path")?;
+            apply_stash_file(&repo, root, text(p, "sha")?, path)?;
+            message = Some(format!("Applied {path} from the stash"));
+            None
         }
         "stashApply" => {
             let name = stash_ref(root, text(p, "sha")?)?;
@@ -746,6 +902,105 @@ fn is_merge(root: &Path, sha: &str) -> bool {
     rev(root, &format!("{sha}^2")).is_some()
 }
 
+/// `git stash push -u`, of everything or only `paths` (taken literally).
+fn stash_push(root: &Path, message: Option<&str>, paths: &[&str]) -> Result<(), String> {
+    // Only with paths: without any, git's own `:/` pathspec for untracked
+    // files would be taken literally and they would be left behind.
+    let mut args = if paths.is_empty() { vec![] } else { vec!["--literal-pathspecs"] };
+    args.extend(["stash", "push", "-u", "-q"]);
+    if let Some(m) = message {
+        args.extend(["-m", m]);
+    }
+    if !paths.is_empty() {
+        args.push("--");
+        args.extend(paths);
+    }
+    git::write(root, &args).map(drop)
+}
+
+/// Identity for the internal commits below, which never appear in history.
+const INTERNAL: [(&str, &str); 4] = [
+    ("GIT_AUTHOR_NAME", "Trellis"),
+    ("GIT_AUTHOR_EMAIL", "trellis@localhost"),
+    ("GIT_COMMITTER_NAME", "Trellis"),
+    ("GIT_COMMITTER_EMAIL", "trellis@localhost"),
+];
+
+/// `mode` and object id of `path` in `tree_ish`, if it is there.
+fn tree_entry(root: &Path, tree_ish: &str, path: &str) -> Option<(String, String)> {
+    let out = git::read(root, &["ls-tree", "-z", "--full-tree", tree_ish, "--", path]).ok()?;
+    out.split('\0').find_map(|line| {
+        let (meta, name) = line.split_once('\t')?;
+        let mut f = meta.split(' ');
+        let (mode, _kind, sha) = (f.next()?, f.next()?, f.next()?);
+        (name == path).then(|| (mode.to_string(), sha.to_string()))
+    })
+}
+
+/// A tree: `base` (or an empty tree) with `path` set to `entry` or removed.
+fn tree_with(repo: &RepoInfo, root: &Path, base: Option<&str>, path: &str, entry: Option<&(String, String)>) -> Result<String, String> {
+    let index = Path::new(&repo.git_dir).join(format!("trellis-index-{}", std::process::id()));
+    let index_str = index.to_string_lossy().into_owned();
+    let env = [("GIT_INDEX_FILE", index_str.as_str())];
+    let result = (|| {
+        match base {
+            Some(base) => git::write_env(root, &["read-tree", base], &env)?,
+            None => git::write_env(root, &["read-tree", "--empty"], &env)?,
+        };
+        match entry {
+            Some((mode, sha)) => {
+                git::write_env(root, &["update-index", "--add", "--cacheinfo", &format!("{mode},{sha},{path}")], &env)?
+            }
+            None => git::write_env(root, &["update-index", "--force-remove", "--", path], &env)?,
+        };
+        git::write_env(root, &["write-tree"], &env).map(|t| t.trim().to_string())
+    })();
+    let _ = std::fs::remove_file(&index);
+    result
+}
+
+/// Applies a single file from a stash by building a stash that holds only
+/// that file and letting `git stash apply` merge it in. Git then does what it
+/// does for a whole stash: merges with changes made since, refuses to
+/// overwrite local edits, and records real conflicts.
+fn apply_stash_file(repo: &RepoInfo, root: &Path, sha: &str, path: &str) -> Result<(), String> {
+    if !read::is_inside(path) {
+        return Err(format!("Invalid path {path}"));
+    }
+    let stash = read::stashes(root)
+        .into_iter()
+        .find(|s| s.sha == sha)
+        .ok_or("That stash no longer exists")?;
+    let base = stash.parents.first().ok_or("That stash has no base commit")?.clone();
+    let commit = |tree: &str, parents: &[&str], message: &str| -> Result<String, String> {
+        let mut args = vec!["commit-tree", tree, "-m", message];
+        for p in parents {
+            args.extend(["-p", p]);
+        }
+        git::write_env(root, &args, &INTERNAL).map(|s| s.trim().to_string())
+    };
+    let base_tree = format!("{base}^{{tree}}");
+    let base_tree = rev(root, &base_tree).ok_or("Could not read the stash's base")?;
+    // Nothing staged: the index commit is the base itself.
+    let index = commit(&base_tree, &[&base], "index")?;
+
+    let in_stash = tree_entry(root, &stash.sha, path);
+    let in_base = tree_entry(root, &base, path);
+    let untracked = stash.parents.get(2).and_then(|u| tree_entry(root, u, path));
+    let work = if let Some(entry) = untracked.filter(|_| in_base.is_none() && in_stash.is_none()) {
+        // An untracked file: stashes keep those in a third parent.
+        let tree = tree_with(repo, root, None, path, Some(&entry))?;
+        let extra = commit(&tree, &[], "untracked")?;
+        commit(&base_tree, &[&base, &index, &extra], "one file")?
+    } else if in_stash != in_base {
+        let tree = tree_with(repo, root, Some(&base_tree), path, in_stash.as_ref())?;
+        commit(&tree, &[&base, &index], "one file")?
+    } else {
+        return Err(format!("The stash has no changes to {path}"));
+    };
+    git::write(root, &["stash", "apply", "-q", &work]).map(drop)
+}
+
 fn checkout_entry(root: &Path, from: Snap, label: String, created: Option<Created>) -> Option<Entry> {
     let to = snap(root);
     if from == to && created.is_none() {
@@ -763,6 +1018,14 @@ fn stale(repo: &RepoInfo, verb: &str, label: &str) -> String {
     )
 }
 
+/// Refuses an undo or redo that would overwrite work done since, without
+/// clearing the history: once that work is put away, it can be tried again.
+fn blocked(verb: &str, label: &str, why: &str) -> String {
+    format!("Can't {verb} \"{label}\": {why}")
+}
+
+const NEW_CHANGES: &str = "there are uncommitted changes. Commit or stash them first, then try again.";
+
 fn undo(repo: &RepoInfo, root: &Path) -> Result<String, String> {
     let mut journal = load(repo);
     let entry = journal.undo.last().cloned().ok_or("Nothing to undo")?;
@@ -770,11 +1033,31 @@ fn undo(repo: &RepoInfo, root: &Path) -> Result<String, String> {
     let stale = || stale(repo, "undo", &entry.label);
 
     match &entry.action {
-        Action::Move { mode, from, to, branch } => {
+        Action::Move { mode, from, to, branch, discarded } => {
             if now.head.as_ref() != Some(to) || &now.branch != branch {
                 return Err(stale());
             }
+            if discarded.is_some() && is_dirty(root)? {
+                return Err(blocked("undo", &entry.label, NEW_CHANGES));
+            }
             git::write(root, &["reset", mode, "-q", from])?;
+            if let Some(kept) = discarded {
+                git::write(root, &["stash", "apply", "--index", "-q", kept])?;
+            }
+        }
+        Action::Files { files, .. } => {
+            files::swap(root, files, true).map_err(|why| {
+                blocked("undo", &entry.label, &format!("{why}. Undoing would overwrite that; stash or commit it first."))
+            })?;
+        }
+        Action::DiscardAll { sha, head } => {
+            if now.head.as_ref() != Some(head) {
+                return Err(blocked("undo", &entry.label, "HEAD has moved since. Check out the commit you were on, then try again."));
+            }
+            if is_dirty(root)? {
+                return Err(blocked("undo", &entry.label, NEW_CHANGES));
+            }
+            git::write(root, &["stash", "apply", "--index", "-q", sha])?;
         }
         Action::Checkout { from, to, created } => {
             if &now != to {
@@ -842,11 +1125,27 @@ fn redo(repo: &RepoInfo, root: &Path) -> Result<String, String> {
     let stale = || stale(repo, "redo", &label);
 
     match &mut entry.action {
-        Action::Move { mode, from, to, branch } => {
+        Action::Move { mode, from, to, branch, discarded } => {
             if now.head.as_ref() != Some(from) || &now.branch != branch {
                 return Err(stale());
             }
+            if discarded.is_some() {
+                // A hard reset again: put the changes away first (anew, so
+                // undo brings back what is there now).
+                *discarded = put_away(root, "Trellis: changes discarded by a hard reset")?;
+            }
             git::write(root, &["reset", mode, "-q", to])?;
+        }
+        Action::Files { files, .. } => {
+            files::swap(root, files, false).map_err(|why| {
+                blocked("redo", &label, &format!("{why}. Redoing would overwrite that; stash or commit it first."))
+            })?;
+        }
+        Action::DiscardAll { sha, head } => {
+            if now.head.as_ref() != Some(head) {
+                return Err(blocked("redo", &label, "HEAD has moved since. Check out the commit you were on, then try again."));
+            }
+            *sha = put_away(root, "Trellis: discarded changes")?.ok_or_else(|| blocked("redo", &label, "there is nothing to discard"))?;
         }
         Action::Checkout { from, to, created } => {
             if &now != from {
@@ -884,18 +1183,17 @@ fn redo(repo: &RepoInfo, root: &Path) -> Result<String, String> {
             }
             git::write(root, &["update-ref", "-d", &format!("refs/tags/{name}"), sha])?;
         }
-        Action::StashPush { sha, message } => {
+        Action::StashPush { sha, message, paths } => {
             if !is_dirty(root)? {
                 return Err(stale());
             }
-            let mut args = vec!["stash", "push", "-u", "-q"];
-            if let Some(m) = message.as_deref() {
-                args.extend(["-m", m]);
-            }
-            git::write(root, &args)?;
+            let prior = rev(root, "refs/stash");
+            let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+            stash_push(root, message.as_deref(), &paths)?;
             // Stashing again creates a new commit; track it so undo still works.
-            if let Some(new_sha) = rev(root, "refs/stash") {
-                *sha = new_sha;
+            match rev(root, "refs/stash") {
+                Some(new_sha) if Some(&new_sha) != prior.as_ref() => *sha = new_sha,
+                _ => return Err(stale()),
             }
         }
         Action::StashDrop { sha, .. } => {

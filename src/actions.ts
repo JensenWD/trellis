@@ -71,9 +71,11 @@ export async function resetTo(ctx: Ctx, sha: string, mode: 'soft' | 'mixed' | 'h
     const dirty = ctx.snap.files.length > 0;
     const ok = await ctx.ask({
       title: `Hard reset ${branch} to ${shortSha(sha)}?`,
-      message: dirty
-        ? 'Your uncommitted changes will be permanently discarded. The branch move itself can be undone, the discarded changes cannot.'
-        : 'The branch and working tree move to this commit. You can undo this.',
+      message: !dirty
+        ? 'The branch and working tree move to this commit. You can undo this.'
+        : ctx.snap.opState
+          ? 'Your uncommitted changes will be permanently discarded: they cannot be kept for undo while a merge or rebase is in progress.'
+          : 'Your uncommitted changes are discarded too. You can undo this, which brings them back.',
       confirmLabel: 'Hard reset',
       danger: true,
     });
@@ -94,18 +96,39 @@ export async function createTag(ctx: Ctx, sha: string) {
   if (a) await ctx.op('createTag', { name: a.name, sha, message: a.message });
 }
 
-export async function stashChanges(ctx: Ctx) {
+/** Every path a file occupies (a staged rename has two). */
+export const filePaths = (files: FileStatus[]) => [...new Set(files.flatMap((f) => (f.orig ? [f.path, f.orig] : [f.path])))];
+
+const countFiles = (n: number) => `${n} file${n === 1 ? '' : 's'}`;
+
+/** Stashes every change, or only `files`. */
+export async function stashChanges(ctx: Ctx, files?: FileStatus[]) {
   if (!ctx.snap.files.length) {
     ctx.toast('There are no changes to stash');
     return;
   }
+  const some = files?.filter((f) => !f.conflicted);
+  const partial = !!some && some.length < ctx.snap.files.length;
+  if (some && !some.length) {
+    ctx.toast('Conflicted files cannot be stashed. Resolve them first.', 'error');
+    return;
+  }
   const a = await ctx.ask({
-    title: 'Stash changes',
-    message: 'Saves all uncommitted changes, including untracked files, and cleans the working tree.',
+    title: partial ? (some.length === 1 ? `Stash ${some[0].path}` : `Stash ${countFiles(some.length)}`) : 'Stash changes',
+    message: partial
+      ? some.length === 1
+        ? 'Saves this file\'s changes, staged and unstaged, and removes them from the working tree. Other files are left as they are.'
+        : `Saves the changes to ${some.length <= 4 ? some.map((f) => f.path).join(', ') : `these ${some.length} files`} and removes them from the working tree. Other files are left as they are.`
+      : 'Saves all uncommitted changes, including untracked files, and cleans the working tree.',
     fields: [{ name: 'message', label: 'Message', optional: true, placeholder: 'Optional description' }],
     confirmLabel: 'Stash',
   });
-  if (a) await ctx.op('stashPush', { message: a.message });
+  if (a) await ctx.op('stashPush', { message: a.message, ...(partial ? { paths: filePaths(some) } : {}) });
+}
+
+/** Applies one file's changes from a stash; the stash is kept. */
+export async function applyStashFile(ctx: Ctx, stash: Stash, path: string) {
+  await ctx.op('stashApplyFile', { sha: stash.sha, path });
 }
 
 export async function dropStash(ctx: Ctx, stash: Stash) {
@@ -191,11 +214,14 @@ export async function removeWorktree(ctx: Ctx, wt: Worktree) {
   } else if (res.error) ctx.toast(res.error, 'error');
 }
 
+/** Discards the unstaged changes of `files` (staged changes are kept). */
 export async function discardFiles(ctx: Ctx, files: FileStatus[]) {
-  const label = files.length === 1 ? files[0].path : `${files.length} files`;
+  const label = files.length === 1 ? files[0].path : countFiles(files.length);
   const ok = await ctx.ask({
     title: `Discard changes to ${label}?`,
-    message: 'This cannot be undone.',
+    message: files.some((f) => f.untracked)
+      ? 'Unstaged changes are removed, and untracked files deleted. You can undo this.'
+      : 'Unstaged changes are removed from the working tree. You can undo this.',
     confirmLabel: 'Discard',
     danger: true,
   });
@@ -207,9 +233,15 @@ export async function discardFiles(ctx: Ctx, files: FileStatus[]) {
 }
 
 export async function discardAll(ctx: Ctx) {
+  // While a merge or rebase is in progress the changes cannot be kept aside.
+  const permanent = !ctx.snap.head || !!ctx.snap.opState;
   const ok = await ctx.ask({
     title: 'Discard all changes?',
-    message: 'Every staged, unstaged and untracked change is permanently removed. This cannot be undone.',
+    message: permanent
+      ? `Every staged, unstaged and untracked change is permanently removed. This cannot be undone ${
+          ctx.snap.head ? 'while a merge or rebase is in progress' : 'before the first commit'
+        }.`
+      : 'Every staged, unstaged and untracked change is removed. You can undo this.',
     confirmLabel: 'Discard all',
     danger: true,
   });

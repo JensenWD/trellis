@@ -5,6 +5,7 @@
 
 pub mod avatars;
 pub mod conflict;
+pub mod files;
 pub mod fixture;
 pub mod git;
 pub mod graph;

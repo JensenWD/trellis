@@ -64,7 +64,26 @@ pub fn run_raw(
     timeout_secs: u64,
     input: Option<&[u8]>,
 ) -> Result<RawOutput, String> {
+    run_raw_env(cwd, args, write, timeout_secs, input, &[])
+}
+
+/// Mutating local call with extra environment variables (a temporary index
+/// file, an identity for internal commits). Returns stdout.
+pub fn write_env(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
+    let out = run_raw_env(cwd, args, true, WRITE_TIMEOUT, None, env)?;
+    if out.code == 0 { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(raw_error(args, &out)) }
+}
+
+fn run_raw_env(
+    cwd: &Path,
+    args: &[&str],
+    write: bool,
+    timeout_secs: u64,
+    input: Option<&[u8]>,
+    env: &[(&str, &str)],
+) -> Result<RawOutput, String> {
     let mut cmd = Command::new("git");
+    cmd.envs(env.iter().copied());
     cmd.args(["-c", "core.quotepath=off", "-c", "color.ui=false"])
         .args(args)
         .current_dir(cwd)
@@ -147,10 +166,10 @@ pub fn read_bytes(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     if out.code == 0 { Ok(out.stdout) } else { Err(raw_error(args, &out)) }
 }
 
-/// Mutating local call that reads `input` on stdin.
-pub fn write_stdin(cwd: &Path, args: &[&str], input: &[u8]) -> Result<(), String> {
+/// Mutating local call that reads `input` on stdin. Returns stdout.
+pub fn write_stdin(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
     let out = run_raw(cwd, args, true, WRITE_TIMEOUT, Some(input))?;
-    if out.code == 0 { Ok(()) } else { Err(raw_error(args, &out)) }
+    if out.code == 0 { Ok(out.stdout) } else { Err(raw_error(args, &out)) }
 }
 
 fn check(args: &[&str], out: Output) -> Result<String, String> {
