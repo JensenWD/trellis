@@ -34,6 +34,19 @@ function WipFile({ file, staged }: { file: FileStatus; staged: boolean }) {
             ? []
             : [{ label: 'Discard changes…', danger: true, onClick: () => discardFiles(ctx, [file]) }]),
           { separator: true },
+          // A staged rename has no history under its new name yet.
+          {
+            label: 'File history',
+            disabled: file.untracked,
+            onClick: () => ctx.openFile(file.orig && file.x === 'R' ? file.orig : file.path, 'history'),
+          },
+          {
+            label: 'Blame',
+            disabled: file.untracked,
+            // A deleted file has no working copy to blame: use the last commit.
+            onClick: () => ctx.openFile(file.path, 'blame', file.x === 'D' || file.y === 'D' ? 'HEAD' : null),
+          },
+          { separator: true },
           { label: 'Copy path', onClick: () => ctx.copy(file.path, 'Path') },
         ])
       }
@@ -283,7 +296,20 @@ function CommitPanel({ sha }: { sha: string }) {
                 e.key === 'Enter' &&
                 ctx.openDiff({ kind: 'commit', sha, parent: detail.parents[0] ?? null, path: f.path, orig: f.orig })
               }
-              onContextMenu={(e) => ctx.menu(e, [{ label: 'Copy path', onClick: () => ctx.copy(f.path, 'Path') }])}
+              onContextMenu={(e) =>
+                ctx.menu(e, [
+                  { label: 'File history', onClick: () => ctx.openFile(f.path, 'history', sha) },
+                  f.status === 'D'
+                    ? {
+                        label: 'Blame before this commit',
+                        disabled: !detail.parents[0],
+                        onClick: () => ctx.openFile(f.path, 'blame', detail.parents[0]),
+                      }
+                    : { label: 'Blame at this commit', onClick: () => ctx.openFile(f.path, 'blame', sha) },
+                  { separator: true },
+                  { label: 'Copy path', onClick: () => ctx.copy(f.path, 'Path') },
+                ])
+              }
             >
               <StatusBadge status={f.status} />
               <FilePath path={f.path} orig={f.orig} />

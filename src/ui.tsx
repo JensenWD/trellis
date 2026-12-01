@@ -1,7 +1,7 @@
 // Shared UI plumbing: app context, dialogs, context menus, toasts, formatting.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
-import type { DiffSpec, Snapshot } from './types.ts';
+import type { DiffSpec, FileTab, Snapshot } from './types.ts';
 
 export const LANE_COLORS = [
   '#5eead4',
@@ -61,6 +61,10 @@ export interface Ctx {
   /** Shows a diff over the graph; `null` closes whatever covers it. */
   openDiff(spec: DiffSpec | null): void;
   openConflict(path: string): void;
+  /** File history or blame, at `rev` (null: HEAD / the working copy). */
+  openFile(path: string, tab: FileTab, rev?: string | null): void;
+  /** Selects a commit in the graph if it is loaded; says so if not. */
+  showCommit(sha: string): void;
   toast(text: string, kind?: 'info' | 'error'): void;
   openRepo(path: string): Promise<void>;
   copy(text: string, what?: string): void;

@@ -49,6 +49,11 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             opt(args, "parent"),
         )
         .map(Value::String),
+        "fileHistory" => {
+            let limit = args.get("limit").and_then(Value::as_u64).map_or(read::HISTORY_LIMIT, |n| n as usize);
+            to_value(read::file_history(Path::new(text(args, "root")?), text(args, "path")?, opt(args, "rev"), limit)?)
+        }
+        "blame" => to_value(read::blame(Path::new(text(args, "root")?), text(args, "path")?, opt(args, "rev"))?),
         "conflict" => {
             let repo = read::resolve(Path::new(text(args, "root")?))?;
             to_value(conflict::read(&repo, text(args, "path")?)?)

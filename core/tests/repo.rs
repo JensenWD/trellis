@@ -845,3 +845,76 @@ fn partial_staging_edge_cases() {
     assert!(f.op("applyLines", json!({ "path": "../other/REMOTE.md", "mode": "stage", "hunk": 0, "header": "@@" })).is_err());
     assert_eq!(show(&f.work, ":latin1.txt"), before);
 }
+
+// ---- file history and blame ------------------------------------------------------
+
+#[test]
+fn file_history_follows_renames_and_blame_attributes_lines() {
+    let f = Fixture::new();
+    f.clean();
+    std::fs::write(f.work.join("notes.md"), "one\ntwo\nthree\n").unwrap();
+    f.ok("commit", json!({ "message": "Add notes", "stageAll": true }));
+    let added = f.head();
+    git::write(&f.work, &["mv", "notes.md", "guide.md"]).unwrap();
+    f.ok("commit", json!({ "message": "Rename notes to guide" }));
+    let renamed = f.head();
+    std::fs::write(f.work.join("guide.md"), "one\nTWO\nthree\n").unwrap();
+    f.ok("commit", json!({ "message": "Edit guide", "stageAll": true }));
+    let edited = f.head();
+
+    let h = dispatch("fileHistory", &json!({ "root": f.work, "path": "guide.md" })).unwrap();
+    let list = h["commits"].as_array().unwrap();
+    let rows: Vec<(&str, &str, &str, Option<&str>)> = list
+        .iter()
+        .map(|c| (c["subject"].as_str().unwrap(), c["status"].as_str().unwrap(), c["path"].as_str().unwrap(), c["orig"].as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("Edit guide", "M", "guide.md", None),
+            ("Rename notes to guide", "R", "guide.md", Some("notes.md")),
+            ("Add notes", "A", "notes.md", None),
+        ]
+    );
+    assert_eq!(list[0]["sha"], json!(edited));
+    assert_eq!(h["hasMore"], json!(false));
+
+    // Each entry's diff uses the path as of that commit.
+    let d = read::diff(&f.work, "commit", "notes.md", None, Some(&added), None).unwrap();
+    assert!(d.contains("+two"), "{d}");
+    let d = read::diff(&f.work, "commit", "guide.md", Some("notes.md"), Some(&renamed), Some(&added)).unwrap();
+    assert!(d.contains("rename from notes.md") && d.contains("rename to guide.md"), "{d}");
+
+    // History up to an older commit, and paging.
+    let h = read::file_history(&f.work, "notes.md", Some(&added), 100).unwrap();
+    assert_eq!(h.commits.len(), 1);
+    let h = read::file_history(&f.work, "guide.md", None, 2).unwrap();
+    assert!(h.has_more && h.commits.len() == 2);
+
+    // Blame attributes each line to the commit that last changed it, under the
+    // path the file had then.
+    let b = read::blame(&f.work, "guide.md", None).unwrap();
+    let owners: Vec<&str> = b.lines.iter().map(|l| l.sha.as_str()).collect();
+    assert_eq!(owners, vec![added.as_str(), edited.as_str(), added.as_str()]);
+    assert_eq!(b.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), vec!["one", "TWO", "three"]);
+    assert_eq!(b.lines.iter().map(|l| l.line).collect::<Vec<_>>(), vec![1, 2, 3]);
+    let first = b.commits.iter().find(|c| c.sha == added).unwrap();
+    assert_eq!((first.path.as_str(), first.summary.as_str(), first.author.as_str()), ("notes.md", "Add notes", "Ada Fixture"));
+    assert_eq!(first.email, "fixture@example.com");
+
+    // At an older revision, under the old name.
+    let b = read::blame(&f.work, "notes.md", Some(&added)).unwrap();
+    assert!(b.lines.iter().all(|l| l.sha == added));
+
+    // Uncommitted lines in the working copy.
+    std::fs::write(f.work.join("guide.md"), "one\nTWO\nthree\nfour\n").unwrap();
+    let b = read::blame(&f.work, "guide.md", None).unwrap();
+    let last = b.commits.iter().find(|c| c.sha == b.lines[3].sha).unwrap();
+    assert!(last.uncommitted);
+
+    // Revisions and paths are validated like diffs.
+    assert!(read::blame(&f.work, "../other/REMOTE.md", None).is_err());
+    assert!(read::blame(&f.work, "guide.md", Some("--output=/tmp/x")).is_err());
+    assert!(read::file_history(&f.work, "guide.md", Some("-p"), 10).is_err());
+    assert!(read::file_history(&f.work, "/etc/hosts", None, 10).is_err());
+}

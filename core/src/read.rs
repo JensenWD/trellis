@@ -895,3 +895,177 @@ fn truncate(mut text: String) -> String {
     }
     text
 }
+
+// ---- file history and blame ------------------------------------------------
+
+/// Commits listed for a file's history at most.
+pub const HISTORY_LIMIT: usize = 500;
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FileCommit {
+    pub sha: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub date: i64,
+    pub subject: String,
+    /// What the commit did to the file: `A`, `M`, `D`, `R`, `C` or `T`.
+    pub status: String,
+    /// The file's path in this commit, and its previous path when the commit
+    /// renamed it.
+    pub path: String,
+    pub orig: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FileHistory {
+    pub commits: Vec<FileCommit>,
+    pub has_more: bool,
+}
+
+/// Commits that changed `path`, newest first, following renames
+/// (`git log --follow`). Merges are compared with their first parent.
+pub fn file_history(root: &Path, path: &str, rev: Option<&str>, limit: usize) -> Result<FileHistory, String> {
+    if !is_inside(path) {
+        return Err(format!("Invalid path {path}"));
+    }
+    let rev = ops::safe(rev.unwrap_or("HEAD"))?;
+    let count = format!("-n{}", limit + 1);
+    let out = git::read(
+        root,
+        &[
+            "log",
+            "--follow",
+            &count,
+            "--format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s",
+            "--name-status",
+            "-z",
+            "-M",
+            "--diff-merges=first-parent",
+            rev,
+            "--",
+            path,
+        ],
+    )?;
+    let mut commits = Vec::new();
+    for record in out.split(RS).filter(|r| !r.is_empty()) {
+        // Header fields, a NUL, then the name-status entry: `M\0path\0` or
+        // `R100\0old\0new\0`.
+        let (header, changes) = record.split_once('\0').unwrap_or((record, ""));
+        let f: Vec<&str> = header.splitn(6, FS).collect();
+        if f.len() < 6 {
+            continue;
+        }
+        let tokens: Vec<&str> = changes.trim_start_matches('\n').split('\0').filter(|t| !t.is_empty()).collect();
+        let status = tokens.first().and_then(|s| s.chars().next()).map(String::from).unwrap_or_default();
+        let (file, orig) = match (status.as_str(), tokens.len()) {
+            ("R" | "C", 3..) => (tokens[2], Some(tokens[1].to_string())),
+            (_, 2..) => (tokens[1], None),
+            _ => (path, None),
+        };
+        commits.push(FileCommit {
+            sha: f[0].to_string(),
+            parents: f[1].split(' ').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+            author: f[2].to_string(),
+            email: f[3].to_string(),
+            date: f[4].parse().unwrap_or(0),
+            subject: f[5].to_string(),
+            status,
+            path: file.to_string(),
+            orig,
+        });
+    }
+    let has_more = commits.len() > limit;
+    commits.truncate(limit);
+    Ok(FileHistory { commits, has_more })
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct BlameLine {
+    pub sha: String,
+    /// Line number in the blamed version of the file.
+    pub line: u32,
+    pub text: String,
+}
+
+#[derive(Serialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BlameCommit {
+    pub sha: String,
+    pub author: String,
+    pub email: String,
+    pub date: i64,
+    pub summary: String,
+    /// The file's path in that commit.
+    pub path: String,
+    /// All zeros: the line is not committed yet.
+    pub uncommitted: bool,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Blame {
+    pub lines: Vec<BlameLine>,
+    /// Every commit that owns a line, in order of first appearance.
+    pub commits: Vec<BlameCommit>,
+}
+
+/// Who last changed each line of `path`, at `rev` or in the working copy.
+pub fn blame(root: &Path, path: &str, rev: Option<&str>) -> Result<Blame, String> {
+    if !is_inside(path) {
+        return Err(format!("Invalid path {path}"));
+    }
+    let mut args = vec!["blame", "--porcelain"];
+    if let Some(rev) = rev {
+        args.push(ops::safe(rev)?);
+    }
+    args.extend(["--", path]);
+    let out = git::read_bytes(root, &args)?;
+    let text = String::from_utf8_lossy(&out);
+
+    let mut lines = Vec::new();
+    let mut commits: Vec<BlameCommit> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut current: Option<(String, u32)> = None;
+    for raw in text.split('\n') {
+        if let Some(content) = raw.strip_prefix('\t') {
+            if let Some((sha, line)) = current.take() {
+                lines.push(BlameLine { sha, line, text: content.to_string() });
+            }
+            continue;
+        }
+        if current.is_none() {
+            // `<sha> <original line> <final line> [<lines in group>]`
+            let mut parts = raw.split(' ');
+            let (Some(sha), Some(_), Some(line)) = (parts.next(), parts.next(), parts.next()) else { continue };
+            if !is_hex(sha) {
+                continue;
+            }
+            if !index.contains_key(sha) {
+                index.insert(sha.to_string(), commits.len());
+                commits.push(BlameCommit {
+                    sha: sha.to_string(),
+                    uncommitted: sha.bytes().all(|b| b == b'0'),
+                    ..BlameCommit::default()
+                });
+            }
+            current = Some((sha.to_string(), line.parse().unwrap_or(0)));
+            continue;
+        }
+        let Some((sha, _)) = &current else { continue };
+        let commit = &mut commits[index[sha]];
+        let (key, value) = raw.split_once(' ').unwrap_or((raw, ""));
+        match key {
+            "author" => commit.author = value.to_string(),
+            "author-mail" => commit.email = value.trim_matches(|c| c == '<' || c == '>').to_string(),
+            "author-time" => commit.date = value.parse().unwrap_or(0),
+            "summary" => commit.summary = value.to_string(),
+            "filename" => commit.path = value.to_string(),
+            _ => {}
+        }
+    }
+    Ok(Blame { lines, commits })
+}

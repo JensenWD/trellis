@@ -9,6 +9,7 @@ A fast, native visual Git client. Rust core, Tauri shell, a small React UI for t
 - **Working tree** — stage, unstage and discard files, view diffs, commit or amend.
 - **Diffs** — inline or side by side (remembered), syntax highlighting chosen by file extension, and word-level highlights where a removed line is paired with an added one. The highlighter loads the first time a diff opens, so it never slows the first paint; very long lines and very large diffs are shown plain. File content is always displayed as text.
 - **Hunk and line staging** — in a working-tree diff, stage, unstage or discard one hunk at a time, or pick single lines by clicking their line numbers (shift-click or drag for a range) and act on just those. Discards ask first and cannot be undone. Untracked, renamed and conflicted files are staged as a whole; new and deleted files by whole hunk.
+- **File history and blame** — right-click a file in the commit or working-tree panel. History lists every commit that changed the file, following renames, with the file's diff at the selected commit (each under the path it had then). Blame shows who last changed each line, grouped by commit, for the working copy or any commit; click a commit to select it in the graph.
 - **Commit actions** (right-click) — checkout, branch, tag, cherry-pick, revert, reset soft/mixed/hard, merge, rebase.
 - **Worktrees** — add, remove, prune, and double-click to switch the window to another worktree.
 - **In-progress merges / rebases** — a banner with Continue and Abort; conflicted files are marked in the file list.

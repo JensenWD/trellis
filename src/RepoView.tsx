@@ -18,9 +18,10 @@ import { core, onRepoChanged, watch } from './api.ts';
 import { Detail } from './Detail.tsx';
 import { ConflictView } from './ConflictView.tsx';
 import { DiffView } from './DiffView.tsx';
+import { FileView } from './FileView.tsx';
 import { Graph } from './Graph.tsx';
 import { Sidebar } from './Sidebar.tsx';
-import type { DiffSpec, Overlay, RepoInfo, Snapshot } from './types.ts';
+import type { DiffSpec, FileTab, Overlay, RepoInfo, Snapshot } from './types.ts';
 import { AppContext } from './ui.tsx';
 import type { Answers, AskConfig, Ctx, MenuItem, OpResult } from './ui.tsx';
 
@@ -223,6 +224,19 @@ export function RepoView({
 
   const openDiff = useCallback((spec: DiffSpec | null) => setOverlay(spec && { kind: 'diff', spec }), []);
   const openConflict = useCallback((path: string) => setOverlay({ kind: 'conflict', path }), []);
+  const openFile = useCallback(
+    (path: string, tab: FileTab, rev: string | null = null) => setOverlay({ kind: 'file', path, rev, tab }),
+    [],
+  );
+  const snapRef = useRef<Snapshot | null>(null);
+  snapRef.current = snap;
+  const showCommit = useCallback(
+    (sha: string) => {
+      if (snapRef.current?.rows.some((r) => r.id === sha)) select(sha, true);
+      else toast(`${sha.slice(0, 7)} is not in the loaded history. Load older commits, or check the graph filters.`, 'error');
+    },
+    [select, toast],
+  );
 
   const copy = useCallback(
     (text: string, what = 'Text') => {
@@ -255,11 +269,13 @@ export function RepoView({
         select,
         openDiff,
         openConflict,
+        openFile,
+        showCommit,
         toast,
         openRepo: shell.openRepo,
         copy,
       },
-    [snap, busy, selected, draft, op, ask, menu, select, openDiff, openConflict, toast, shell.openRepo, copy],
+    [snap, busy, selected, draft, op, ask, menu, select, openDiff, openConflict, openFile, showCommit, toast, shell.openRepo, copy],
   );
 
   // Undo / redo shortcuts for the visible tab, except while typing.
@@ -427,6 +443,9 @@ export function RepoView({
             />
             {overlay?.kind === 'diff' && <DiffView spec={overlay.spec} />}
             {overlay?.kind === 'conflict' && <ConflictView key={overlay.path} path={overlay.path} />}
+            {overlay?.kind === 'file' && (
+              <FileView key={`${overlay.path}@${overlay.rev}`} path={overlay.path} rev={overlay.rev} tab={overlay.tab} />
+            )}
           </div>
           <Detail />
         </div>

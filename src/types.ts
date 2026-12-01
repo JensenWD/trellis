@@ -145,5 +145,51 @@ export interface ConflictFile {
   sides: Sides;
 }
 
-/** What covers the graph: a diff, or a conflicted file being resolved. */
-export type Overlay = { kind: 'diff'; spec: DiffSpec } | { kind: 'conflict'; path: string };
+export interface FileCommit {
+  sha: string;
+  parents: string[];
+  author: string;
+  email: string;
+  date: number;
+  subject: string;
+  /** What the commit did to the file: `A`, `M`, `D`, `R`, ... */
+  status: string;
+  /** The file's path in this commit (and before it, when renamed here). */
+  path: string;
+  orig: string | null;
+}
+
+export interface FileHistory {
+  commits: FileCommit[];
+  hasMore: boolean;
+}
+
+export interface BlameLine {
+  sha: string;
+  line: number;
+  text: string;
+}
+
+export interface BlameCommit {
+  sha: string;
+  author: string;
+  email: string;
+  date: number;
+  summary: string;
+  path: string;
+  uncommitted: boolean;
+}
+
+export interface Blame {
+  lines: BlameLine[];
+  commits: BlameCommit[];
+}
+
+export type FileTab = 'history' | 'blame';
+
+/** What covers the graph: a diff, a conflicted file being resolved, or a
+ *  file's history / blame (`rev` null: from HEAD, or the working copy). */
+export type Overlay =
+  | { kind: 'diff'; spec: DiffSpec }
+  | { kind: 'conflict'; path: string }
+  | { kind: 'file'; path: string; rev: string | null; tab: FileTab };

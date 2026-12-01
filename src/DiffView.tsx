@@ -189,7 +189,8 @@ function decorate(parsed: Parsed, hl: Highlighter | null, language: string | nul
   return out;
 }
 
-export function DiffView({ spec }: { spec: DiffSpec }) {
+/** `embedded`: shown inside another view (file history), which owns closing. */
+export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?: boolean }) {
   const ctx = useApp();
   const { snap } = ctx;
   const [text, setText] = useState<string | null>(null);
@@ -291,11 +292,11 @@ export function DiffView({ spec }: { spec: DiffSpec }) {
     const key = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || document.querySelector('.overlay, .menu')) return;
       if (selected.size) setSelected(new Set());
-      else ctx.openDiff(null);
+      else if (!embedded) ctx.openDiff(null);
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [ctx, selected]);
+  }, [ctx, selected, embedded]);
 
   const pickable = (l: Line) => lineMode && !locked && isChange(l) && position.has(keyOf(l));
 
@@ -531,9 +532,11 @@ export function DiffView({ spec }: { spec: DiffSpec }) {
             {staged ? 'Unstage file' : 'Stage file'}
           </button>
         )}
-        <button className="icon-btn" aria-label="Close diff" title="Close (Esc)" onClick={() => ctx.openDiff(null)}>
-          <X size={16} />
-        </button>
+        {!embedded && (
+          <button className="icon-btn" aria-label="Close diff" title="Close (Esc)" onClick={() => ctx.openDiff(null)}>
+            <X size={16} />
+          </button>
+        )}
       </header>
       {/* Stays put while lines are picked: a layout shift under a pressed
           mouse button would extend the selection by itself. */}
