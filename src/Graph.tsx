@@ -7,6 +7,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { Archive, Check, ChevronDown, ChevronUp, Cloud, GitBranch, Search, Tag, User, X } from 'lucide-react';
 import { branchMenu, checkoutRef, commitMenu } from './actions.ts';
+import { Avatar, avatarsEnabled, setAvatarsEnabled } from './Avatar.tsx';
 import { NO_FILTER, isEmpty, isHidden } from './filter.ts';
 import type { RefInfo, Row, Snapshot } from './types.ts';
 import { formatDate, formatShortDate, laneColor, shortSha, useApp } from './ui.tsx';
@@ -15,9 +16,13 @@ export const ROW_H = 34;
 const PAD = 14;
 const MAX_GRAPH_W = 200;
 const OVERSCAN = 12;
+/** Commits are drawn as author pictures while the history is this narrow. */
+const MAX_AVATAR_LANES = 10;
+const AVATAR = 18;
 
-/** Lanes get narrower when a history has many parallel branches. */
-const laneWidth = (lanes: number) => (lanes > 18 ? 10 : 16);
+/** Lanes get narrower when a history has many parallel branches, and wider
+ *  when commits are drawn as pictures. */
+const laneWidth = (lanes: number, avatars: boolean) => (lanes > 18 ? 10 : avatars ? 22 : 16);
 
 // ---- columns -------------------------------------------------------------------
 
@@ -94,6 +99,7 @@ function GraphCell({
   laneW,
   isHead,
   connect,
+  avatar,
 }: {
   row: Row;
   width: number;
@@ -101,6 +107,8 @@ function GraphCell({
   isHead: boolean;
   /** Draw the line from the ref badges (directly to the left) to the node. */
   connect: boolean;
+  /** Draw the commit as its author's picture (merges stay small dots). */
+  avatar: boolean;
 }) {
   const laneX = (lane: number) => PAD + lane * laneW;
   const R = laneW / 2 - 1; // corner radius of lane turns
@@ -108,7 +116,8 @@ function GraphCell({
   const xc = laneX(row.col);
   const color = laneColor(row.color);
   const dashed = row.kind !== 'commit';
-  return (
+  const picture = avatar && row.kind === 'commit' && row.parents.length <= 1;
+  const svg = (
     <svg className="graph-cell" width={width} height={ROW_H} aria-hidden="true">
       {connect && <path d={`M0 ${mid}H${xc}`} stroke={color} strokeWidth={1} opacity={0.45} />}
       {row.through.map(([lane, c]) => (
@@ -145,6 +154,11 @@ function GraphCell({
         <circle cx={xc} cy={mid} r={5} className="node-hollow" stroke={color} strokeDasharray="2.5 2.5" />
       ) : row.kind === 'stash' ? (
         <rect x={xc - 4.5} y={mid - 4.5} width={9} height={9} rx={2} className="node-hollow" stroke={color} />
+      ) : picture ? (
+        <>
+          {isHead && <circle cx={xc} cy={mid} r={AVATAR / 2 + 5} className="node-hollow" stroke={color} />}
+          <circle cx={xc} cy={mid} r={AVATAR / 2 + 1.5} className="node-ring" stroke={color} />
+        </>
       ) : (
         <>
           {isHead && <circle cx={xc} cy={mid} r={8} className="node-hollow" stroke={color} />}
@@ -152,6 +166,18 @@ function GraphCell({
         </>
       )}
     </svg>
+  );
+  if (!picture) return svg;
+  return (
+    <div className="graph-cell-wrap" style={{ width }}>
+      {svg}
+      <Avatar
+        email={row.email}
+        name={row.author}
+        size={AVATAR}
+        style={{ position: 'absolute', left: xc - AVATAR / 2, top: mid - AVATAR / 2 }}
+      />
+    </div>
   );
 }
 
@@ -185,6 +211,7 @@ interface RowProps {
   graphWidth: number;
   laneW: number;
   connect: boolean;
+  avatar: boolean;
   selected: boolean;
   isHead: boolean;
   dim: boolean;
@@ -198,6 +225,7 @@ const GraphRow = memo(function GraphRow({
   graphWidth,
   laneW,
   connect,
+  avatar,
   selected,
   isHead,
   dim,
@@ -231,6 +259,7 @@ const GraphRow = memo(function GraphRow({
             laneW={laneW}
             isHead={isHead}
             connect={connect && shown.length > 0}
+            avatar={avatar}
           />
         );
       case 'subject':
@@ -306,6 +335,7 @@ export function Graph({
   const [author, setAuthor] = useState<string | null>(null);
   const [matchAt, setMatchAt] = useState(-1);
   const [prefs, setPrefs] = useState<ColumnPrefs>(loadColumns);
+  const [avatars, setAvatars] = useState(avatarsEnabled);
   const [dragging, setDragging] = useState<ColumnId | null>(null);
   const [dropAt, setDropAt] = useState<{ column: ColumnId; after: boolean } | null>(null);
   const { rows } = snap;
@@ -388,8 +418,10 @@ export function Graph({
     ctx.select(rows[matches[next]].id);
   };
 
-  const laneW = laneWidth(snap.maxLanes);
-  const autoGraph = Math.min(MAX_GRAPH_W, Math.max(56, PAD * 2 + (snap.maxLanes - 1) * laneW));
+  const pictures = avatars && snap.maxLanes <= MAX_AVATAR_LANES;
+  const laneW = laneWidth(snap.maxLanes, pictures);
+  const maxGraph = pictures ? PAD * 2 + (MAX_AVATAR_LANES - 1) * laneW : MAX_GRAPH_W;
+  const autoGraph = Math.min(maxGraph, Math.max(56, PAD * 2 + (snap.maxLanes - 1) * laneW));
   const width = (c: ColumnId) => prefs.widths[c] ?? (c === 'graph' ? autoGraph : COLUMNS[c].width);
   const graphWidth = width('graph');
 
@@ -456,6 +488,14 @@ export function Graph({
             updatePrefs({ ...prefs, hidden: hidden ? prefs.hidden.filter((x) => x !== c) : [...prefs.hidden, c] }),
         };
       }),
+      { separator: true },
+      {
+        label: avatars ? 'Hide author pictures' : 'Show author pictures',
+        onClick: () => {
+          setAvatarsEnabled(!avatars);
+          setAvatars(!avatars);
+        },
+      },
       { separator: true },
       { label: 'Reset columns', onClick: () => updatePrefs(defaultColumns()) },
     ]);
@@ -615,6 +655,7 @@ export function Graph({
                 graphWidth={graphWidth}
                 laneW={laneW}
                 connect={connect}
+                avatar={pictures}
                 selected={ctx.selected === row.id}
                 isHead={row.id === snap.head}
                 dim={matchSet !== null && !matchSet.has(first + i)}

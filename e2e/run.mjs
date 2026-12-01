@@ -56,11 +56,16 @@ for (const file of tests) {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'trellis-e2e-'));
   const { child, work } = await startServer(++port, fixture);
   const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
+  // Tests never reach the internet (author pictures, for one); a test that
+  // needs a remote host stubs it with page.route.
+  await context.route((url) => !['127.0.0.1', 'localhost'].includes(url.hostname), (route) => route.abort());
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => m.type() === 'error' && !m.text().startsWith('Failed to load resource') && errors.push(m.text()));
-  page.on('response', (r) => r.status() >= 400 && !r.url().endsWith('/favicon.ico') && errors.push(`HTTP ${r.status()} ${r.url()}`));
+  // A missing author picture is an expected 404 (Gravatar's d=404).
+  const expected404 = (url) => url.endsWith('/favicon.ico') || new URL(url).hostname !== '127.0.0.1';
+  page.on('response', (r) => r.status() >= 400 && !expected404(r.url()) && errors.push(`HTTP ${r.status()} ${r.url()}`));
   page.on('dialog', (d) => {
     errors.push(`unexpected native dialog: ${d.message()}`);
     void d.dismiss();

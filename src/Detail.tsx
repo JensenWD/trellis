@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Copy, Minus, Plus, Undo2 } from 'lucide-react';
 import { conflictMenu, discardAll, discardFiles, dropStash } from './actions.ts';
 import { core } from './api.ts';
+import { Avatar, avatarsEnabled } from './Avatar.tsx';
 import type { CommitDetail, FileStatus } from './types.ts';
 import { FilePath, StatusBadge, formatDate, shortSha, useApp } from './ui.tsx';
 
@@ -254,8 +255,11 @@ function CommitPanel({ sha }: { sha: string }) {
       )}
       <dl className="meta">
         <dt>Author</dt>
-        <dd>
-          {detail.author} <span className="dim">&lt;{detail.email}&gt;</span>
+        <dd className="author-line">
+          <Avatar email={detail.email} name={detail.author} size={20} enabled={avatarsEnabled()} />
+          <span>
+            {detail.author} <span className="dim">&lt;{detail.email}&gt;</span>
+          </span>
         </dd>
         <dt>Date</dt>
         <dd>{formatDate(detail.date)}</dd>
