@@ -31,6 +31,8 @@ if (args[0] === 'api' && args[1] === 'graphql') {
   process.stdout.write(JSON.stringify({ data: { repository } }));
 } else if (args[0] === 'pr' && args[1] === 'list') {
   const state = load();
+  // A slow GitHub, to catch answers that arrive after newer requests.
+  if (state.delay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.delay);
   if (state.fail) {
     process.stderr.write(state.fail);
     process.exit(1);

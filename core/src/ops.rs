@@ -459,9 +459,14 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             // rebase is in progress: putting changes away would leave that
             // operation running on a clean tree, where a hard reset ends it.
             let kept = match (&before.head, read::op_state(&repo.git_dir)) {
-                (Some(head), None) => {
-                    put_away(root, "Trellis: discarded changes").ok().flatten().map(|sha| (head.clone(), sha))
-                }
+                (Some(head), None) => match put_away(root, "Trellis: discarded changes") {
+                    Ok(sha) => sha.map(|sha| (head.clone(), sha)),
+                    // Git can't stash them (conflicted files): say so, as the dialog did.
+                    Err(_) => {
+                        message = Some("Discarded all changes. They could not be kept for undo.".into());
+                        None
+                    }
+                },
                 _ => None,
             };
             if before.head.is_some() {

@@ -74,8 +74,8 @@ export async function resetTo(ctx: Ctx, sha: string, mode: 'soft' | 'mixed' | 'h
       title: `Hard reset ${branch} to ${shortSha(sha)}?`,
       message: !dirty
         ? 'The branch and working tree move to this commit. You can undo this.'
-        : ctx.snap.opState
-          ? 'Your uncommitted changes will be permanently discarded: they cannot be kept for undo while a merge or rebase is in progress.'
+        : keptAsideBlocker(ctx)
+          ? `Your uncommitted changes will be permanently discarded: they cannot be kept for undo ${keptAsideBlocker(ctx)}.`
           : 'Your uncommitted changes are discarded too. You can undo this, which brings them back.',
       confirmLabel: 'Hard reset',
       danger: true,
@@ -239,15 +239,21 @@ export async function discardFiles(ctx: Ctx, files: FileStatus[]) {
   });
 }
 
+/** Why uncommitted changes cannot be kept aside for undo (git cannot stash
+ *  them), or null when they can. */
+function keptAsideBlocker(ctx: Ctx): string | null {
+  if (!ctx.snap.head) return 'before the first commit';
+  if (ctx.snap.opState) return 'while a merge or rebase is in progress';
+  if (ctx.snap.files.some((f) => f.conflicted)) return 'while files are conflicted';
+  return null;
+}
+
 export async function discardAll(ctx: Ctx) {
-  // While a merge or rebase is in progress the changes cannot be kept aside.
-  const permanent = !ctx.snap.head || !!ctx.snap.opState;
+  const why = keptAsideBlocker(ctx);
   const ok = await ctx.ask({
     title: 'Discard all changes?',
-    message: permanent
-      ? `Every staged, unstaged and untracked change is permanently removed. This cannot be undone ${
-          ctx.snap.head ? 'while a merge or rebase is in progress' : 'before the first commit'
-        }.`
+    message: why
+      ? `Every staged, unstaged and untracked change is permanently removed. This cannot be undone ${why}.`
       : 'Every staged, unstaged and untracked change is removed. You can undo this.',
     confirmLabel: 'Discard all',
     danger: true,
@@ -628,7 +634,7 @@ export async function ignoreFiles(ctx: Ctx, files: FileStatus[]) {
 }
 
 /** Removes files from the index, keeping them on disk. */
-export async function untrackFiles(ctx: Ctx, files: FileStatus[]) {
+export async function untrackFiles(ctx: Ctx, files: { path: string }[]) {
   const label = files.length === 1 ? files[0].path : `${files.length} files`;
   const a = await ctx.ask({
     title: `Stop tracking ${label}?`,

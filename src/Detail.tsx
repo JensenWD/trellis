@@ -299,21 +299,23 @@ function WipPanel() {
 
   // Ticking Amend fills an empty box with the previous commit's message;
   // unticking it takes that message away again unless it was edited.
+  // Co-authors and skip-hooks are kept whatever Amend does.
   const toggleAmend = async (amend: boolean) => {
+    const kept = { coAuthors: draft.coAuthors, noVerify: draft.noVerify };
     if (!amend) {
       const untouched = draft.loaded !== undefined && draft.message === draft.loaded;
-      setDraft({ message: untouched ? '' : draft.message, amend });
+      setDraft({ ...kept, message: untouched ? '' : draft.message, amend });
       return;
     }
     if (draft.message.trim() || !snap.head) {
-      setDraft({ message: draft.message, amend });
+      setDraft({ ...kept, message: draft.message, amend });
       return;
     }
     try {
       const loaded = (await core<CommitDetail>('detail', { root: snap.repo.root, sha: snap.head })).message;
-      setDraft({ message: loaded, amend, loaded });
+      setDraft({ ...kept, message: loaded, amend, loaded });
     } catch {
-      setDraft({ message: draft.message, amend });
+      setDraft({ ...kept, message: draft.message, amend });
     }
   };
 
@@ -597,6 +599,12 @@ function CommitPanel({ sha }: { sha: string }) {
                                 onClick: () => void restoreFile(ctx, f.path, detail.parents[0]),
                               }
                             : { label: 'Restore this version', onClick: () => void restoreFile(ctx, f.path, sha) },
+                          // Reaches files that are unchanged now, such as a committed `.env`.
+                          {
+                            label: 'Stop tracking…',
+                            disabled: f.status === 'D',
+                            onClick: () => void untrackFiles(ctx, [{ path: f.path }]),
+                          },
                           { separator: true },
                         ]),
                     { label: 'File history', disabled: !inHistory, onClick: () => ctx.openFile(f.path, 'history', sha) },

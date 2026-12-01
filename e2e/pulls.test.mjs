@@ -116,6 +116,8 @@ export default async function ({ page, port, work, check, ghState }) {
   git(work, 'add', 'pr.txt');
   git(work, 'commit', '-q', '-m', 'Add the pull-me file');
   await refresh(page);
+  // A slow GitHub: the list read after the push must not hide the new one.
+  fs.writeFileSync(ghState, JSON.stringify({ ...JSON.parse(fs.readFileSync(ghState, 'utf8')), delay: 1500 }));
   await page.click('.sidebar button[aria-label="Create pull request for the current branch"]');
   check((await page.locator('.dialog h2').textContent()) === 'Pull request for e2e/pr', 'create dialog');
   check((await page.locator('.dialog input[type=text]').first().inputValue()) === 'Add the pull-me file', 'title from the latest commit');
@@ -125,6 +127,7 @@ export default async function ({ page, port, work, check, ghState }) {
   await page.click('.dialog button[type=submit]');
   await page.waitForSelector('.pr-view .pr-number-chip:text-is("#100")');
   await idle(page);
+  check((await page.locator('.pr-view .pr-title').textContent()) === 'Add the pull-me file', 'the new pull request is shown, not "no longer open"');
   const state = JSON.parse(fs.readFileSync(ghState, 'utf8'));
   const created = state.created?.[0] ?? {};
   check(git(origin, 'rev-parse', 'e2e/pr').trim() === git(work, 'rev-parse', 'HEAD').trim(), 'branch pushed before the pull request');

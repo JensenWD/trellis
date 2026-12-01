@@ -70,6 +70,11 @@ export default async function ({ page, port, work, check }) {
   await page.fill('.dialog input[placeholder^="Name"]', 'Lin Pair <lin@example.com>');
   await page.click('.dialog button[type=submit]');
   check(await page.locator('.commit-chips .chip').count() === 3, 'co-author chips');
+  const amend = page.locator('.commit-form label.check:has-text("Amend") input');
+  await amend.check();
+  await amend.uncheck();
+  check(await page.locator('.commit-chips .chip').count() === 3, 'toggling Amend keeps co-authors and skip hooks');
+  check((await message.inputValue()) === 'Fix: crash on start', 'and the message');
   await page.click('.commit-form button.primary');
   await idle(page);
   const body = git(work, 'log', '-1', '--format=%B').trim();
@@ -95,6 +100,16 @@ export default async function ({ page, port, work, check }) {
   const head = git(work, 'rev-parse', 'HEAD').trim();
   check(git(work, 'log', '-1', '--format=%s').trim() === 'Pushed straight away', 'committed');
   check(git(origin, 'rev-parse', 'e2e/push').trim() === head, 'and pushed');
+
+  // An unchanged tracked file can stop being tracked from a commit's files.
+  await page.click('.row:has(.cell.subject:text-is("Initial commit"))');
+  await page.locator('.detail .file-row:has(.file-name:text-is("README.md"))').click({ button: 'right' });
+  await page.click('.menu-item:text-is("Stop tracking…")');
+  await page.locator('.dialog label.check input').uncheck();
+  await page.click('.dialog button[type=submit]');
+  await idle(page);
+  check(git(work, 'diff', '--cached', '--name-status').trim() === 'D\tREADME.md' && fs.existsSync(`${work}/README.md`), 'stop tracking from a commit');
+  git(work, 'reset', '-q', 'HEAD', '--', 'README.md');
 
   // Restore a file from an older commit; undo puts the current one back.
   const current = fs.readFileSync(`${work}/src/app.txt`, 'utf8');

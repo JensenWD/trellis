@@ -229,17 +229,35 @@ export function RepoView({
   const [prs, setPrs] = useState<PullRequests | null>(null);
   const prsAt = useRef<{ at: number; remotes: string } | null>(null);
   const prsLoading = useRef<Promise<void> | null>(null);
-  const loadPrs = useCallback(async (force = false) => {
-    if (!infoRef.current) return;
-    if (prsLoading.current) return prsLoading.current;
-    const remotes = (snapRef.current?.remotes ?? []).join('\n');
+  const prsAgain = useRef(false);
+  const loadPrs = useCallback((force = false): Promise<void> => {
+    if (!infoRef.current) return Promise.resolve();
+    // A forced load during another (say, one started before a push) reads
+    // again once that one is done; its caller waits for the fresh answer.
+    if (prsLoading.current) {
+      if (force) prsAgain.current = true;
+      return prsLoading.current;
+    }
+    const remotes = () => (snapRef.current?.remotes ?? []).join('\n');
     const last = prsAt.current;
-    if (!force && last && (last.remotes === remotes ? !prsRef.current?.repo || Date.now() - last.at < 60_000 : false)) return;
-    prsAt.current = { at: Date.now(), remotes };
-    prsLoading.current = core<PullRequests>('pullRequests', { root: rootRef.current })
-      .then((list) => setPrs(list))
-      .catch(() => undefined)
-      .finally(() => (prsLoading.current = null));
+    if (!force && last && last.remotes === remotes() && (!prsRef.current?.repo || Date.now() - last.at < 60_000)) {
+      return Promise.resolve();
+    }
+    prsLoading.current = (async () => {
+      try {
+        do {
+          prsAgain.current = false;
+          prsAt.current = { at: Date.now(), remotes: remotes() };
+          try {
+            setPrs(await core<PullRequests>('pullRequests', { root: rootRef.current }));
+          } catch {
+            /* keep what is shown */
+          }
+        } while (prsAgain.current);
+      } finally {
+        prsLoading.current = null;
+      }
+    })();
     return prsLoading.current;
   }, []);
   const prsRef = useRef<PullRequests | null>(null);
@@ -428,7 +446,7 @@ export function RepoView({
             <span className="repo-label">Branch</span>
             <span className="repo-name">
               <GitBranch size={13} />
-              {snap.branch ?? `detached at ${snap.head?.slice(0, 7) ?? '—'}`}
+              <span className="repo-name-text">{snap.branch ?? `detached at ${snap.head?.slice(0, 7) ?? '—'}`}</span>
               {snap.behind > 0 && <span className="chip">↓{snap.behind}</span>}
               {snap.ahead > 0 && <span className="chip">↑{snap.ahead}</span>}
               {currentPr && (

@@ -407,6 +407,18 @@ h2 {
   max-width: 100%;
 }
 
+/* The branch name gives way before its ahead / behind and pull request chips. */
+.repo-name > svg,
+.repo-name > .chip {
+  flex: none;
+}
+
+.repo-name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .tool-group {
   display: flex;
   align-items: center;
