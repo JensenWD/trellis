@@ -219,11 +219,29 @@ fn local_branch(root: &Path, name: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
 
+/// `git <head> -- <paths>`, with the paths taken literally: a file named
+/// `app/[id]/page.tsx` must not also match `app/i/page.tsx`.
 fn with_paths<'a>(head: &[&'a str], paths: &[&'a str]) -> Vec<&'a str> {
-    let mut args = head.to_vec();
+    let mut args = vec!["--literal-pathspecs"];
+    args.extend(head);
     args.push("--");
     args.extend(paths);
     args
+}
+
+/// What to hand git for a ref the UI names in full (`refs/heads/x`,
+/// `refs/remotes/o/x`, `refs/tags/x`): its usual short name, which also reads
+/// naturally in merge messages and the undo list, unless git would resolve
+/// that to something else (a branch and a tag with the same name). Other
+/// values pass through unchanged.
+fn ref_arg(root: &Path, name: &str) -> String {
+    let short = ["refs/heads/", "refs/remotes/", "refs/tags/"].iter().find_map(|p| name.strip_prefix(p));
+    match short {
+        Some(short) if git::try_read(root, &["rev-parse", "--symbolic-full-name", short]).as_deref() == Some(name) => {
+            short.to_string()
+        }
+        _ => name.to_string(),
+    }
 }
 
 // ---- operations -------------------------------------------------------------
@@ -258,12 +276,14 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
         }
         "unstage" => {
             let paths = list(p, "paths");
-            let all = [":/"];
-            let paths: &[&str] = if paths.is_empty() { &all } else { &paths };
-            if before.head.is_some() {
-                git::write(root, &with_paths(&["restore", "--staged"], paths))?;
+            let head: &[&str] = if before.head.is_some() { &["restore", "--staged"] } else { &["rm", "--cached", "-r", "-q"] };
+            if paths.is_empty() {
+                // `:/` is pathspec magic for "the whole tree", so not literal.
+                let mut args = head.to_vec();
+                args.extend(["--", ":/"]);
+                git::write(root, &args)?;
             } else {
-                git::write(root, &with_paths(&["rm", "--cached", "-r", "-q"], paths))?;
+                git::write(root, &with_paths(head, &paths))?;
             }
             None
         }
@@ -422,13 +442,13 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             None
         }
         "merge" => {
-            let name = safe(text(p, "ref")?)?;
-            git::write(root, &["merge", "--no-edit", name])?;
+            let name = ref_arg(root, safe(text(p, "ref")?)?);
+            git::write(root, &["merge", "--no-edit", &name])?;
             moved(root, &before, format!("Merge {name}"), "--keep")
         }
         "rebase" => {
-            let onto = safe(text(p, "onto")?)?;
-            git::write(root, &["rebase", onto])?;
+            let onto = ref_arg(root, safe(text(p, "onto")?)?);
+            git::write(root, &["rebase", &onto])?;
             moved(root, &before, format!("Rebase onto {onto}"), "--keep")
         }
         "cherryPick" => {

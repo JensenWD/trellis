@@ -102,16 +102,24 @@ function WipPanel() {
     if (res.ok) setDraft({ message: '', amend: false });
   };
 
+  // Ticking Amend fills an empty box with the previous commit's message;
+  // unticking it takes that message away again unless it was edited.
   const toggleAmend = async (amend: boolean) => {
-    let message = draft.message;
-    if (amend && !message.trim() && snap.head) {
-      try {
-        message = (await core<CommitDetail>('detail', { root: snap.repo.root, sha: snap.head })).message;
-      } catch {
-        /* keep the empty message */
-      }
+    if (!amend) {
+      const untouched = draft.loaded !== undefined && draft.message === draft.loaded;
+      setDraft({ message: untouched ? '' : draft.message, amend });
+      return;
     }
-    setDraft({ message, amend });
+    if (draft.message.trim() || !snap.head) {
+      setDraft({ message: draft.message, amend });
+      return;
+    }
+    try {
+      const loaded = (await core<CommitDetail>('detail', { root: snap.repo.root, sha: snap.head })).message;
+      setDraft({ message: loaded, amend, loaded });
+    } catch {
+      setDraft({ message: draft.message, amend });
+    }
   };
 
   return (

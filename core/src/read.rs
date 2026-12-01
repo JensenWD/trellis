@@ -383,15 +383,17 @@ fn parse_track(track: &str) -> (u32, u32, bool) {
 /// expensive part (a history walk per branch), so `track` is optional.
 pub fn refs(root: &Path, remotes: &[String], track: bool) -> Result<Vec<RefInfo>, String> {
     let format = if track {
-        "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(symref)"
+        "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(symref)%1f%(*objecttype)"
     } else {
-        "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:short)%1f%1f%(symref)"
+        "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:short)%1f%1f%(symref)%1f%(*objecttype)"
     };
     let out = git::read(root, &["for-each-ref", format, "refs/heads", "refs/remotes", "refs/tags"])?;
     let mut result = Vec::new();
+    // Tags of tags, which older gits peel only one level: (index, ref name).
+    let mut nested: Vec<(usize, &str)> = Vec::new();
     for line in out.lines() {
         let f: Vec<&str> = line.split(FS).collect();
-        if f.len() < 6 {
+        if f.len() < 7 {
             continue;
         }
         let name = f[0];
@@ -433,6 +435,24 @@ pub fn refs(root: &Path, remotes: &[String], track: bool) -> Result<Vec<RefInfo>
             remote,
             worktree: None,
         });
+        if f[6] == "tag" {
+            nested.push((result.len() - 1, name));
+        }
+    }
+    // Peel those all the way, so their badges land on the commit. If that
+    // fails, they keep the inner tag's id rather than failing the load.
+    if !nested.is_empty() {
+        let specs: Vec<String> = nested.iter().map(|(_, name)| format!("{name}^{{}}")).collect();
+        let mut args = vec!["rev-parse"];
+        args.extend(specs.iter().map(String::as_str));
+        if let Ok(out) = git::read(root, &args) {
+            let shas: Vec<&str> = out.lines().collect();
+            if shas.len() == nested.len() {
+                for ((index, _), sha) in nested.iter().zip(shas) {
+                    result[*index].sha = sha.to_string();
+                }
+            }
+        }
     }
     Ok(result)
 }
@@ -906,6 +926,8 @@ pub fn wip_diff(root: &Path, staged: bool, path: &str) -> Result<Vec<u8>, String
         return Err(format!("Invalid path {path}"));
     }
     let mut args = vec![
+        // One file, literally: a `[`, `*` or `?` in its name is no pattern.
+        "--literal-pathspecs",
         "diff",
         "--no-ext-diff",
         "--no-textconv",
@@ -942,7 +964,7 @@ pub fn diff(
         return Ok(truncate(String::from_utf8_lossy(&bytes).into_owned()));
     }
     let base = ["--no-ext-diff", "--no-color", "-M"];
-    let mut args: Vec<&str> = Vec::new();
+    let mut args: Vec<&str> = vec!["--literal-pathspecs"];
     match kind {
         "commit" => {
             let sha = sha.ok_or("Missing commit")?;
@@ -1040,6 +1062,7 @@ pub fn file_history(root: &Path, path: &str, rev: Option<&str>, limit: usize) ->
     let out = git::read(
         root,
         &[
+            "--literal-pathspecs",
             "log",
             "--follow",
             &count,

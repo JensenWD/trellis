@@ -12,8 +12,27 @@ export default async function ({ page, port, work, check }) {
   const tool = (label) => page.locator(`.app:not([hidden]) .tool-btn:has-text("${label}")`);
   await open(page, port, work);
 
-  // Stage all and commit.
+  // Ticking Amend fills the empty box with the last commit's message;
+  // unticking it takes that away again, so it can't be reused by mistake.
   await page.click('.row.wip');
+  const message = page.locator('textarea[aria-label="Commit message"]');
+  const amend = page.locator('.commit-form input[type=checkbox]');
+  // The box is ticked once the message has loaded, so click and wait.
+  const toggle = async (on) => {
+    await amend.click();
+    await page.waitForFunction((on) => document.querySelector('.commit-form input[type=checkbox]').checked === on, on);
+  };
+  await toggle(true);
+  check((await message.inputValue()).startsWith(subject()), 'amend loads the previous message');
+  await toggle(false);
+  check((await message.inputValue()) === '', 'unticking amend clears the loaded message');
+  await message.fill('My own words');
+  await toggle(true);
+  await toggle(false);
+  check((await message.inputValue()) === 'My own words', 'a message of my own is kept');
+  await message.fill('');
+
+  // Stage all and commit.
   await page.click('.file-group header button:text-is("Stage all")');
   await idle(page);
   check((await page.locator('.file-group:has(header:has-text("Staged")) .file-row').count()) === 3, 'stage all');
@@ -54,6 +73,21 @@ export default async function ({ page, port, work, check }) {
   await tool('Undo').click();
   await idle(page);
   check(git(work, 'branch', '--show-current').trim() === 'main' && !git(work, 'branch', '--list', 'smoke/branch').trim(), 'branch undone');
+
+  // Merge from a branch's menu while a tag of the same name exists: the
+  // branch is merged, not the tag (which main already contains).
+  git(work, 'tag', 'feature/search', 'main');
+  await refresh(page);
+  await expandSidebar(page);
+  await page.locator('.sidebar [data-ref="refs/heads/feature/search"]').click({ button: 'right' });
+  await page.click('.menu-item:text-is("Merge feature/search into main")');
+  await idle(page);
+  check(git(work, 'branch', '--merged', 'HEAD', '--list', 'feature/search').trim() !== '', 'the branch is merged, not the tag');
+  await tool('Undo').click();
+  await idle(page);
+  check(head() === committed, 'merge undone');
+  git(work, 'tag', '-d', 'feature/search');
+  await refresh(page);
 
   // Fetch, pull, push: main is ahead and behind origin/main.
   await tool('Fetch').click();

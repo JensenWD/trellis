@@ -25,7 +25,7 @@ import type { GraphFilter } from './filter.ts';
 import { Sidebar } from './Sidebar.tsx';
 import type { DiffSpec, FileTab, Overlay, RepoInfo, Snapshot } from './types.ts';
 import { AppContext } from './ui.tsx';
-import type { Answers, AskConfig, Ctx, MenuItem, OpResult } from './ui.tsx';
+import type { Answers, AskConfig, Ctx, Draft, MenuItem, OpResult } from './ui.tsx';
 
 const PAGE = 3000;
 /** Rows requested for the first paint of a repository with no cache. */
@@ -96,7 +96,7 @@ export function RepoView({
   const [revealRequest, setRevealRequest] = useState<{ id: string; n: number } | null>(null);
   const [overlay, setOverlay] = useState<Overlay | null>(null);
   const [busy, setBusy] = useState(0);
-  const [draft, setDraft] = useState({ message: '', amend: false });
+  const [draft, setDraft] = useState<Draft>({ message: '', amend: false });
   // Remembered per repository; read before the first snapshot so the first
   // paint is already filtered.
   const [filter, setFilterState] = useState<GraphFilter>(() => loadFilter(path));

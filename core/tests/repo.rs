@@ -236,6 +236,99 @@ fn merge_reset_cherry_pick_and_revert_are_undoable() {
 }
 
 #[test]
+fn merge_and_rebase_name_the_branch_even_when_a_tag_shares_its_name() {
+    let f = Fixture::new();
+    f.clean();
+    let start = f.head();
+
+    // The UI names refs in full; git still sees the usual short name.
+    f.ok("merge", json!({ "ref": "refs/heads/feature/search" }));
+    assert_eq!(git::try_read(&f.work, &["log", "-1", "--format=%s"]).as_deref(), Some("Merge branch 'feature/search'"));
+    assert_eq!(f.snap().journal.undo.as_deref(), Some("Merge feature/search"));
+    f.ok("undo", json!({}));
+    assert_eq!(f.head(), start);
+
+    // A branch `release` one commit ahead, and an older tag `release`.
+    let tree = format!("{start}^{{tree}}");
+    let ahead = git::read(&f.work, &["commit-tree", &tree, "-p", &start, "-m", "Release work"]).unwrap().trim().to_string();
+    git::write(&f.work, &["branch", "release", &ahead]).unwrap();
+    git::write(&f.work, &["tag", "release", "HEAD~1"]).unwrap();
+
+    f.ok("merge", json!({ "ref": "refs/heads/release" }));
+    assert_eq!(f.head(), ahead, "the branch is merged, not the tag");
+    assert_eq!(f.snap().journal.undo.as_deref(), Some("Merge refs/heads/release"));
+    f.ok("undo", json!({}));
+    assert_eq!(f.head(), start);
+
+    f.ok("rebase", json!({ "onto": "refs/heads/release" }));
+    assert_eq!(f.head(), ahead, "rebased onto the branch, not the tag");
+}
+
+#[test]
+fn file_names_with_glob_characters_are_taken_literally() {
+    let f = Fixture::new();
+    f.clean();
+    let odd = "app/[id]/page.tsx";
+    let plain = "app/i/page.tsx";
+    for path in [odd, plain] {
+        std::fs::create_dir_all(f.work.join(path).parent().unwrap()).unwrap();
+        std::fs::write(f.work.join(path), "export default 1;\n").unwrap();
+    }
+    f.ok("commit", json!({ "message": "Add pages", "stageAll": true }));
+    for path in [odd, plain] {
+        std::fs::write(f.work.join(path), "export default 2;\n").unwrap();
+    }
+    let index = |path: &str| f.snap().files.iter().find(|x| x.path == path).map(|x| x.x.clone());
+
+    f.ok("stage", json!({ "paths": [odd] }));
+    assert_eq!(index(odd).as_deref(), Some("M"));
+    assert_eq!(index(plain).as_deref(), Some("."), "only the named file is staged");
+    f.ok("stage", json!({ "paths": [plain] }));
+    f.ok("unstage", json!({ "paths": [odd] }));
+    assert_eq!(index(odd).as_deref(), Some("."));
+    assert_eq!(index(plain).as_deref(), Some("M"), "only the named file is unstaged");
+    f.ok("unstage", json!({ "paths": [] }));
+    assert_eq!(index(plain).as_deref(), Some("."), "unstaging everything still works");
+
+    // The diff (and so a hunk) covers that one file.
+    let all = hunks(&f.work, false, odd);
+    assert_eq!(all.len(), 1);
+    let lines = changed_lines(&all[0].1);
+    f.ok("applyLines", json!({ "path": odd, "mode": "stage", "hunk": 0, "header": all[0].0, "lines": lines }));
+    assert_eq!(index(odd).as_deref(), Some("M"));
+    assert_eq!(index(plain).as_deref(), Some("."));
+    f.ok("unstage", json!({ "paths": [odd] }));
+
+    f.ok("discard", json!({ "tracked": [odd] }));
+    assert_eq!(std::fs::read_to_string(f.work.join(odd)).unwrap(), "export default 1;\n");
+    assert_eq!(std::fs::read_to_string(f.work.join(plain)).unwrap(), "export default 2;\n", "the other file keeps its edit");
+
+    // Untracked files: discarding one never deletes another that matches it as a pattern.
+    for path in ["new/[ab].txt", "new/a.txt"] {
+        std::fs::create_dir_all(f.work.join(path).parent().unwrap()).unwrap();
+        std::fs::write(f.work.join(path), "draft\n").unwrap();
+    }
+    f.ok("discard", json!({ "untracked": ["new/[ab].txt"] }));
+    assert!(!f.work.join("new/[ab].txt").exists());
+    assert!(f.work.join("new/a.txt").exists(), "a file matching the name as a pattern survives");
+
+    // File history is that file's alone.
+    f.ok("commit", json!({ "message": "Edit the plain page", "stageAll": true }));
+    let history = read::file_history(&f.work, odd, None, 10).unwrap();
+    assert_eq!(history.commits.len(), 1);
+}
+
+#[test]
+fn tags_of_tags_point_at_the_commit() {
+    let f = Fixture::new();
+    git::write(&f.work, &["-c", "advice.nestedTag=false", "tag", "-a", "-m", "inner", "inner", "HEAD"]).unwrap();
+    git::write(&f.work, &["-c", "advice.nestedTag=false", "tag", "-a", "-m", "outer", "outer", "inner"]).unwrap();
+    let s = f.snap();
+    assert_eq!(find(&s, "inner").sha, f.head());
+    assert_eq!(find(&s, "outer").sha, f.head());
+}
+
+#[test]
 fn stash_push_pop_drop_round_trip() {
     let f = Fixture::new();
 
@@ -1106,45 +1199,88 @@ fn github_pictures_are_found_by_commit_id_through_gh_and_cached() {
     // A stand-in for `gh`: records its arguments, answers like GitHub would.
     let log = f.dir.join("gh-args.txt");
     let answer = f.dir.join("gh-answer.json");
-    std::fs::write(
-        &answer,
-        r#"{"data":{"repository":{"c0":{"author":{"user":{"avatarUrl":"https://avatars.githubusercontent.com/u/1?v=4"}}},"c1":{"author":{"user":null}}}}}"#,
-    )
-    .unwrap();
+    let set_answer = |body: &str| std::fs::write(&answer, body).unwrap();
+    let url = "https://avatars.githubusercontent.com/u/1?v=4";
+    // c0 has an account, c1's author has none.
+    let both = format!(r#"{{"data":{{"repository":{{"c0":{{"author":{{"user":{{"avatarUrl":"{url}"}}}}}},"c1":{{"author":{{"user":null}}}}}}}}}}"#);
+    set_answer(&both);
     let fake = f.dir.join("fake-gh");
     std::fs::write(&fake, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\ncat '{}'\n", log.display(), answer.display())).unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::env::set_var("TRELLIS_GH", &fake);
 
-    let ada = f.head();
-    let grace = git::try_read(&f.work, &["rev-parse", "origin/main"]).unwrap();
+    // Ada has a pushed commit and a newer unpushed one; Grace's commit is
+    // pushed; Neo has only an unpushed commit.
+    let commit = |email: &str, message: &str, parent: &str| {
+        let ident = [format!("user.name={email}"), format!("user.email={email}")];
+        let tree = format!("{parent}^{{tree}}");
+        git::read(&f.work, &["-c", &ident[0], "-c", &ident[1], "commit-tree", &tree, "-p", parent, "-m", message]).unwrap().trim().to_string()
+    };
+    let ada_pushed = commit("Ada@Example.com", "Ada, pushed", "origin/main");
+    let ada_newest = commit("Ada@Example.com", "Ada, local", &ada_pushed);
+    let grace = commit("grace@example.com", "Grace, pushed", "origin/main");
+    let neo = commit("neo@example.com", "Neo, local", "origin/main");
+    git::write(&f.work, &["update-ref", "refs/remotes/origin/ada", &ada_pushed]).unwrap();
+    git::write(&f.work, &["update-ref", "refs/remotes/origin/grace", &grace]).unwrap();
     let ask = || {
         dispatch(
             "avatars",
-            &json!({ "root": f.work, "authors": [{ "email": "Ada@Example.com", "sha": ada }, { "email": "grace@example.com", "sha": grace }, { "email": "x@example.com", "sha": "--not-a-sha" }] }),
+            &json!({ "root": f.work, "authors": [
+                { "email": "Ada@Example.com", "sha": ada_newest },
+                { "email": "grace@example.com", "sha": grace },
+                { "email": "neo@example.com", "sha": neo },
+                { "email": "x@example.com", "sha": "--not-a-sha" },
+            ] }),
         )
         .unwrap()
     };
+    let sent = || std::fs::read_to_string(&log).unwrap_or_default();
+    let cache = Path::new(&f.work).join(".git/trellis-avatars.json");
 
     // The fixture's remote is a local path, not GitHub: nothing is asked.
     assert_eq!(ask(), json!({}));
     assert!(!log.exists());
 
-    // On a GitHub remote (only the URL changes; nothing is pushed).
+    // On a GitHub remote (only the URL changes; nothing is pushed). Only
+    // commits on the remote's tracking branches are sent: Ada's pushed one
+    // stands in for her newest, and Neo has none to send, so has no answer.
     git::write(&f.work, &["remote", "set-url", "origin", "https://github.com/acme/widgets.git"]).unwrap();
-    assert_eq!(ask(), json!({ "ada@example.com": "https://avatars.githubusercontent.com/u/1?v=4" }));
-    let sent = std::fs::read_to_string(&log).unwrap();
-    assert!(sent.contains("owner=acme") && sent.contains("name=widgets"), "{sent}");
-    assert!(sent.contains(&ada) && sent.contains(&grace));
-    assert!(!sent.contains("example.com") && !sent.contains('@'), "addresses never leave the machine: {sent}");
+    // A cache from an earlier build, which could record "no account" for an
+    // unpushed commit, is not trusted.
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    std::fs::write(&cache, format!(r#"{{"repo":"acme/widgets","entries":{{"ada@example.com":[null,{at}],"grace@example.com":[null,{at}]}}}}"#)).unwrap();
+    assert_eq!(ask(), json!({ "ada@example.com": url, "grace@example.com": null }));
+    let out = sent();
+    assert!(out.contains("owner=acme") && out.contains("name=widgets"), "{out}");
+    assert!(out.contains(&ada_pushed) && out.contains(&grace), "{out}");
+    assert!(!out.contains(&ada_newest) && !out.contains(&neo), "unpushed commits are never sent: {out}");
+    assert!(!out.contains("example.com") && !out.contains('@'), "addresses never leave the machine: {out}");
 
     // Answers are cached, including "no account".
     std::fs::remove_file(&log).unwrap();
-    assert_eq!(ask(), json!({ "ada@example.com": "https://avatars.githubusercontent.com/u/1?v=4" }));
+    assert_eq!(ask(), json!({ "ada@example.com": url, "grace@example.com": null }));
     assert!(!log.exists(), "gh is not asked again");
 
+    // A commit GitHub doesn't have (a stale tracking branch) says nothing
+    // about its author: no answer for Ada, and she is asked about again.
+    std::fs::remove_file(&cache).unwrap();
+    set_answer(r#"{"data":{"repository":{"c0":null,"c1":{"author":{"user":null}}}}}"#);
+    assert_eq!(ask(), json!({ "grace@example.com": null }));
+    std::fs::remove_file(&log).unwrap();
+    set_answer(&format!(r#"{{"data":{{"repository":{{"c0":{{"author":{{"user":{{"avatarUrl":"{url}"}}}}}}}}}}}}"#));
+    assert_eq!(ask(), json!({ "ada@example.com": url, "grace@example.com": null }));
+    let out = sent();
+    assert!(out.contains(&ada_pushed) && !out.contains(&grace), "only Ada is asked again: {out}");
+
+    // Once Neo's commit is pushed, he is looked up too.
+    git::write(&f.work, &["update-ref", "refs/remotes/origin/neo", &neo]).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    set_answer(&both);
+    assert_eq!(ask(), json!({ "ada@example.com": url, "grace@example.com": null, "neo@example.com": url }));
+    assert!(sent().contains(&neo));
+
     // A failing gh means no new pictures, never an error.
-    std::fs::remove_file(Path::new(&f.work).join(".git/trellis-avatars.json")).unwrap();
+    std::fs::remove_file(&cache).unwrap();
     std::fs::write(&fake, "#!/bin/sh\nexit 1\n").unwrap();
     assert_eq!(ask(), json!({}));
     std::env::remove_var("TRELLIS_GH");

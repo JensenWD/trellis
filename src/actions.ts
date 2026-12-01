@@ -424,8 +424,9 @@ export function branchMenu(ctx: Ctx, ref: RefInfo): MenuItem[] {
   ];
   if (!ref.current && current) {
     items.push(
-      { label: `Merge ${ref.short} into ${current}`, onClick: () => ctx.op('merge', { ref: ref.short }) },
-      { label: `Rebase ${current} onto ${ref.short}`, onClick: () => ctx.op('rebase', { onto: ref.short }) },
+      // Full ref names, so a tag with the branch's name can never be taken instead.
+      { label: `Merge ${ref.short} into ${current}`, onClick: () => ctx.op('merge', { ref: ref.name }) },
+      { label: `Rebase ${current} onto ${ref.short}`, onClick: () => ctx.op('rebase', { onto: ref.name }) },
     );
   }
   items.push(sep, { label: 'Create branch here…', onClick: () => createBranch(ctx, ref.sha) });

@@ -3,7 +3,7 @@
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -26,12 +26,33 @@ fn initial_repo() -> Option<String> {
     std::env::args().skip(1).find(|a| !a.starts_with('-') && Path::new(a).is_dir())
 }
 
-fn is_noise(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    text.ends_with(".lock")
-        || text.contains("/objects/")
-        || text.contains("trellis-")
-        || text.ends_with("/objects")
+/// Files Trellis itself keeps in a git directory (each also written through
+/// a temporary copy next to it).
+const OWN_FILES: [&str; 3] = ["trellis-cache.json", "trellis-journal.json", "trellis-avatars.json"];
+
+/// Whether a change under the watched git directory needs no reload: lock
+/// files, the object store, and the files Trellis writes itself (in the git
+/// directory or a worktree's). Only the path below the watched directory is
+/// looked at, so where the repository lives never matters. `bases` is the
+/// watched directory as given and canonicalised; a path under neither counts.
+fn is_noise(bases: &[PathBuf], path: &Path) -> bool {
+    fn text(c: Option<&std::ffi::OsStr>) -> &str {
+        c.and_then(|n| n.to_str()).unwrap_or("")
+    }
+    if text(path.file_name()).ends_with(".lock") {
+        return true;
+    }
+    let Some(rel) = bases.iter().find_map(|b| path.strip_prefix(b).ok()) else {
+        return false;
+    };
+    let parts: Vec<&str> = rel.iter().map(|c| text(Some(c))).collect();
+    let own = |file: &str| OWN_FILES.iter().any(|f| file.strip_prefix(f).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')));
+    match parts.as_slice() {
+        ["objects", ..] => true,
+        [file] => own(file),
+        ["worktrees", _, file] => own(file),
+        _ => false,
+    }
 }
 
 /// Watches a repository's git directory and emits `repo-changed` (debounced)
@@ -45,9 +66,12 @@ fn watch(app: AppHandle, state: State<WatchState>, dir: String) -> Result<(), St
     *guard = None;
 
     let (tx, rx) = mpsc::channel::<()>();
+    // Events may name the directory by its canonical path (/private/var/...).
+    let mut bases = vec![PathBuf::from(&dir)];
+    bases.extend(std::fs::canonicalize(&dir).ok().filter(|c| *c != bases[0]));
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(event) = res {
-            if event.paths.iter().any(|p| !is_noise(p)) {
+            if event.paths.iter().any(|p| !is_noise(&bases, p)) {
                 let _ = tx.send(());
             }
         }
@@ -74,4 +98,44 @@ fn main() {
         .invoke_handler(tauri::generate_handler![core, initial_repo, watch])
         .run(tauri::generate_context!())
         .expect("error while running Trellis");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noise_is_judged_below_the_watched_directory() {
+        // A repository whose own path contains "trellis-" and "objects".
+        let base = PathBuf::from("/work/objects/trellis-fork/.git");
+        let bases = [base.clone()];
+        let noise = |rel: &str| is_noise(&bases, &base.join(rel));
+        for rel in [
+            "objects/ab/cdef",
+            "objects",
+            "index.lock",
+            "refs/heads/main.lock",
+            "trellis-cache.json",
+            "trellis-cache.json.tmp",
+            "trellis-journal.json",
+            "trellis-avatars.json.tmp",
+            "worktrees/trellis-feature/trellis-avatars.json",
+        ] {
+            assert!(noise(rel), "{rel} is noise");
+        }
+        for rel in [
+            "HEAD",
+            "index",
+            "refs/heads/main",
+            "refs/heads/trellis-cache.json",
+            "refs/heads/objects/x",
+            "packed-refs",
+            "worktrees/trellis-feature/HEAD",
+            "worktrees/trellis-feature/index",
+        ] {
+            assert!(!noise(rel), "{rel} is a change");
+        }
+        // Anything outside the watched directory reloads.
+        assert!(!is_noise(&bases, Path::new("/elsewhere/objects/ab")));
+    }
 }

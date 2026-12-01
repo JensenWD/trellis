@@ -49,12 +49,20 @@ export interface OpResult {
   error?: string;
 }
 
+/** The commit message being written. `loaded` is the previous commit's
+ * message while it is the text that ticking Amend filled in. */
+export interface Draft {
+  message: string;
+  amend: boolean;
+  loaded?: string;
+}
+
 export interface Ctx {
   snap: Snapshot;
   busy: boolean;
   selected: string | null;
-  draft: { message: string; amend: boolean };
-  setDraft(draft: { message: string; amend: boolean }): void;
+  draft: Draft;
+  setDraft(draft: Draft): void;
   op(op: string, params?: Record<string, unknown>, opts?: { quiet?: boolean }): Promise<OpResult>;
   ask(config: AskConfig): Promise<Answers | null>;
   menu(e: MouseEvent, items: MenuItem[]): void;

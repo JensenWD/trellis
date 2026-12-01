@@ -42,11 +42,11 @@ const subscribe = (cb: () => void) => {
 
 /** Records pictures found through GitHub (`address → URL`); they win over
  *  every other source, and avatars already on screen update. */
-export function addGithubAvatars(found: Record<string, string>) {
+export function addGithubAvatars(found: Record<string, string | null>) {
   let changed = false;
   for (const [email, url] of Object.entries(found)) {
     const key = email.trim().toLowerCase();
-    if (url.startsWith('https://') && fromGithub.get(key) !== url) {
+    if (url?.startsWith('https://') && fromGithub.get(key) !== url) {
       fromGithub.set(key, url);
       changed = true;
     }

@@ -115,7 +115,7 @@ pub fn run_raw(
             let _ = child.wait();
             return Err(format!(
                 "git {} timed out after {timeout_secs}s. If this was a network operation, check your credentials and connection.",
-                args.first().copied().unwrap_or("")
+                command(args)
             ));
         }
     };
@@ -127,11 +127,17 @@ pub fn run_raw(
     Ok(RawOutput { code: status.code().unwrap_or(-1), stdout, stderr })
 }
 
+/// The git command an argument list runs, past global options such as
+/// `--literal-pathspecs`, for error messages.
+fn command<'a>(args: &[&'a str]) -> &'a str {
+    args.iter().copied().find(|a| !a.starts_with('-')).unwrap_or("")
+}
+
 fn raw_error(args: &[&str], out: &RawOutput) -> String {
     if !out.stderr.trim().is_empty() {
         out.stderr.trim().to_string()
     } else {
-        format!("git {} failed with exit code {}", args.first().copied().unwrap_or(""), out.code)
+        format!("git {} failed with exit code {}", command(args), out.code)
     }
 }
 
@@ -156,7 +162,7 @@ fn check(args: &[&str], out: Output) -> Result<String, String> {
     } else if !out.stdout.trim().is_empty() {
         out.stdout.trim().to_string()
     } else {
-        format!("git {} failed with exit code {}", args.first().copied().unwrap_or(""), out.code)
+        format!("git {} failed with exit code {}", command(args), out.code)
     };
     Err(msg)
 }

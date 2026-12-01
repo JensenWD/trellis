@@ -19,6 +19,8 @@ const MAX_GRAPH_W = 200;
 const OVERSCAN = 12;
 /** Commits are drawn as author pictures while the history is this narrow. */
 const MAX_AVATAR_LANES = 10;
+/** How long an author GitHub gave no answer for waits before being asked again. */
+const AVATAR_RETRY_MS = 60_000;
 const AVATAR = 22;
 
 /** Lanes get narrower when a history has many parallel branches, and wider
@@ -437,21 +439,49 @@ export function Graph({
   const pictures = avatars && snap.maxLanes <= MAX_AVATAR_LANES;
 
   // Ask (through the core) which GitHub accounts made the commits on screen,
-  // once per author per repository, after each complete load.
-  const asked = useRef(new Set<string>());
+  // after each complete load. The core answers for each author it could look
+  // up, with a picture or with "no account"; those are settled for this
+  // repository. The rest (no pushed commit yet, GitHub unreachable, over the
+  // core's per-call limit) are asked about again later, a while after the
+  // last try.
+  const answered = useRef(new Set<string>());
+  const asking = useRef(new Set<string>());
+  const lastTry = useRef(new Map<string, number>());
   useEffect(() => {
     if (!avatars || snap.partial) return;
-    const authors: { email: string; sha: string }[] = [];
+    const now = Date.now();
+    const seen = new Set<string>();
+    const authors: { key: string; email: string; sha: string }[] = [];
     for (const r of snap.rows) {
       const key = r.email.trim().toLowerCase();
-      if (r.kind !== 'commit' || !key || asked.current.has(key)) continue;
-      asked.current.add(key);
-      authors.push({ email: r.email, sha: r.id });
+      if (r.kind !== 'commit' || !key || seen.has(key)) continue;
+      seen.add(key); // rows are newest first: this is the author's newest commit
+      if (answered.current.has(key) || asking.current.has(key)) continue;
+      if (now - (lastTry.current.get(key) ?? -Infinity) < AVATAR_RETRY_MS) continue;
+      authors.push({ key, email: r.email, sha: r.id });
     }
-    if (!authors.length) return;
-    core<Record<string, string>>('avatars', { root: snap.repo.root, authors })
-      .then(addGithubAvatars)
-      .catch(() => undefined);
+    const root = snap.repo.root;
+    const ask = async (list: typeof authors): Promise<void> => {
+      for (const a of list) asking.current.add(a.key);
+      try {
+        const found = await core<Record<string, string | null>>('avatars', {
+          root,
+          authors: list.map(({ email, sha }) => ({ email, sha })),
+        });
+        for (const key of Object.keys(found)) answered.current.add(key);
+        addGithubAvatars(found);
+      } finally {
+        const at = Date.now();
+        for (const a of list) {
+          asking.current.delete(a.key);
+          lastTry.current.set(a.key, at);
+        }
+      }
+      // The core looks up a limited number per call: go on while it gets somewhere.
+      const rest = list.filter((a) => !answered.current.has(a.key));
+      if (rest.length && rest.length < list.length) await ask(rest);
+    };
+    if (authors.length) ask(authors).catch(() => undefined);
   }, [avatars, snap]);
   const laneW = laneWidth(snap.maxLanes, pictures);
   const maxGraph = pictures ? PAD * 2 + (MAX_AVATAR_LANES - 1) * laneW : MAX_GRAPH_W;
