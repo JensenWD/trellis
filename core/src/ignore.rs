@@ -27,8 +27,9 @@ pub fn escape(path: &str) -> String {
 /// The rule for `path`: exactly this file, every file with its extension, or
 /// its folder.
 pub fn rule(path: &str, scope: &str) -> Result<String, String> {
-    if !read::is_inside(path) {
-        return Err(format!("Invalid path {path}"));
+    // A line break in a name would start a second rule.
+    if !read::is_inside(path) || path.chars().any(char::is_control) {
+        return Err(format!("Invalid path {path:?}"));
     }
     match scope {
         "file" => Ok(format!("/{}", escape(path))),
@@ -64,6 +65,11 @@ pub fn target(root: &Path, place: &str) -> Result<PathBuf, String> {
 /// making sure the last existing line is terminated first. Returns how many
 /// were added.
 pub fn append(file: &Path, rules: &[String]) -> Result<usize, String> {
+    // A repository can commit `.gitignore` as a link to anywhere; never write through one.
+    match std::fs::symlink_metadata(file) {
+        Ok(m) if !m.file_type().is_file() => return Err(format!("{} is not a regular file", file.display())),
+        _ => {}
+    }
     let existing = match std::fs::read(file) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -112,5 +118,20 @@ mod tests {
         assert!(rule(".env", "extension").is_err());
         assert!(rule("top.txt", "folder").is_err());
         assert!(rule("../out.txt", "file").is_err());
+        assert!(rule("a\n!important", "file").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rules_are_never_written_through_a_link() {
+        let dir = std::env::temp_dir().join(format!("trellis-ignore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let outside = dir.join("outside.txt");
+        std::fs::write(&outside, "keep\n").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join(".gitignore")).unwrap();
+        assert!(append(&dir.join(".gitignore"), &["/x".into()]).is_err());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
