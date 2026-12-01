@@ -183,3 +183,42 @@ pub fn network(cwd: &Path, args: &[&str]) -> Result<String, String> {
     let combined = format!("{}{}", out.stdout, out.stderr).trim().to_string();
     check(args, out).map(|_| combined)
 }
+
+/// Runs another command-line program (not git) the same way: argument array,
+/// the extended PATH, no stdin, prompts disabled, and a timeout. Returns
+/// stdout when it exits with 0.
+pub fn run_program(program: &str, args: &[&str], timeout_secs: u64) -> Result<String, String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .env("PATH", search_path())
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Could not run {program}: {e}"))?;
+    let mut out_pipe = child.stdout.take().expect("stdout piped");
+    let mut err_pipe = child.stderr.take().expect("stderr piped");
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = err_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let status = match child.wait_timeout(Duration::from_secs(timeout_secs)).map_err(|e| e.to_string())? {
+        Some(status) => status,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{program} timed out"));
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out_thread.join().unwrap_or_default()).into_owned();
+    let stderr = String::from_utf8_lossy(&err_thread.join().unwrap_or_default()).into_owned();
+    if status.success() { Ok(stdout) } else { Err(stderr.trim().to_string()) }
+}

@@ -35,6 +35,8 @@ function startServer(port, fixture) {
     const child = spawn(server, ['--port', String(port), '--fixture', fixture, '--dist', path.join(root, 'dist')], {
       cwd: root,
       stdio: ['ignore', 'pipe', 'pipe'],
+      // GitHub lookups go to a stand-in, never to github.com.
+      env: { ...process.env, TRELLIS_GH: path.join(here, 'fake-gh.mjs') },
     });
     let out = '';
     const onData = (d) => {

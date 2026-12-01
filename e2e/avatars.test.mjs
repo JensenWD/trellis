@@ -42,6 +42,22 @@ export default async function ({ page, port, work, check }) {
   check((await row("Merge branch 'feature/login'").locator('.avatar').count()) === 0, 'merge commits stay small dots');
   check((await page.locator('.row.wip .avatar, .row.stash .avatar').count()) === 0, 'working tree and stash nodes unchanged');
 
+  // Nodes are drawn a little larger than the lanes' dots.
+  const box = await row('Tune startup performance').locator('.avatar').boundingBox();
+  check(Math.round(box.width) === 22, 'picture is 22px', box.width);
+
+  // On a GitHub repository, the account's GitHub picture wins (found through
+  // gh by commit id; a stand-in answers here).
+  git(work, 'remote', 'set-url', 'origin', 'https://github.com/acme/widgets.git');
+  await page.reload();
+  await page.waitForSelector('.row');
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('.row .avatar img.loaded')].some((img) => img.src.startsWith('https://avatars.githubusercontent.com/u/9')),
+  );
+  const src = await row('Tune startup performance').locator('.avatar img').getAttribute('src');
+  check(src?.startsWith('https://avatars.githubusercontent.com/u/9'), 'GitHub account picture used', src);
+  git(work, 'remote', 'set-url', 'origin', `${work}/../origin.git`);
+
   // The commit panel shows the author's picture too.
   await row('From GitHub').click();
   await page.waitForSelector('.detail .author-line .avatar img.loaded');

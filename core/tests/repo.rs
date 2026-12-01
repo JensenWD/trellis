@@ -1096,3 +1096,56 @@ fn graph_filters_hide_and_solo_refs_in_fast_and_complete_snapshots() {
     let cached: Value = serde_json::from_str(&read::cached(&f.work).unwrap()).unwrap();
     assert_eq!(cached["filter"]["hide"], json!(["refs/heads/feature/search"]));
 }
+
+// ---- author pictures from GitHub -----------------------------------------------------
+
+#[test]
+fn github_pictures_are_found_by_commit_id_through_gh_and_cached() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    // A stand-in for `gh`: records its arguments, answers like GitHub would.
+    let log = f.dir.join("gh-args.txt");
+    let answer = f.dir.join("gh-answer.json");
+    std::fs::write(
+        &answer,
+        r#"{"data":{"repository":{"c0":{"author":{"user":{"avatarUrl":"https://avatars.githubusercontent.com/u/1?v=4"}}},"c1":{"author":{"user":null}}}}}"#,
+    )
+    .unwrap();
+    let fake = f.dir.join("fake-gh");
+    std::fs::write(&fake, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\ncat '{}'\n", log.display(), answer.display())).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("TRELLIS_GH", &fake);
+
+    let ada = f.head();
+    let grace = git::try_read(&f.work, &["rev-parse", "origin/main"]).unwrap();
+    let ask = || {
+        dispatch(
+            "avatars",
+            &json!({ "root": f.work, "authors": [{ "email": "Ada@Example.com", "sha": ada }, { "email": "grace@example.com", "sha": grace }, { "email": "x@example.com", "sha": "--not-a-sha" }] }),
+        )
+        .unwrap()
+    };
+
+    // The fixture's remote is a local path, not GitHub: nothing is asked.
+    assert_eq!(ask(), json!({}));
+    assert!(!log.exists());
+
+    // On a GitHub remote (only the URL changes; nothing is pushed).
+    git::write(&f.work, &["remote", "set-url", "origin", "https://github.com/acme/widgets.git"]).unwrap();
+    assert_eq!(ask(), json!({ "ada@example.com": "https://avatars.githubusercontent.com/u/1?v=4" }));
+    let sent = std::fs::read_to_string(&log).unwrap();
+    assert!(sent.contains("owner=acme") && sent.contains("name=widgets"), "{sent}");
+    assert!(sent.contains(&ada) && sent.contains(&grace));
+    assert!(!sent.contains("example.com") && !sent.contains('@'), "addresses never leave the machine: {sent}");
+
+    // Answers are cached, including "no account".
+    std::fs::remove_file(&log).unwrap();
+    assert_eq!(ask(), json!({ "ada@example.com": "https://avatars.githubusercontent.com/u/1?v=4" }));
+    assert!(!log.exists(), "gh is not asked again");
+
+    // A failing gh means no new pictures, never an error.
+    std::fs::remove_file(Path::new(&f.work).join(".git/trellis-avatars.json")).unwrap();
+    std::fs::write(&fake, "#!/bin/sh\nexit 1\n").unwrap();
+    assert_eq!(ask(), json!({}));
+    std::env::remove_var("TRELLIS_GH");
+}

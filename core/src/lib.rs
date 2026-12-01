@@ -3,6 +3,7 @@
 //! The desktop shell and the dev server both funnel requests through
 //! [`dispatch`], so the two always behave identically.
 
+pub mod avatars;
 pub mod conflict;
 pub mod fixture;
 pub mod git;
@@ -55,6 +56,19 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
         "fileHistory" => {
             let limit = args.get("limit").and_then(Value::as_u64).map_or(read::HISTORY_LIMIT, |n| n as usize);
             to_value(read::file_history(Path::new(text(args, "root")?), text(args, "path")?, opt(args, "rev"), limit)?)
+        }
+        "avatars" => {
+            let repo = read::resolve(Path::new(text(args, "root")?))?;
+            let authors: Vec<(String, String)> = args
+                .get("authors")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|a| Some((a.get("email")?.as_str()?.to_string(), a.get("sha")?.as_str()?.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            to_value(avatars::github_avatars(&repo, &authors))
         }
         "remotes" => to_value(read::remote_info(Path::new(text(args, "root")?))?),
         "blame" => to_value(read::blame(Path::new(text(args, "root")?), text(args, "path")?, opt(args, "rev"))?),

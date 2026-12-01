@@ -113,25 +113,32 @@ export function RepoView({
   const opening = useRef<{ started: number; source: string; data: number; name: string } | null>(null);
   const { toast, ask, menu } = shell;
 
-  const refresh = useCallback(async () => {
-    if (!infoRef.current) return;
+  // One load at a time; a request during a load queues one more pass, and
+  // every caller's promise settles when the data it asked for is on screen.
+  const running = useRef<Promise<void> | null>(null);
+  const refresh = useCallback((): Promise<void> => {
+    if (!infoRef.current) return Promise.resolve();
     if (loading.current) {
       again.current = true;
-      return;
+      return running.current ?? Promise.resolve();
     }
     loading.current = true;
-    try {
-      do {
-        again.current = false;
-        setSnap(
-          await core<Snapshot>('snapshot', { root: rootRef.current, limit: limitRef.current, filter: filterRef.current }),
-        );
-      } while (again.current);
-    } catch (e) {
-      toast((e as Error).message, 'error');
-    } finally {
-      loading.current = false;
-    }
+    running.current = (async () => {
+      try {
+        do {
+          again.current = false;
+          setSnap(
+            await core<Snapshot>('snapshot', { root: rootRef.current, limit: limitRef.current, filter: filterRef.current }),
+          );
+        } while (again.current);
+      } catch (e) {
+        toast((e as Error).message, 'error');
+      } finally {
+        loading.current = false;
+        running.current = null;
+      }
+    })();
+    return running.current;
   }, [toast]);
 
   // First paint comes from the fastest source available, then a complete
@@ -254,7 +261,9 @@ export function RepoView({
       filterRef.current = tidy;
       setFilterState(tidy);
       saveFilter(infoRef.current?.root ?? path, tidy);
-      void refresh();
+      // Redrawing the graph is a load like any other: show progress.
+      setBusy((n) => n + 1);
+      void refresh().finally(() => setBusy((n) => n - 1));
     },
     [path, refresh],
   );

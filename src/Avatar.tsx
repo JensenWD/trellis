@@ -1,8 +1,11 @@
-// Author pictures. A GitHub "noreply" address maps straight to its GitHub
-// avatar; any other address is looked up on Gravatar by a SHA-256 hash of the
-// address (the address itself is never sent). With no picture (`d=404`), or
-// when pictures are turned off, the author's initials are drawn instead.
-import { useEffect, useState } from 'react';
+// Author pictures, best source first:
+//   1. GitHub: for a repository on github.com the core asks GitHub (through
+//      the user's `gh` login, by commit id) which account made each author's
+//      commits;
+//   2. a GitHub "noreply" address maps straight to its GitHub avatar;
+//   3. Gravatar, by a SHA-256 hash of the address (never the address itself).
+// With no picture, or when pictures are turned off, initials are drawn.
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { LANE_COLORS } from './ui.tsx';
 
@@ -27,9 +30,88 @@ export function setAvatarsEnabled(on: boolean) {
 
 const NOREPLY = /^(?:(\d+)\+)?([^@\s]+)@users\.noreply\.github\.com$/;
 
-async function sha256(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+// ---- GitHub accounts, from the core -------------------------------------------------
+
+const fromGithub = new Map<string, string>();
+let githubVersion = 0;
+const listeners = new Set<() => void>();
+const subscribe = (cb: () => void) => {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+};
+
+/** Records pictures found through GitHub (`address → URL`); they win over
+ *  every other source, and avatars already on screen update. */
+export function addGithubAvatars(found: Record<string, string>) {
+  let changed = false;
+  for (const [email, url] of Object.entries(found)) {
+    const key = email.trim().toLowerCase();
+    if (url.startsWith('https://') && fromGithub.get(key) !== url) {
+      fromGithub.set(key, url);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  githubVersion++;
+  for (const cb of listeners) cb();
+}
+
+// ---- hashing ----------------------------------------------------------------------------
+
+/** SHA-256 in plain JS, for webviews without `crypto.subtle`. */
+function sha256Fallback(bytes: Uint8Array): string {
+  const K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
+    0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+    0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
+    0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+    0xc67178f2,
+  ]);
+  const H = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const length = bytes.length;
+  const padded = new Uint8Array((((length + 9 + 63) >> 6) << 6));
+  padded.set(bytes);
+  padded[length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 4, length * 8);
+  view.setUint32(padded.length - 8, Math.floor((length * 8) / 2 ** 32));
+  const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+  for (let off = 0; off < padded.length; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;
+      const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      [h, g, f, e, d, c, b, a] = [g, f, e, (d + t1) | 0, c, b, a, (t1 + t2) | 0];
+    }
+    H[0] += a;
+    H[1] += b;
+    H[2] += c;
+    H[3] += d;
+    H[4] += e;
+    H[5] += f;
+    H[6] += g;
+    H[7] += h;
+  }
+  return [...H].map((x) => x.toString(16).padStart(8, '0')).join('');
+}
+
+export async function sha256(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
+  if (globalThis.crypto?.subtle) {
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return sha256Fallback(bytes);
 }
 
 /** Picture URLs by address; null when there is no way to look one up. */
@@ -54,7 +136,7 @@ export function avatarUrl(email: string): Promise<string | null> {
           ? `https://avatars.githubusercontent.com/u/${id}?s=${REQUEST_SIZE}&v=4`
           : `https://github.com/${encodeURIComponent(user)}.png?size=${REQUEST_SIZE}`;
       }
-      if (!address.includes('@') || !globalThis.crypto?.subtle) return null;
+      if (!address.includes('@')) return null;
       return `https://gravatar.com/avatar/${await sha256(address)}?s=${REQUEST_SIZE}&d=404`;
     })()
       .catch(() => null)
@@ -94,9 +176,18 @@ export function Avatar({
   style?: CSSProperties;
 }) {
   const address = email.trim().toLowerCase();
-  const [url, setUrl] = useState<string | null>(() => resolved.get(address) ?? null);
+  useSyncExternalStore(subscribe, () => githubVersion);
+  const [fallback, setUrl] = useState<string | null>(() => resolved.get(address) ?? null);
+  const url = fromGithub.get(address) ?? fallback;
   const [loaded, setLoaded] = useState(false);
   const [broken, setBroken] = useState(false);
+  // A better source can replace the picture; start over for it.
+  const [shownUrl, setShownUrl] = useState(url);
+  if (shownUrl !== url) {
+    setShownUrl(url);
+    setLoaded(false);
+    setBroken(false);
+  }
 
   useEffect(() => {
     if (!enabled) return;
@@ -117,6 +208,7 @@ export function Avatar({
       {initials(name)}
       {show && (
         <img
+          key={url}
           src={url}
           alt=""
           draggable={false}
