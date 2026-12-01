@@ -7,7 +7,8 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { Archive, Check, ChevronDown, ChevronUp, Cloud, GitBranch, Search, Tag, User, X } from 'lucide-react';
 import { branchMenu, checkoutRef, commitMenu } from './actions.ts';
-import { Avatar, avatarsEnabled, setAvatarsEnabled } from './Avatar.tsx';
+import { Avatar, addGithubAvatars, avatarsEnabled, setAvatarsEnabled } from './Avatar.tsx';
+import { core } from './api.ts';
 import { NO_FILTER, isEmpty, isHidden } from './filter.ts';
 import type { RefInfo, Row, Snapshot } from './types.ts';
 import { formatDate, formatShortDate, laneColor, shortSha, useApp } from './ui.tsx';
@@ -18,11 +19,11 @@ const MAX_GRAPH_W = 200;
 const OVERSCAN = 12;
 /** Commits are drawn as author pictures while the history is this narrow. */
 const MAX_AVATAR_LANES = 10;
-const AVATAR = 18;
+const AVATAR = 22;
 
 /** Lanes get narrower when a history has many parallel branches, and wider
  *  when commits are drawn as pictures. */
-const laneWidth = (lanes: number, avatars: boolean) => (lanes > 18 ? 10 : avatars ? 22 : 16);
+const laneWidth = (lanes: number, avatars: boolean) => (lanes > 18 ? 10 : avatars ? 26 : 16);
 
 // ---- columns -------------------------------------------------------------------
 
@@ -156,7 +157,7 @@ function GraphCell({
         <rect x={xc - 4.5} y={mid - 4.5} width={9} height={9} rx={2} className="node-hollow" stroke={color} />
       ) : picture ? (
         <>
-          {isHead && <circle cx={xc} cy={mid} r={AVATAR / 2 + 5} className="node-hollow" stroke={color} />}
+          {isHead && <circle cx={xc} cy={mid} r={AVATAR / 2 + 4.5} className="node-hollow" stroke={color} />}
           <circle cx={xc} cy={mid} r={AVATAR / 2 + 1.5} className="node-ring" stroke={color} />
         </>
       ) : (
@@ -188,7 +189,6 @@ function RefBadge({ r, color }: { r: RefInfo; color: string }) {
     <span
       className={`ref-badge ${r.kind} ${r.current ? 'current' : ''}`}
       style={{ '--c': color } as React.CSSProperties}
-      data-tip={`${r.short}${r.current ? ' (checked out)' : ''} — double-click to check out`}
       onDoubleClick={(e) => {
         e.stopPropagation();
         void checkoutRef(ctx, r);
@@ -235,18 +235,34 @@ const GraphRow = memo(function GraphRow({
   const color = laneColor(row.color);
   const shown = refs?.slice(0, 2) ?? [];
   const extra = (refs?.length ?? 0) - shown.length;
+  // Hovering truncated badges (or "+N") expands them in place, over the
+  // graph, to their full names.
+  const [expanded, setExpanded] = useState(false);
   const cell = (c: ColumnId) => {
     switch (c) {
       case 'refs':
         return (
-          <div key={c} className="cell refs">
+          <div
+            key={c}
+            className={`cell refs ${expanded ? 'expanded' : ''}`}
+            onMouseEnter={(e) => {
+              const clipped = [...e.currentTarget.querySelectorAll('.ref-badge > span')].some(
+                (el) => el.scrollWidth > el.clientWidth,
+              );
+              if (clipped || extra > 0) setExpanded(true);
+            }}
+            onMouseLeave={() => setExpanded(false)}
+          >
             {shown.map((r) => (
               <RefBadge key={r.name} r={r} color={color} />
             ))}
-            {extra > 0 && (
-              <span className="ref-more" data-tip={refs!.slice(2).map((r) => r.short).join('\n')}>
-                +{extra}
-              </span>
+            {extra > 0 && <span className="ref-more">+{extra}</span>}
+            {expanded && (
+              <div className="refs-full">
+                {refs!.map((r) => (
+                  <RefBadge key={r.name} r={r} color={color} />
+                ))}
+              </div>
             )}
           </div>
         );
@@ -419,6 +435,24 @@ export function Graph({
   };
 
   const pictures = avatars && snap.maxLanes <= MAX_AVATAR_LANES;
+
+  // Ask (through the core) which GitHub accounts made the commits on screen,
+  // once per author per repository, after each complete load.
+  const asked = useRef(new Set<string>());
+  useEffect(() => {
+    if (!avatars || snap.partial) return;
+    const authors: { email: string; sha: string }[] = [];
+    for (const r of snap.rows) {
+      const key = r.email.trim().toLowerCase();
+      if (r.kind !== 'commit' || !key || asked.current.has(key)) continue;
+      asked.current.add(key);
+      authors.push({ email: r.email, sha: r.id });
+    }
+    if (!authors.length) return;
+    core<Record<string, string>>('avatars', { root: snap.repo.root, authors })
+      .then(addGithubAvatars)
+      .catch(() => undefined);
+  }, [avatars, snap]);
   const laneW = laneWidth(snap.maxLanes, pictures);
   const maxGraph = pictures ? PAD * 2 + (MAX_AVATAR_LANES - 1) * laneW : MAX_GRAPH_W;
   const autoGraph = Math.min(maxGraph, Math.max(56, PAD * 2 + (snap.maxLanes - 1) * laneW));

@@ -11,13 +11,20 @@ export default async function ({ page, port, work, check }) {
   const badge = page.locator('.ref-badge', { hasText: 'astra/feature-102' });
   const clipped = await badge.locator('span').evaluate((el) => el.scrollWidth > el.clientWidth);
   check(clipped, 'the badge is truncated in the graph');
+  // Hovering expands the pills in place, over the graph, to full length.
   await badge.hover();
-  const tip = page.locator('.tooltip');
-  await tip.waitFor();
-  check((await tip.innerText()).includes(LONG), 'hovering the badge shows the full name', await tip.innerText());
+  const full = page.locator('.refs-full .ref-badge', { hasText: LONG });
+  await full.waitFor();
+  check((await full.locator('span').textContent()) === LONG, 'hovering expands the pill to the full name');
+  check(await full.locator('span').evaluate((el) => el.scrollWidth <= el.clientWidth), 'nothing truncated while expanded');
+  const cell = await page.locator('.cell.refs.expanded').boundingBox();
+  const grown = await page.locator('.refs-full').boundingBox();
+  check(grown.width > cell.width, 'the expanded pills grow past the column over the graph');
+  await full.hover();
+  check((await page.locator('.refs-full').count()) === 1, 'stays open while hovering the expanded pill');
   await page.mouse.move(5, 5);
-  await page.waitForTimeout(100);
-  check((await tip.count()) === 0, 'the tooltip goes away');
+  check((await page.locator('.refs-full').count()) === 0, 'collapses when the mouse leaves');
+  const tip = page.locator('.tooltip');
 
   await expandSidebar(page);
   await page.locator(`.sidebar [data-ref="refs/heads/${LONG}"]`).hover();

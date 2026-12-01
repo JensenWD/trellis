@@ -881,6 +881,42 @@ button.side-group:hover {
   font-size: 12px;
 }
 
+/* Expanded on hover: every ref of the commit at full length, growing to the
+   right over the graph from where the badges sit. */
+.row .cell.refs.expanded {
+  position: relative;
+  overflow: visible;
+  z-index: 3;
+}
+
+.refs-full {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  min-width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 0 0 0 8px;
+}
+
+/* Covers the truncated badges underneath (rows are hovered while it shows). */
+.row .refs-full {
+  background: var(--panel-2);
+}
+
+.row.selected .refs-full {
+  background: var(--select);
+}
+
+.refs-full .ref-badge {
+  flex: none;
+  max-width: none;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
 .wip-label {
   color: var(--dim);
   font-style: italic;
