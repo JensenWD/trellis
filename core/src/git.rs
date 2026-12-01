@@ -1,0 +1,132 @@
+//! Thin runner around the system `git` binary.
+//!
+//! Every call uses an argument array (never a shell string), disables
+//! interactive prompts and editors, and is killed if it exceeds its timeout so
+//! a credential prompt can never hang the app.
+
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use wait_timeout::ChildExt;
+
+pub const FS: char = '\x1f';
+pub const RS: char = '\x1e';
+
+pub const READ_TIMEOUT: u64 = 60;
+pub const WRITE_TIMEOUT: u64 = 120;
+pub const NETWORK_TIMEOUT: u64 = 300;
+
+pub struct Output {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+fn search_path() -> String {
+    let mut path = std::env::var("PATH").unwrap_or_default();
+    // Apps launched from Finder get a minimal PATH; make Homebrew's git reachable.
+    if cfg!(unix) {
+        for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            if !path.split(':').any(|p| p == extra) {
+                if !path.is_empty() {
+                    path.push(':');
+                }
+                path.push_str(extra);
+            }
+        }
+    }
+    path
+}
+
+/// Runs git and returns its raw output regardless of exit code.
+pub fn run(cwd: &Path, args: &[&str], write: bool, timeout_secs: u64) -> Result<Output, String> {
+    let mut cmd = Command::new("git");
+    cmd.args(["-c", "core.quotepath=off", "-c", "color.ui=false"])
+        .args(args)
+        .current_dir(cwd)
+        .env("PATH", search_path())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", "true")
+        .env("GIT_SEQUENCE_EDITOR", "true")
+        .env("GIT_MERGE_AUTOEDIT", "no")
+        .env("GIT_PAGER", "cat")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if !write {
+        // Read-only calls must not rewrite the index (would retrigger the file watcher).
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not run git: {e}. Is git installed and on your PATH?"))?;
+
+    let mut out_pipe = child.stdout.take().expect("stdout piped");
+    let mut err_pipe = child.stderr.take().expect("stderr piped");
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = err_pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    let status = match child
+        .wait_timeout(Duration::from_secs(timeout_secs))
+        .map_err(|e| e.to_string())?
+    {
+        Some(status) => status,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "git {} timed out after {timeout_secs}s. If this was a network operation, check your credentials and connection.",
+                args.first().copied().unwrap_or("")
+            ));
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out_thread.join().unwrap_or_default()).into_owned();
+    let stderr = String::from_utf8_lossy(&err_thread.join().unwrap_or_default()).into_owned();
+    Ok(Output { code: status.code().unwrap_or(-1), stdout, stderr })
+}
+
+fn check(args: &[&str], out: Output) -> Result<String, String> {
+    if out.code == 0 {
+        return Ok(out.stdout);
+    }
+    let msg = if !out.stderr.trim().is_empty() {
+        out.stderr.trim().to_string()
+    } else if !out.stdout.trim().is_empty() {
+        out.stdout.trim().to_string()
+    } else {
+        format!("git {} failed with exit code {}", args.first().copied().unwrap_or(""), out.code)
+    };
+    Err(msg)
+}
+
+/// Read-only git call. Fails on a non-zero exit code.
+pub fn read(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    check(args, run(cwd, args, false, READ_TIMEOUT)?)
+}
+
+/// Read-only call that yields `None` on failure (missing ref, unborn HEAD, ...).
+pub fn try_read(cwd: &Path, args: &[&str]) -> Option<String> {
+    read(cwd, args).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Mutating local git call.
+pub fn write(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    check(args, run(cwd, args, true, WRITE_TIMEOUT)?)
+}
+
+/// Mutating call that talks to a remote. Returns stdout and stderr combined,
+/// since git reports network progress and results on stderr.
+pub fn network(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let out = run(cwd, args, true, NETWORK_TIMEOUT)?;
+    let combined = format!("{}{}", out.stdout, out.stderr).trim().to_string();
+    check(args, out).map(|_| combined)
+}

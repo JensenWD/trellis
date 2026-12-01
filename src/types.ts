@@ -1,0 +1,115 @@
+export interface RepoInfo {
+  root: string;
+  gitDir: string;
+  commonDir: string;
+  name: string;
+}
+
+export interface RefInfo {
+  name: string;
+  short: string;
+  kind: 'head' | 'remote' | 'tag';
+  sha: string;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  gone: boolean;
+  current: boolean;
+  remote: string | null;
+  worktree: string | null;
+}
+
+export interface FileStatus {
+  path: string;
+  orig: string | null;
+  x: string;
+  y: string;
+  conflicted: boolean;
+  untracked: boolean;
+}
+
+export interface Stash {
+  sha: string;
+  index: number;
+  name: string;
+  message: string;
+  date: number;
+}
+
+export interface Worktree {
+  path: string;
+  head: string | null;
+  branch: string | null;
+  detached: boolean;
+  bare: boolean;
+  locked: boolean;
+  prunable: boolean;
+  current: boolean;
+  main: boolean;
+}
+
+/** `[lane, colour]` */
+export type Segment = [number, number];
+
+export interface Row {
+  id: string;
+  kind: 'wip' | 'commit' | 'stash';
+  parents: string[];
+  author: string;
+  email: string;
+  date: number;
+  subject: string;
+  col: number;
+  color: number;
+  through: Segment[];
+  ins: Segment[];
+  outs: Segment[];
+}
+
+export type OpState = 'merge' | 'rebase' | 'cherry-pick' | 'revert';
+
+export interface Snapshot {
+  repo: RepoInfo;
+  head: string | null;
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  refs: RefInfo[];
+  remotes: string[];
+  stashes: Stash[];
+  worktrees: Worktree[];
+  files: FileStatus[];
+  opState: OpState | null;
+  rows: Row[];
+  maxLanes: number;
+  hasMore: boolean;
+  journal: { undo: string | null; redo: string | null };
+}
+
+export interface ChangedFile {
+  status: string;
+  path: string;
+  orig: string | null;
+}
+
+export interface CommitDetail {
+  sha: string;
+  parents: string[];
+  author: string;
+  email: string;
+  date: number;
+  committer: string;
+  committerEmail: string;
+  commitDate: number;
+  message: string;
+  files: ChangedFile[];
+}
+
+export interface DiffSpec {
+  kind: 'commit' | 'staged' | 'unstaged' | 'untracked';
+  path: string;
+  orig?: string | null;
+  sha?: string;
+  parent?: string | null;
+}

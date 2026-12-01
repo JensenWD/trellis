@@ -1,0 +1,674 @@
+//! Read-only views of a repository: refs, status, stashes, worktrees, the
+//! commit graph, commit details and diffs.
+
+use crate::git::{self, FS, RS};
+use crate::graph::{self, Layout};
+use crate::ops;
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT_LIMIT: usize = 3000;
+const MAX_DIFF_BYTES: usize = 1_500_000;
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoInfo {
+    pub root: String,
+    pub git_dir: String,
+    pub common_dir: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RefInfo {
+    /// Full ref name, e.g. `refs/heads/main`.
+    pub name: String,
+    /// Short name, e.g. `main`, `origin/main`, `v1.0`.
+    pub short: String,
+    /// `head`, `remote` or `tag`.
+    pub kind: &'static str,
+    /// The commit the ref points at (tags are peeled).
+    pub sha: String,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub gone: bool,
+    pub current: bool,
+    pub remote: Option<String>,
+    /// Path of another worktree that has this branch checked out.
+    pub worktree: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FileStatus {
+    pub path: String,
+    pub orig: Option<String>,
+    /// Index (staged) status letter, `.` when unchanged.
+    pub x: String,
+    /// Working tree status letter, `.` when unchanged.
+    pub y: String,
+    pub conflicted: bool,
+    pub untracked: bool,
+}
+
+#[derive(Default, Debug)]
+pub struct Status {
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub files: Vec<FileStatus>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Stash {
+    pub sha: String,
+    pub index: usize,
+    pub name: String,
+    pub message: String,
+    pub date: i64,
+    #[serde(skip)]
+    pub parents: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Worktree {
+    pub path: String,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub bare: bool,
+    pub locked: bool,
+    pub prunable: bool,
+    pub current: bool,
+    pub main: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Row {
+    pub id: String,
+    /// `wip`, `commit` or `stash`.
+    pub kind: &'static str,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub date: i64,
+    pub subject: String,
+    #[serde(flatten)]
+    pub layout: Layout,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub repo: RepoInfo,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub refs: Vec<RefInfo>,
+    pub remotes: Vec<String>,
+    pub stashes: Vec<Stash>,
+    pub worktrees: Vec<Worktree>,
+    pub files: Vec<FileStatus>,
+    /// `merge`, `rebase`, `cherry-pick` or `revert` while one is in progress.
+    pub op_state: Option<&'static str>,
+    pub rows: Vec<Row>,
+    pub max_lanes: u32,
+    pub has_more: bool,
+    pub journal: ops::JournalSummary,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedFile {
+    pub status: String,
+    pub path: String,
+    pub orig: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitDetail {
+    pub sha: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub date: i64,
+    pub committer: String,
+    pub committer_email: String,
+    pub commit_date: i64,
+    pub message: String,
+    pub files: Vec<ChangedFile>,
+}
+
+fn canonical(p: &str) -> String {
+    std::fs::canonicalize(p)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| p.to_string())
+}
+
+pub fn resolve(path: &Path) -> Result<RepoInfo, String> {
+    if !path.is_dir() {
+        return Err(format!("{} is not a directory", path.display()));
+    }
+    let out = git::read(
+        path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+        ],
+    )
+    .map_err(|e| {
+        if e.contains("not a git repository") {
+            format!("{} is not a Git repository", path.display())
+        } else if e.contains("work tree") {
+            "Bare repositories are not supported; open one of its worktrees instead.".to_string()
+        } else {
+            e
+        }
+    })?;
+    let mut lines = out.lines();
+    let root = canonical(lines.next().unwrap_or_default());
+    let git_dir = lines.next().unwrap_or_default().to_string();
+    let common_dir = lines.next().unwrap_or_default().to_string();
+    let name = PathBuf::from(&root)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.clone());
+    Ok(RepoInfo { root, git_dir, common_dir, name })
+}
+
+pub fn remotes(root: &Path) -> Vec<String> {
+    git::read(root, &["remote"])
+        .map(|o| o.lines().map(str::to_string).filter(|l| !l.is_empty()).collect())
+        .unwrap_or_default()
+}
+
+fn parse_track(track: &str) -> (u32, u32, bool) {
+    let mut ahead = 0;
+    let mut behind = 0;
+    for part in track.split(',') {
+        let part = part.trim();
+        if let Some(n) = part.strip_prefix("ahead ") {
+            ahead = n.parse().unwrap_or(0);
+        } else if let Some(n) = part.strip_prefix("behind ") {
+            behind = n.parse().unwrap_or(0);
+        }
+    }
+    (ahead, behind, track.trim() == "gone")
+}
+
+pub fn refs(root: &Path, remotes: &[String]) -> Result<Vec<RefInfo>, String> {
+    let format = "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(symref)";
+    let out = git::read(root, &["for-each-ref", format, "refs/heads", "refs/remotes", "refs/tags"])?;
+    let mut result = Vec::new();
+    for line in out.lines() {
+        let f: Vec<&str> = line.split(FS).collect();
+        if f.len() < 6 {
+            continue;
+        }
+        let name = f[0];
+        let (kind, short) = if let Some(s) = name.strip_prefix("refs/heads/") {
+            ("head", s)
+        } else if let Some(s) = name.strip_prefix("refs/remotes/") {
+            ("remote", s)
+        } else if let Some(s) = name.strip_prefix("refs/tags/") {
+            ("tag", s)
+        } else {
+            continue;
+        };
+        // Skip symbolic refs such as refs/remotes/origin/HEAD.
+        if kind == "remote" && !f[5].is_empty() {
+            continue;
+        }
+        let sha = if f[2].is_empty() { f[1] } else { f[2] };
+        let (ahead, behind, gone) = parse_track(f[4]);
+        let remote = if kind == "remote" {
+            remotes
+                .iter()
+                .filter(|r| short.starts_with(&format!("{r}/")))
+                .max_by_key(|r| r.len())
+                .cloned()
+                .or_else(|| short.split('/').next().map(str::to_string))
+        } else {
+            None
+        };
+        result.push(RefInfo {
+            name: name.to_string(),
+            short: short.to_string(),
+            kind,
+            sha: sha.to_string(),
+            upstream: (kind == "head" && !f[3].is_empty()).then(|| f[3].to_string()),
+            ahead,
+            behind,
+            gone,
+            current: false,
+            remote,
+            worktree: None,
+        });
+    }
+    Ok(result)
+}
+
+pub fn status(root: &Path) -> Result<Status, String> {
+    let out = git::read(
+        root,
+        &["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"],
+    )?;
+    let mut st = Status::default();
+    let mut parts = out.split('\0');
+    while let Some(entry) = parts.next() {
+        if entry.is_empty() {
+            continue;
+        }
+        if let Some(header) = entry.strip_prefix("# ") {
+            let (key, value) = header.split_once(' ').unwrap_or((header, ""));
+            match key {
+                "branch.oid" if value != "(initial)" => st.head = Some(value.to_string()),
+                "branch.head" if value != "(detached)" => st.branch = Some(value.to_string()),
+                "branch.upstream" => st.upstream = Some(value.to_string()),
+                "branch.ab" => {
+                    for tok in value.split(' ') {
+                        if let Some(n) = tok.strip_prefix('+') {
+                            st.ahead = n.parse().unwrap_or(0);
+                        } else if let Some(n) = tok.strip_prefix('-') {
+                            st.behind = n.parse().unwrap_or(0);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let kind = entry.as_bytes()[0];
+        match kind {
+            b'1' | b'2' | b'u' => {
+                // Fixed number of space-separated fields before the path.
+                let skip = match kind {
+                    b'1' => 8,
+                    b'2' => 9,
+                    _ => 10,
+                };
+                let fields: Vec<&str> = entry.splitn(skip + 1, ' ').collect();
+                if fields.len() <= skip {
+                    continue;
+                }
+                let xy = fields[1];
+                let orig = if kind == b'2' { parts.next().map(str::to_string) } else { None };
+                st.files.push(FileStatus {
+                    path: fields[skip].to_string(),
+                    orig,
+                    x: xy.chars().next().unwrap_or('.').to_string(),
+                    y: xy.chars().nth(1).unwrap_or('.').to_string(),
+                    conflicted: kind == b'u',
+                    untracked: false,
+                });
+            }
+            b'?' => st.files.push(FileStatus {
+                path: entry[2..].to_string(),
+                orig: None,
+                x: ".".into(),
+                y: "?".into(),
+                conflicted: false,
+                untracked: true,
+            }),
+            _ => {}
+        }
+    }
+    Ok(st)
+}
+
+pub fn stashes(root: &Path) -> Vec<Stash> {
+    let format = "--format=%H%x1f%P%x1f%gd%x1f%gs%x1f%ct";
+    let Ok(out) = git::read(root, &["stash", "list", format]) else {
+        return Vec::new();
+    };
+    out.lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let f: Vec<&str> = line.split(FS).collect();
+            (f.len() >= 5).then(|| Stash {
+                sha: f[0].to_string(),
+                index,
+                name: f[2].to_string(),
+                message: f[3].to_string(),
+                date: f[4].parse().unwrap_or(0),
+                parents: f[1].split(' ').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+            })
+        })
+        .collect()
+}
+
+pub fn worktrees(root: &Path, current_root: &str) -> Vec<Worktree> {
+    let Ok(out) = git::read(root, &["worktree", "list", "--porcelain"]) else {
+        return Vec::new();
+    };
+    let mut list: Vec<Worktree> = Vec::new();
+    let mut cur: Option<Worktree> = None;
+    for line in out.lines().chain(std::iter::once("")) {
+        if line.is_empty() {
+            if let Some(wt) = cur.take() {
+                list.push(wt);
+            }
+            continue;
+        }
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        if key == "worktree" {
+            cur = Some(Worktree { path: value.to_string(), ..Default::default() });
+            continue;
+        }
+        let Some(wt) = cur.as_mut() else { continue };
+        match key {
+            "HEAD" => wt.head = Some(value.to_string()),
+            "branch" => {
+                wt.branch = Some(value.strip_prefix("refs/heads/").unwrap_or(value).to_string())
+            }
+            "detached" => wt.detached = true,
+            "bare" => wt.bare = true,
+            "locked" => wt.locked = true,
+            "prunable" => wt.prunable = true,
+            _ => {}
+        }
+    }
+    for (i, wt) in list.iter_mut().enumerate() {
+        wt.main = i == 0;
+        wt.current = canonical(&wt.path) == current_root;
+    }
+    list
+}
+
+fn op_state(git_dir: &str) -> Option<&'static str> {
+    let dir = Path::new(git_dir);
+    if dir.join("rebase-merge").exists() || dir.join("rebase-apply").exists() {
+        Some("rebase")
+    } else if dir.join("MERGE_HEAD").exists() {
+        Some("merge")
+    } else if dir.join("CHERRY_PICK_HEAD").exists() {
+        Some("cherry-pick")
+    } else if dir.join("REVERT_HEAD").exists() {
+        Some("revert")
+    } else {
+        None
+    }
+}
+
+struct LogCommit {
+    sha: String,
+    parents: Vec<String>,
+    author: String,
+    email: String,
+    date: i64,
+    subject: String,
+}
+
+fn log(root: &Path, tips: &[String], limit: usize) -> Result<(Vec<LogCommit>, bool), String> {
+    let count = format!("-n{}", limit + 1);
+    let mut args: Vec<&str> = vec![
+        "log",
+        "--date-order",
+        &count,
+        "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1e",
+        "--branches",
+        "--tags",
+        "--remotes",
+    ];
+    args.extend(tips.iter().map(String::as_str));
+    let out = git::read(root, &args)?;
+    let mut commits = Vec::new();
+    for record in out.split(RS) {
+        let record = record.trim_start_matches('\n');
+        if record.is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = record.splitn(6, FS).collect();
+        if f.len() < 6 {
+            continue;
+        }
+        commits.push(LogCommit {
+            sha: f[0].to_string(),
+            parents: f[1].split(' ').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+            author: f[2].to_string(),
+            email: f[3].to_string(),
+            date: f[4].parse().unwrap_or(0),
+            subject: f[5].to_string(),
+        });
+    }
+    let has_more = commits.len() > limit;
+    commits.truncate(limit);
+    Ok((commits, has_more))
+}
+
+pub fn snapshot(path: &Path, limit: usize) -> Result<Snapshot, String> {
+    let repo = resolve(path)?;
+    let root = PathBuf::from(&repo.root);
+    let root = root.as_path();
+
+    let remote_names = remotes(root);
+    let (ref_list, st, stash_list, worktree_list) = std::thread::scope(|s| {
+        let r = s.spawn(|| refs(root, &remote_names));
+        let st = s.spawn(|| status(root));
+        let sh = s.spawn(|| stashes(root));
+        let wt = s.spawn(|| worktrees(root, &repo.root));
+        (r.join().unwrap(), st.join().unwrap(), sh.join().unwrap(), wt.join().unwrap())
+    });
+    let mut ref_list = ref_list?;
+    let st = st?;
+
+    for r in ref_list.iter_mut().filter(|r| r.kind == "head") {
+        r.current = st.branch.as_deref() == Some(r.short.as_str());
+        r.worktree = worktree_list
+            .iter()
+            .find(|w| !w.current && w.branch.as_deref() == Some(r.short.as_str()))
+            .map(|w| w.path.clone());
+    }
+
+    // Graph tips: every branch/tag/remote plus HEAD, stashes and worktree HEADs.
+    let mut tips: Vec<String> = Vec::new();
+    tips.extend(st.head.clone());
+    tips.extend(stash_list.iter().map(|s| s.sha.clone()));
+    tips.extend(worktree_list.iter().filter(|w| !w.prunable).filter_map(|w| w.head.clone()));
+    tips.sort();
+    tips.dedup();
+    let (commits, has_more) = log(root, &tips, limit)?;
+
+    // A stash is a merge commit whose extra parents (index / untracked snapshots)
+    // are implementation details: show it as a single node on its base commit.
+    let stash_by_sha: HashMap<&str, &Stash> =
+        stash_list.iter().map(|s| (s.sha.as_str(), s)).collect();
+    let hidden: HashSet<&str> = stash_list
+        .iter()
+        .flat_map(|s| s.parents.iter().skip(1).map(String::as_str))
+        .collect();
+
+    let mut rows: Vec<Row> = Vec::with_capacity(commits.len() + 1);
+    if !st.files.is_empty() {
+        rows.push(Row {
+            id: "WIP".into(),
+            kind: "wip",
+            parents: st.head.iter().cloned().collect(),
+            author: String::new(),
+            email: String::new(),
+            date: 0,
+            subject: String::new(),
+            layout: Layout::default(),
+        });
+    }
+    for c in commits {
+        if hidden.contains(c.sha.as_str()) {
+            continue;
+        }
+        let stash = stash_by_sha.get(c.sha.as_str());
+        rows.push(Row {
+            kind: if stash.is_some() { "stash" } else { "commit" },
+            parents: if stash.is_some() { c.parents.into_iter().take(1).collect() } else { c.parents },
+            subject: stash.map(|s| s.message.clone()).unwrap_or(c.subject),
+            id: c.sha,
+            author: c.author,
+            email: c.email,
+            date: c.date,
+            layout: Layout::default(),
+        });
+    }
+
+    let nodes: Vec<graph::Node> = rows
+        .iter()
+        .map(|r| graph::Node { id: &r.id, parents: r.parents.iter().map(String::as_str).collect() })
+        .collect();
+    let (layouts, max_lanes) = graph::layout(&nodes);
+    drop(nodes);
+    for (row, layout) in rows.iter_mut().zip(layouts) {
+        row.layout = layout;
+    }
+
+    Ok(Snapshot {
+        op_state: op_state(&repo.git_dir),
+        journal: ops::journal_summary(&repo),
+        repo,
+        head: st.head,
+        branch: st.branch,
+        upstream: st.upstream,
+        ahead: st.ahead,
+        behind: st.behind,
+        refs: ref_list,
+        remotes: remote_names,
+        stashes: stash_list,
+        worktrees: worktree_list,
+        files: st.files,
+        rows,
+        max_lanes,
+        has_more,
+    })
+}
+
+fn parse_name_status(out: &str) -> Vec<ChangedFile> {
+    let mut files = Vec::new();
+    let mut parts = out.split('\0');
+    while let Some(status) = parts.next() {
+        if status.is_empty() {
+            continue;
+        }
+        let letter = status.chars().next().unwrap_or('M');
+        if letter == 'R' || letter == 'C' {
+            let orig = parts.next().map(str::to_string);
+            let path = parts.next().unwrap_or_default().to_string();
+            files.push(ChangedFile { status: letter.to_string(), path, orig });
+        } else {
+            let path = parts.next().unwrap_or_default().to_string();
+            files.push(ChangedFile { status: letter.to_string(), path, orig: None });
+        }
+    }
+    files
+}
+
+pub fn commit_detail(root: &Path, sha: &str) -> Result<CommitDetail, String> {
+    ops::safe(sha)?;
+    let format = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%B";
+    let out = git::read(root, &["show", "-s", format, sha])?;
+    let f: Vec<&str> = out.splitn(9, FS).collect();
+    if f.len() < 9 {
+        return Err(format!("Could not read commit {sha}"));
+    }
+    let parents: Vec<String> =
+        f[1].split(' ').filter(|s| !s.is_empty()).map(str::to_string).collect();
+    // Changes are shown against the first parent, which also gives merges and
+    // stashes a meaningful file list.
+    let files_out = match parents.first() {
+        Some(parent) => git::read(root, &["diff", "--name-status", "-z", "-M", parent, f[0]])?,
+        None => git::read(
+            root,
+            &["diff-tree", "--root", "-r", "--no-commit-id", "--name-status", "-z", f[0]],
+        )?,
+    };
+    Ok(CommitDetail {
+        sha: f[0].to_string(),
+        parents,
+        author: f[2].to_string(),
+        email: f[3].to_string(),
+        date: f[4].parse().unwrap_or(0),
+        committer: f[5].to_string(),
+        committer_email: f[6].to_string(),
+        commit_date: f[7].parse().unwrap_or(0),
+        message: f[8].trim_end().to_string(),
+        files: parse_name_status(&files_out),
+    })
+}
+
+/// Unified diff for one file. `kind` is `commit`, `staged`, `unstaged` or `untracked`.
+pub fn diff(
+    root: &Path,
+    kind: &str,
+    path: &str,
+    orig: Option<&str>,
+    sha: Option<&str>,
+    parent: Option<&str>,
+) -> Result<String, String> {
+    let base = ["--no-ext-diff", "--no-color", "-M"];
+    let mut args: Vec<&str> = Vec::new();
+    match kind {
+        "commit" => {
+            let sha = sha.ok_or("Missing commit")?;
+            ops::safe(sha)?;
+            match parent {
+                Some(parent) => {
+                    ops::safe(parent)?;
+                    args.push("diff");
+                    args.extend(base);
+                    args.extend([parent, sha]);
+                }
+                None => {
+                    args.extend(["show", "--format="]);
+                    args.extend(base);
+                    args.push(sha);
+                }
+            }
+        }
+        "staged" => {
+            args.push("diff");
+            args.extend(base);
+            args.push("--cached");
+        }
+        "unstaged" => {
+            args.push("diff");
+            args.extend(base);
+        }
+        "untracked" => {
+            args.push("diff");
+            args.extend(base);
+            args.extend(["--no-index", "--", "/dev/null", path]);
+            // --no-index exits with 1 when the files differ, which is always.
+            let out = git::run(root, &args, false, git::READ_TIMEOUT)?;
+            return Ok(truncate(out.stdout));
+        }
+        other => return Err(format!("Unknown diff kind {other}")),
+    }
+    args.push("--");
+    args.push(path);
+    if let Some(orig) = orig {
+        args.push(orig);
+    }
+    git::read(root, &args).map(truncate)
+}
+
+fn truncate(mut text: String) -> String {
+    if text.len() > MAX_DIFF_BYTES {
+        let mut cut = MAX_DIFF_BYTES;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        text.push_str("\n\\ Diff truncated: too large to display in full.\n");
+    }
+    text
+}

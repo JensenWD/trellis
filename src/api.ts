@@ -1,0 +1,50 @@
+// Bridge to the Rust core. Inside the desktop app this is Tauri IPC; in a
+// plain browser (dev server) the same commands go over HTTP.
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { open } from '@tauri-apps/plugin-dialog';
+
+export const inTauri = '__TAURI_INTERNALS__' in window;
+
+function message(e: unknown): string {
+  if (typeof e === 'string') return e;
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+
+export async function core<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
+  if (inTauri) {
+    try {
+      return await invoke<T>('core', { cmd, args });
+    } catch (e) {
+      throw new Error(message(e));
+    }
+  }
+  const res = await fetch('/invoke', { method: 'POST', body: JSON.stringify({ cmd, args }) });
+  const reply = await res.json();
+  if (!reply.ok) throw new Error(reply.error);
+  return reply.value as T;
+}
+
+export async function pickDirectory(title: string): Promise<string | null> {
+  if (inTauri) {
+    const picked = await open({ directory: true, multiple: false, title });
+    return typeof picked === 'string' ? picked : null;
+  }
+  return window.prompt(`${title} (absolute path)`);
+}
+
+export async function initialRepo(): Promise<string | null> {
+  if (inTauri) return invoke<string | null>('initial_repo');
+  return new URLSearchParams(location.search).get('repo');
+}
+
+export function watch(dir: string): void {
+  if (inTauri) void invoke('watch', { dir }).catch(() => undefined);
+}
+
+export function onRepoChanged(cb: () => void): () => void {
+  if (!inTauri) return () => undefined;
+  const pending = listen('repo-changed', cb);
+  return () => void pending.then((off) => off());
+}

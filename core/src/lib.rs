@@ -1,0 +1,72 @@
+//! Trellis core: everything the UI needs from Git, with no GUI dependencies.
+//!
+//! The desktop shell and the dev server both funnel requests through
+//! [`dispatch`], so the two always behave identically.
+
+pub mod fixture;
+pub mod git;
+pub mod graph;
+pub mod ops;
+pub mod read;
+
+use serde_json::{json, Value};
+use std::path::Path;
+
+fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    args.get(key).and_then(Value::as_str).ok_or_else(|| format!("Missing \"{key}\""))
+}
+
+fn opt<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+fn to_value<T: serde::Serialize>(value: T) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|e| e.to_string())
+}
+
+pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
+    match cmd {
+        "resolve" => to_value(read::resolve(Path::new(text(args, "path")?))?),
+        "snapshot" => {
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(read::DEFAULT_LIMIT);
+            to_value(read::snapshot(Path::new(text(args, "root")?), limit)?)
+        }
+        "detail" => to_value(read::commit_detail(Path::new(text(args, "root")?), text(args, "sha")?)?),
+        "diff" => read::diff(
+            Path::new(text(args, "root")?),
+            text(args, "kind")?,
+            text(args, "path")?,
+            opt(args, "orig"),
+            opt(args, "sha"),
+            opt(args, "parent"),
+        )
+        .map(Value::String),
+        "op" => ops::run(
+            Path::new(text(args, "root")?),
+            text(args, "op")?,
+            args.get("params").unwrap_or(&json!({})),
+        ),
+        "reveal" => reveal(text(args, "path")?).map(|_| Value::Null),
+        other => Err(format!("Unknown command {other}")),
+    }
+}
+
+/// Shows a path in the platform file manager.
+fn reveal(path: &str) -> Result<(), String> {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(path)
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
+}

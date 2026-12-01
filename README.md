@@ -1,0 +1,72 @@
+# Trellis
+
+A fast, native visual Git client. Rust core, Tauri shell, a small React UI for the graph.
+
+- **Commit graph** — every branch, tag, remote and stash drawn as coloured lanes, virtualised so large histories stay smooth. Uncommitted work shows as a node on top of `HEAD`.
+- **Sidebar** — local branches (with ahead/behind counts), remotes, tags, stashes and worktrees, including which branch is checked out in which worktree.
+- **Toolbar** — Undo, Redo, Fetch, Pull (fast-forward / fast-forward only / rebase), Push (and force-with-lease), Branch, Stash, Pop.
+- **Working tree** — stage, unstage and discard files, view diffs, commit or amend.
+- **Commit actions** (right-click) — checkout, branch, tag, cherry-pick, revert, reset soft/mixed/hard, merge, rebase.
+- **Worktrees** — add, remove, prune, and double-click to switch the window to another worktree.
+- **In-progress merges / rebases** — a banner with Continue and Abort; conflicted files are marked in the file list.
+
+## Running
+
+Requires [Rust](https://rustup.rs), Node 20+, pnpm, and `git` on your `PATH`.
+
+```sh
+pnpm install
+pnpm start                 # dev mode with hot reload
+pnpm build                 # release build → target/release/bundle/macos/Trellis.app
+
+target/release/trellis /path/to/repo   # open a specific repository
+```
+
+The app reopens the last repository on launch; use the **Repository** button to open or switch.
+
+## Undo and redo
+
+Git has no undo, so Trellis keeps a journal of the actions you take in the app (stored in the
+repository's `.git` directory, never committed) and reverses them:
+
+| Action | Undo does |
+| --- | --- |
+| Commit / amend | `reset --soft` — your changes return to the index |
+| Merge, pull, rebase, cherry-pick, revert, reset | `reset --keep` back to where the branch was |
+| Checkout | checks out what you were on (and removes a branch the checkout created) |
+| Create / delete branch or tag | deletes / restores it at the same commit |
+| Stash / drop stash | pops it / restores the dropped stash |
+
+Two rules keep this safe:
+
+- **Undo never discards uncommitted work.** `reset --keep` refuses to run over local edits, so the undo fails with a message instead.
+- **The journal never guesses.** If the repository changed outside Trellis since the action (HEAD is somewhere else), the undo is refused and the history is cleared.
+
+Push, stash pop/apply, file discards and worktree changes are not undoable. Undoing a pull or a commit you already pushed only moves your local branch.
+
+## Layout
+
+```
+core/        trellis-core: git runner, parsers, lane layout, operations + undo journal (no GUI deps)
+src-tauri/   desktop shell: IPC command, file watcher, native dialogs
+devserver/   serves the UI + the same core over HTTP on 127.0.0.1, for driving the UI in a browser
+src/         React UI: graph, sidebar, detail panel, diff viewer
+```
+
+All git access shells out to your system `git` with argument arrays (so your credentials, SSH agent
+and config work as usual), with prompts disabled and a timeout on every call.
+
+## Testing
+
+```sh
+pnpm test        # cargo test -p trellis-core
+pnpm typecheck
+```
+
+The tests build a throwaway repository (merges, diverged branches, a bare remote that is ahead and
+behind, a stash, a second worktree, uncommitted changes) and exercise every operation including
+undo/redo round trips. To poke at the UI in a browser against the same fixture:
+
+```sh
+pnpm devserver --fixture /tmp/trellis-demo
+```
