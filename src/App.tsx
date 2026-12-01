@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import {
   Archive,
@@ -23,6 +23,8 @@ import { AppContext, ContextMenu, Dialog, Toasts, baseName } from './ui.tsx';
 import type { Answers, AskConfig, Ctx, MenuItem, OpResult, Toast } from './ui.tsx';
 
 const PAGE = 3000;
+/** Rows requested for the first paint of a repository with no cache. */
+const FIRST_PAGE = 400;
 const RECENT_KEY = 'trellis.recent';
 
 function loadRecent(): string[] {
@@ -97,6 +99,8 @@ export function App() {
   const limitRef = useRef(PAGE);
   const loading = useRef(false);
   const again = useRef(false);
+  const openSeq = useRef(0);
+  const opening = useRef<{ started: number; source: string; data: number; name: string } | null>(null);
   const toastId = useRef(0);
 
   const toast = useCallback((text: string, kind: 'info' | 'error' = 'info') => {
@@ -105,6 +109,7 @@ export function App() {
     window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 9000 : 3500);
   }, []);
 
+  const refreshRef = useRef<() => Promise<void>>(async () => undefined);
   const refresh = useCallback(async () => {
     const target = rootRef.current;
     if (!target) return;
@@ -123,30 +128,56 @@ export function App() {
       toast((e as Error).message, 'error');
     } finally {
       loading.current = false;
+      // The repository was switched while this load was running.
+      if (rootRef.current && rootRef.current !== target) void refreshRef.current();
     }
   }, [toast]);
+  refreshRef.current = refresh;
 
   const openRepo = useCallback(
     async (path: string) => {
+      // First paint comes from the fastest source available, then a complete
+      // snapshot replaces it:
+      //   1. the on-disk cache from the last visit (one file read, no git), or
+      //   2. a reduced snapshot that skips status and ahead/behind counts.
+      const seq = ++openSeq.current;
+      const started = performance.now();
+      let first: Snapshot | null = null;
+      let source = 'cache';
       try {
-        const info = await core<RepoInfo>('resolve', { path });
-        rootRef.current = info.root;
-        limitRef.current = PAGE;
-        setSnap(null);
-        setSelected(null);
-        setDiff(null);
-        setDraft({ message: '', amend: false });
-        setRoot(info.root);
-        setRecent((list) => {
-          const next = [info.root, ...list.filter((p) => p !== info.root)];
-          saveRecent(next);
-          return next;
-        });
-        watch(info.commonDir);
-        await refresh();
+        const text = await core<string | null>('cached', { path }).catch(() => null);
+        if (text) {
+          try {
+            first = { ...(JSON.parse(text) as Snapshot), partial: true };
+          } catch {
+            first = null;
+          }
+        }
+        if (!first) {
+          source = 'git';
+          first = await core<Snapshot>('snapshot', { root: path, limit: FIRST_PAGE, fast: true });
+        }
       } catch (e) {
         toast((e as Error).message, 'error');
+        return;
       }
+      if (seq !== openSeq.current) return;
+      const info: RepoInfo = first.repo;
+      rootRef.current = info.root;
+      limitRef.current = PAGE;
+      setSelected(null);
+      setDiff(null);
+      setDraft({ message: '', amend: false });
+      setRoot(info.root);
+      setSnap(first);
+      setRecent((list) => {
+        const next = [info.root, ...list.filter((p) => p !== info.root)];
+        saveRecent(next);
+        return next;
+      });
+      watch(info.commonDir);
+      opening.current = { started, source, data: performance.now() - started, name: info.name };
+      await refresh();
     },
     [refresh, toast],
   );
@@ -155,6 +186,17 @@ export function App() {
     const path = await pickDirectory('Open a Git repository');
     if (path) await openRepo(path);
   }, [openRepo]);
+
+  // Load timing: `rendered` is when the first snapshot is in the DOM (the
+  // browser paints it on the next frame).
+  useLayoutEffect(() => {
+    const o = opening.current;
+    if (!o || !snap) return;
+    opening.current = null;
+    const rendered = performance.now() - o.started;
+    (window as unknown as { __trellisLoad: unknown }).__trellisLoad = { source: o.source, data: o.data, rendered };
+    console.info(`Trellis: ${o.name} on screen in ${rendered.toFixed(1)} ms (data from ${o.source}: ${o.data.toFixed(1)} ms)`);
+  }, [snap]);
 
   // Startup: a path from the command line / URL, else the last repository.
   useEffect(() => {
@@ -234,7 +276,7 @@ export function App() {
     () =>
       snap && {
         snap,
-        busy: busy > 0,
+        busy: busy > 0 || snap.partial,
         selected,
         draft,
         setDraft,
@@ -316,7 +358,7 @@ export function App() {
     );
   }
 
-  const isBusy = busy > 0;
+  const isBusy = busy > 0 || snap.partial;
   const noBranch = !snap.branch;
   const opNames: Record<string, string> = {
     merge: 'Merge',

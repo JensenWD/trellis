@@ -381,3 +381,76 @@ fn commit_details_and_diffs() {
     assert!(read::diff(&f.work, "untracked", "../other/REMOTE.md", None, None, None).is_err());
     assert!(dispatch("reveal", &json!({ "path": "https://example.com" })).is_err());
 }
+
+#[test]
+fn fast_snapshot_matches_the_complete_one() {
+    let f = Fixture::new();
+    let full = f.snap();
+    let fast = read::snapshot_with(&f.work, 3000, true).unwrap();
+
+    assert!(fast.partial && !full.partial);
+    assert_eq!(fast.repo.root, full.repo.root);
+    assert_eq!(fast.repo.git_dir, full.repo.git_dir);
+    assert_eq!((&fast.head, &fast.branch, &fast.upstream), (&full.head, &full.branch, &full.upstream));
+    // Status is skipped, so there is no WIP row; everything else lines up.
+    assert!(fast.files.is_empty());
+    let ids = |s: &read::Snapshot| -> Vec<String> {
+        s.rows.iter().filter(|r| r.kind != "wip").map(|r| r.id.clone()).collect()
+    };
+    assert_eq!(ids(&fast), ids(&full));
+    let names = |s: &read::Snapshot| -> Vec<(String, String, bool)> {
+        s.refs.iter().map(|r| (r.name.clone(), r.sha.clone(), r.current)).collect()
+    };
+    assert_eq!(names(&fast), names(&full));
+    assert_eq!(fast.stashes.len(), 1);
+    assert_eq!(fast.worktrees.len(), 2);
+    assert_eq!(find(&fast, "origin/main").remote.as_deref(), Some("origin"));
+
+    // The linked worktree is located from its `.git` file.
+    let hotfix = read::snapshot_with(&f.dir.join("work-hotfix"), 100, true).unwrap();
+    assert_eq!(hotfix.branch.as_deref(), Some("hotfix"));
+    assert!(hotfix.repo.git_dir.contains("worktrees"));
+    assert_eq!(hotfix.repo.common_dir, full.repo.common_dir);
+}
+
+#[test]
+fn cache_round_trips_and_is_tied_to_its_checkout() {
+    let f = Fixture::new();
+    assert!(read::cached(&f.work).is_none());
+    let full = f.snap();
+    let text = read::cached(&f.work).expect("a complete snapshot writes the cache");
+    let cached: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(cached["repo"]["root"], json!(full.repo.root));
+    assert_eq!(cached["rows"].as_array().unwrap().len(), full.rows.len());
+    assert_eq!(cached["branch"], json!("main"));
+
+    // A fast snapshot never overwrites the cache with partial data.
+    f.ok("stashPush", json!({}));
+    read::snapshot_with(&f.work, 3000, true).unwrap();
+    assert_eq!(read::cached(&f.work).unwrap(), text);
+
+    // A copy of the repository must not be served the original's cache.
+    let copy = f.dir.join("copy");
+    let status = std::process::Command::new("cp").arg("-R").arg(&f.work).arg(&copy).status().unwrap();
+    assert!(status.success());
+    assert!(read::cached(&copy).is_none());
+    assert!(read::cached(&f.dir).is_none());
+}
+
+#[test]
+fn empty_repository_loads() {
+    let dir = std::env::temp_dir().join(format!("trellis-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git::write(&dir, &["init", "-q", "-b", "main"]).unwrap();
+    for fast in [true, false] {
+        let s = read::snapshot_with(&dir, 100, fast).unwrap();
+        assert_eq!(s.branch.as_deref(), Some("main"));
+        assert!(s.head.is_none() && s.rows.is_empty());
+    }
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let s = read::snapshot(&dir, 100).unwrap();
+    assert_eq!(s.rows.len(), 1);
+    assert_eq!(s.rows[0].kind, "wip");
+    let _ = std::fs::remove_dir_all(&dir);
+}

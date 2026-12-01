@@ -24,6 +24,20 @@ target/release/trellis /path/to/repo   # open a specific repository
 
 The app reopens the last repository on launch; use the **Repository** button to open or switch.
 
+## Loading
+
+Opening a repository paints in two steps, then fills in the rest:
+
+1. **Cache** — the top of the last complete snapshot is stored in `.git/trellis-cache.json`
+   (never committed). Reopening a repository reads that one file and starts no git process.
+2. **Reduced snapshot** — with no cache (first open), the graph, refs, stashes and worktrees are
+   read with every git call running in parallel, skipping the two slow parts: working-tree status
+   and per-branch ahead/behind counts.
+3. **Complete snapshot** — replaces either of the above a moment later. Toolbar actions stay
+   disabled until it lands, so nothing acts on stale state.
+
+`cargo run --release -p trellis-core --example bench -- /path/to/repo` times each step.
+
 ## Undo and redo
 
 Git has no undo, so Trellis keeps a journal of the actions you take in the app (stored in the

@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_LIMIT: usize = 3000;
 const MAX_DIFF_BYTES: usize = 1_500_000;
+const CACHE_FILE: &str = "trellis-cache.json";
+/// Rows kept in the on-disk cache: enough to fill the first screens instantly.
+const CACHE_ROWS: usize = 400;
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -125,6 +128,9 @@ pub struct Snapshot {
     pub max_lanes: u32,
     pub has_more: bool,
     pub journal: ops::JournalSummary,
+    /// True for a first-paint snapshot: working-tree status and ahead/behind
+    /// counts are not loaded yet and a complete snapshot will follow.
+    pub partial: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -190,6 +196,81 @@ pub fn resolve(path: &Path) -> Result<RepoInfo, String> {
     Ok(RepoInfo { root, git_dir, common_dir, name })
 }
 
+/// Finds the repository by reading `.git` directly, without starting a git
+/// process. Works when `path` is the root of a worktree; anything else
+/// (subdirectories, bare repositories) falls back to [`resolve`].
+pub fn locate(path: &Path) -> Option<RepoInfo> {
+    let dot = path.join(".git");
+    let (git_dir, common_dir) = if dot.is_dir() {
+        (dot.clone(), dot)
+    } else {
+        // Linked worktrees and submodules: `.git` is a file pointing elsewhere.
+        let text = std::fs::read_to_string(&dot).ok()?;
+        let git_dir = path.join(text.trim().strip_prefix("gitdir:")?.trim());
+        let common_dir = std::fs::read_to_string(git_dir.join("commondir"))
+            .map(|c| git_dir.join(c.trim()))
+            .unwrap_or_else(|_| git_dir.clone());
+        (git_dir, common_dir)
+    };
+    if !git_dir.join("HEAD").is_file() || !common_dir.join("objects").is_dir() {
+        return None;
+    }
+    let root = canonical(path.to_str()?);
+    let name = PathBuf::from(&root)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.clone());
+    Some(RepoInfo {
+        root,
+        git_dir: canonical(git_dir.to_str()?),
+        common_dir: canonical(common_dir.to_str()?),
+        name,
+    })
+}
+
+fn is_hex(s: &str) -> bool {
+    s.len() >= 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Reads a `HEAD` file: the branch it points at, or the detached commit.
+fn read_head(git_dir: &Path) -> (Option<String>, Option<String>) {
+    let text = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
+    let text = text.trim();
+    match text.strip_prefix("ref:") {
+        Some(target) => {
+            let target = target.trim();
+            (Some(target.strip_prefix("refs/heads/").unwrap_or(target).to_string()), None)
+        }
+        None if is_hex(text) => (None, Some(text.to_string())),
+        None => (None, None),
+    }
+}
+
+/// Graph tips that no ref names, read straight from disk so the log can start
+/// in parallel with everything else: every stash (from the stash reflog) and
+/// the detached HEADs of other worktrees.
+fn file_tips(repo: &RepoInfo) -> Vec<String> {
+    let common = Path::new(&repo.common_dir);
+    let mut tips = Vec::new();
+    if let Ok(reflog) = std::fs::read_to_string(common.join("logs/refs/stash")) {
+        tips.extend(
+            reflog
+                .lines()
+                .filter_map(|l| l.split(' ').nth(1))
+                .filter(|sha| is_hex(sha))
+                .map(str::to_string),
+        );
+    }
+    let mut heads = vec![common.to_path_buf()];
+    if let Ok(entries) = std::fs::read_dir(common.join("worktrees")) {
+        heads.extend(entries.flatten().map(|e| e.path()));
+    }
+    tips.extend(heads.iter().filter_map(|dir| read_head(dir).1));
+    tips.sort();
+    tips.dedup();
+    tips
+}
+
 pub fn remotes(root: &Path) -> Vec<String> {
     git::read(root, &["remote"])
         .map(|o| o.lines().map(str::to_string).filter(|l| !l.is_empty()).collect())
@@ -210,8 +291,14 @@ fn parse_track(track: &str) -> (u32, u32, bool) {
     (ahead, behind, track.trim() == "gone")
 }
 
-pub fn refs(root: &Path, remotes: &[String]) -> Result<Vec<RefInfo>, String> {
-    let format = "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(symref)";
+/// Lists branches, remote branches and tags. Ahead/behind counts are the
+/// expensive part (a history walk per branch), so `track` is optional.
+pub fn refs(root: &Path, remotes: &[String], track: bool) -> Result<Vec<RefInfo>, String> {
+    let format = if track {
+        "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(symref)"
+    } else {
+        "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:short)%1f%1f%(symref)"
+    };
     let out = git::read(root, &["for-each-ref", format, "refs/heads", "refs/remotes", "refs/tags"])?;
     let mut result = Vec::new();
     for line in out.lines() {
@@ -389,7 +476,7 @@ pub fn worktrees(root: &Path, current_root: &str) -> Vec<Worktree> {
     list
 }
 
-fn op_state(git_dir: &str) -> Option<&'static str> {
+pub fn op_state(git_dir: &str) -> Option<&'static str> {
     let dir = Path::new(git_dir);
     if dir.join("rebase-merge").exists() || dir.join("rebase-apply").exists() {
         Some("rebase")
@@ -425,7 +512,15 @@ fn log(root: &Path, tips: &[String], limit: usize) -> Result<(Vec<LogCommit>, bo
         "--remotes",
     ];
     args.extend(tips.iter().map(String::as_str));
-    let out = git::read(root, &args)?;
+    let out = match git::read(root, &args) {
+        Ok(out) => out,
+        // An unborn HEAD (no commits on the current branch yet) cannot be a tip.
+        Err(e) if tips.iter().any(|t| t == "HEAD") && e.contains("HEAD") => {
+            args.retain(|a| *a != "HEAD");
+            git::read(root, &args)?
+        }
+        Err(e) => return Err(e),
+    };
     let mut commits = Vec::new();
     for record in out.split(RS) {
         let record = record.trim_start_matches('\n');
@@ -451,20 +546,72 @@ fn log(root: &Path, tips: &[String], limit: usize) -> Result<(Vec<LogCommit>, bo
 }
 
 pub fn snapshot(path: &Path, limit: usize) -> Result<Snapshot, String> {
-    let repo = resolve(path)?;
+    snapshot_with(path, limit, false)
+}
+
+/// Builds a snapshot with every git call running concurrently.
+///
+/// `fast` skips the two slow parts, working-tree status and per-branch
+/// ahead/behind counts, to get the graph on screen sooner; the result is
+/// marked `partial` and a complete snapshot is expected to follow.
+pub fn snapshot_with(path: &Path, limit: usize, fast: bool) -> Result<Snapshot, String> {
+    let repo = match locate(path) {
+        Some(repo) => repo,
+        None => resolve(path)?,
+    };
     let root = PathBuf::from(&repo.root);
     let root = root.as_path();
 
-    let remote_names = remotes(root);
-    let (ref_list, st, stash_list, worktree_list) = std::thread::scope(|s| {
-        let r = s.spawn(|| refs(root, &remote_names));
-        let st = s.spawn(|| status(root));
-        let sh = s.spawn(|| stashes(root));
-        let wt = s.spawn(|| worktrees(root, &repo.root));
-        (r.join().unwrap(), st.join().unwrap(), sh.join().unwrap(), wt.join().unwrap())
-    });
+    let mut tips = file_tips(&repo);
+    tips.push("HEAD".to_string());
+    let no_remotes: [String; 0] = [];
+
+    let (remote_names, ref_list, st, stash_list, mut worktree_list, logged) =
+        std::thread::scope(|s| {
+            let rm = s.spawn(|| remotes(root));
+            let r = s.spawn(|| refs(root, &no_remotes, !fast));
+            let st = (!fast).then(|| s.spawn(|| status(root)));
+            let sh = s.spawn(|| stashes(root));
+            let wt = s.spawn(|| worktrees(root, &repo.root));
+            let lg = s.spawn(|| log(root, &tips, limit));
+            (
+                rm.join().unwrap(),
+                r.join().unwrap(),
+                st.map(|h| h.join().unwrap()),
+                sh.join().unwrap(),
+                wt.join().unwrap(),
+                lg.join().unwrap(),
+            )
+        });
     let mut ref_list = ref_list?;
-    let st = st?;
+    let (commits, has_more) = logged?;
+    worktree_list.retain(|w| !w.path.is_empty());
+
+    for r in ref_list.iter_mut().filter(|r| r.kind == "remote") {
+        r.remote = remote_names
+            .iter()
+            .filter(|name| r.short.starts_with(&format!("{name}/")))
+            .max_by_key(|name| name.len())
+            .cloned()
+            .or(r.remote.take());
+    }
+
+    let st = match st {
+        Some(st) => st?,
+        // First paint: take HEAD from disk instead of running `git status`.
+        None => {
+            let (branch, detached) = read_head(Path::new(&repo.git_dir));
+            let current = branch
+                .as_ref()
+                .and_then(|b| ref_list.iter().find(|r| r.kind == "head" && &r.short == b));
+            Status {
+                head: detached.or_else(|| current.map(|r| r.sha.clone())),
+                upstream: current.and_then(|r| r.upstream.clone()),
+                branch,
+                ..Status::default()
+            }
+        }
+    };
 
     for r in ref_list.iter_mut().filter(|r| r.kind == "head") {
         r.current = st.branch.as_deref() == Some(r.short.as_str());
@@ -473,15 +620,6 @@ pub fn snapshot(path: &Path, limit: usize) -> Result<Snapshot, String> {
             .find(|w| !w.current && w.branch.as_deref() == Some(r.short.as_str()))
             .map(|w| w.path.clone());
     }
-
-    // Graph tips: every branch/tag/remote plus HEAD, stashes and worktree HEADs.
-    let mut tips: Vec<String> = Vec::new();
-    tips.extend(st.head.clone());
-    tips.extend(stash_list.iter().map(|s| s.sha.clone()));
-    tips.extend(worktree_list.iter().filter(|w| !w.prunable).filter_map(|w| w.head.clone()));
-    tips.sort();
-    tips.dedup();
-    let (commits, has_more) = log(root, &tips, limit)?;
 
     // A stash is a merge commit whose extra parents (index / untracked snapshots)
     // are implementation details: show it as a single node on its base commit.
@@ -532,7 +670,8 @@ pub fn snapshot(path: &Path, limit: usize) -> Result<Snapshot, String> {
         row.layout = layout;
     }
 
-    Ok(Snapshot {
+    let mut snap = Snapshot {
+        partial: fast,
         op_state: op_state(&repo.git_dir),
         journal: ops::journal_summary(&repo),
         repo,
@@ -549,7 +688,41 @@ pub fn snapshot(path: &Path, limit: usize) -> Result<Snapshot, String> {
         rows,
         max_lanes,
         has_more,
-    })
+    };
+    if !fast {
+        write_cache(&mut snap);
+    }
+    Ok(snap)
+}
+
+/// Saves the top of a complete snapshot next to the repository's git data, so
+/// the next open can paint before any git process has started.
+fn write_cache(snap: &mut Snapshot) {
+    let keep = snap.rows.len().min(CACHE_ROWS);
+    let tail = snap.rows.split_off(keep);
+    let has_more = snap.has_more;
+    snap.has_more = has_more || !tail.is_empty();
+    let json = serde_json::to_string(&snap);
+    snap.rows.extend(tail);
+    snap.has_more = has_more;
+
+    let Ok(json) = json else { return };
+    let dir = Path::new(&snap.repo.git_dir);
+    let tmp = dir.join(format!("{CACHE_FILE}.tmp"));
+    // The first line records which checkout the cache describes.
+    if std::fs::write(&tmp, format!("{}\n{json}", snap.repo.root)).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join(CACHE_FILE));
+    }
+}
+
+/// The cached snapshot (as JSON text) from the last time this repository was
+/// loaded, if there is one. Reads a single file; starts no git process.
+pub fn cached(path: &Path) -> Option<String> {
+    let repo = locate(path)?;
+    let text = std::fs::read_to_string(Path::new(&repo.git_dir).join(CACHE_FILE)).ok()?;
+    let (root, json) = text.split_once('\n')?;
+    // A copied or moved repository must not show another checkout's state.
+    (root == repo.root).then(|| json.to_string())
 }
 
 fn parse_name_status(out: &str) -> Vec<ChangedFile> {

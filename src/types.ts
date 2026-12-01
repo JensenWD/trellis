@@ -85,6 +85,8 @@ export interface Snapshot {
   maxLanes: number;
   hasMore: boolean;
   journal: { undo: string | null; redo: string | null };
+  /** First-paint data: status and ahead/behind counts are still loading. */
+  partial: boolean;
 }
 
 export interface ChangedFile {

@@ -378,7 +378,7 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             moved(root, &before, format!("Reset to {}", short(sha)), undo_mode)
         }
         "continue" => {
-            let repo_state = read::snapshot(root, 1)?.op_state;
+            let repo_state = read::op_state(&repo.git_dir);
             match repo_state {
                 Some("merge") => git::write(root, &["commit", "--no-edit", "-q"])?,
                 Some("rebase") => git::write(root, &["rebase", "--continue"])?,
@@ -389,7 +389,7 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             None
         }
         "abort" => {
-            let repo_state = read::snapshot(root, 1)?.op_state;
+            let repo_state = read::op_state(&repo.git_dir);
             match repo_state {
                 Some("merge") => git::write(root, &["merge", "--abort"])?,
                 Some("rebase") => git::write(root, &["rebase", "--abort"])?,

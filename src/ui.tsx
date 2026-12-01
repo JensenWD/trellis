@@ -79,6 +79,20 @@ const dateFormat = new Intl.DateTimeFormat(undefined, {
   minute: '2-digit',
 });
 export const formatDate = (seconds: number) => (seconds ? dateFormat.format(seconds * 1000) : '');
+const thisYearFormat = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+});
+const otherYearFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const currentYear = new Date().getFullYear();
+/** Compact date for table columns: time for this year's commits, year for older ones. */
+export function formatShortDate(seconds: number): string {
+  if (!seconds) return '';
+  const date = new Date(seconds * 1000);
+  return (date.getFullYear() === currentYear ? thisYearFormat : otherYearFormat).format(date);
+}
 export const shortSha = (sha: string) => sha.slice(0, 7);
 export const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path;
 

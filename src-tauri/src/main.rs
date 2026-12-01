@@ -30,7 +30,7 @@ fn is_noise(path: &Path) -> bool {
     let text = path.to_string_lossy();
     text.ends_with(".lock")
         || text.contains("/objects/")
-        || text.contains("trellis-journal")
+        || text.contains("trellis-")
         || text.ends_with("/objects")
 }
 

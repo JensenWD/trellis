@@ -39,6 +39,25 @@ function Section({
   );
 }
 
+/** Sections start with this many items; the rest render on demand. */
+const SECTION_PAGE = 80;
+
+/** Renders the first items of a long list with a "show all" control. */
+function Limited<T>({ items, children }: { items: T[]; children: (item: T) => ReactNode }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? items : items.slice(0, SECTION_PAGE);
+  return (
+    <>
+      {shown.map(children)}
+      {shown.length < items.length && (
+        <button className="side-item side-more" onClick={() => setAll(true)}>
+          Show all {items.length}…
+        </button>
+      )}
+    </>
+  );
+}
+
 function RefItem({ r, label }: { r: RefInfo; label?: string }) {
   const ctx = useApp();
   const Icon = r.kind === 'tag' ? Tag : r.kind === 'remote' ? Cloud : r.current ? Check : GitBranch;
@@ -86,9 +105,7 @@ export function Sidebar() {
       />
       <div className="side-scroll">
         <Section title="Local" count={heads.length} onAdd={() => void createBranch(ctx)} addLabel="Create branch">
-          {heads.map((r) => (
-            <RefItem key={r.name} r={r} />
-          ))}
+          <Limited items={heads}>{(r) => <RefItem key={r.name} r={r} />}</Limited>
         </Section>
         <Section title="Remote" count={remoteRefs.length}>
           {snap.remotes.map((remote) => {
@@ -97,18 +114,16 @@ export function Sidebar() {
             return (
               <div key={remote}>
                 <div className="side-group">{remote}</div>
-                {items.map((r) => (
-                  <RefItem key={r.name} r={r} label={r.short.slice(remote.length + 1)} />
-                ))}
+                <Limited items={items}>
+                  {(r) => <RefItem key={r.name} r={r} label={r.short.slice(remote.length + 1)} />}
+                </Limited>
               </div>
             );
           })}
           {snap.remotes.length === 0 && <div className="side-empty">No remotes</div>}
         </Section>
         <Section title="Tags" count={tags.length}>
-          {tags.map((r) => (
-            <RefItem key={r.name} r={r} />
-          ))}
+          <Limited items={tags}>{(r) => <RefItem key={r.name} r={r} />}</Limited>
         </Section>
         <Section title="Stashes" count={stashes.length} onAdd={() => void stashChanges(ctx)} addLabel="Stash changes">
           {stashes.map((s) => (

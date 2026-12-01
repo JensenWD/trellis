@@ -33,8 +33,10 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
                 .and_then(Value::as_u64)
                 .map(|n| n as usize)
                 .unwrap_or(read::DEFAULT_LIMIT);
-            to_value(read::snapshot(Path::new(text(args, "root")?), limit)?)
+            let fast = args.get("fast").and_then(Value::as_bool).unwrap_or(false);
+            to_value(read::snapshot_with(Path::new(text(args, "root")?), limit, fast)?)
         }
+        "cached" => Ok(read::cached(Path::new(text(args, "path")?)).map_or(Value::Null, Value::String)),
         "detail" => to_value(read::commit_detail(Path::new(text(args, "root")?), text(args, "sha")?)?),
         "diff" => read::diff(
             Path::new(text(args, "root")?),

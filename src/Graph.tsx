@@ -4,12 +4,12 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { Archive, Check, Cloud, GitBranch, Search, Tag } from 'lucide-react';
 import { branchMenu, checkoutRef, commitMenu } from './actions.ts';
 import type { RefInfo, Row, Snapshot } from './types.ts';
-import { formatDate, laneColor, shortSha, useApp } from './ui.tsx';
+import { formatDate, formatShortDate, laneColor, shortSha, useApp } from './ui.tsx';
 
-export const ROW_H = 30;
+export const ROW_H = 34;
 const PAD = 14;
-const MAX_GRAPH_W = 232;
-const COL = { refs: 168, author: 130, date: 176, sha: 68, subjectMin: 180 };
+const MAX_GRAPH_W = 200;
+const COL = { refs: 170, author: 130, date: 148, sha: 78, subjectMin: 190 };
 const OVERSCAN = 12;
 
 /** Lanes get narrower when a history has many parallel branches. */
@@ -103,7 +103,7 @@ function RefBadge({ r, color }: { r: RefInfo; color: string }) {
         ctx.menu(e, branchMenu(ctx, r));
       }}
     >
-      <Icon size={11} strokeWidth={2.4} />
+      <Icon size={12} strokeWidth={2.4} />
       <span>{r.short}</span>
     </span>
   );
@@ -162,7 +162,9 @@ const GraphRow = memo(function GraphRow({ row, refs, graphWidth, laneW, selected
         )}
       </div>
       <div className="cell author">{row.author}</div>
-      <div className="cell date">{formatDate(row.date)}</div>
+      <div className="cell date" title={formatDate(row.date)}>
+        {formatShortDate(row.date)}
+      </div>
       <div className="cell sha">{row.kind === 'wip' ? '' : shortSha(row.id)}</div>
     </div>
   );
@@ -262,7 +264,7 @@ export function Graph({
   ].join(' ');
   const first = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN);
   const last = Math.min(rows.length, Math.ceil((scrollTop + height) / ROW_H) + OVERSCAN);
-  const style = { '--cols': cols } as React.CSSProperties;
+  const style = { '--cols': cols, '--row-h': `${ROW_H}px` } as React.CSSProperties;
 
   return (
     <div className={`graph ${showAuthor ? '' : 'no-author'} ${showDate ? '' : 'no-date'}`} style={style}>
