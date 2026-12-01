@@ -1069,3 +1069,35 @@ pub fn blame(root: &Path, path: &str, rev: Option<&str>) -> Result<Blame, String
     }
     Ok(Blame { lines, commits })
 }
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteInfo {
+    pub name: String,
+    pub fetch_url: String,
+    pub push_url: String,
+}
+
+/// Every remote with its fetch and push URLs (`git remote -v`).
+pub fn remote_info(root: &Path) -> Result<Vec<RemoteInfo>, String> {
+    let out = git::read(root, &["remote", "-v"])?;
+    let mut list: Vec<RemoteInfo> = Vec::new();
+    for line in out.lines() {
+        // `<name>\t<url> (fetch)` / `(push)`
+        let Some((name, rest)) = line.split_once('\t') else { continue };
+        let Some((url, kind)) = rest.rsplit_once(" (") else { continue };
+        let entry = match list.iter_mut().find(|r| r.name == name) {
+            Some(entry) => entry,
+            None => {
+                list.push(RemoteInfo { name: name.to_string(), fetch_url: String::new(), push_url: String::new() });
+                list.last_mut().expect("just pushed")
+            }
+        };
+        if kind.starts_with("push") {
+            entry.push_url = url.to_string();
+        } else {
+            entry.fetch_url = url.to_string();
+        }
+    }
+    Ok(list)
+}

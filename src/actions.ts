@@ -255,6 +255,157 @@ export function conflictMenu(ctx: Ctx, file: FileStatus): MenuItem[] {
   ];
 }
 
+// ---- remotes -------------------------------------------------------------------
+
+interface RemoteUrls {
+  name: string;
+  fetchUrl: string;
+  pushUrl: string;
+}
+
+/** A remote branch's name on its remote. The remote comes from the ref's
+ *  `remote` field: remote names may contain slashes themselves. */
+export function remoteBranch(ref: RefInfo): { remote: string; branch: string } | null {
+  if (ref.kind !== 'remote' || !ref.remote || !ref.short.startsWith(`${ref.remote}/`)) return null;
+  return { remote: ref.remote, branch: ref.short.slice(ref.remote.length + 1) };
+}
+
+export async function addRemote(ctx: Ctx) {
+  const a = await ctx.ask({
+    title: 'Add remote',
+    fields: [
+      { name: 'name', label: 'Name', placeholder: 'upstream' },
+      { name: 'url', label: 'URL', placeholder: 'git@example.com:team/project.git' },
+      { name: 'fetch', label: 'Fetch it now', type: 'checkbox', value: true },
+    ],
+    confirmLabel: 'Add remote',
+  });
+  if (!a) return;
+  const res = await ctx.op('remoteAdd', { name: a.name, url: a.url });
+  if (res.ok && a.fetch) await ctx.op('fetchRemote', { remote: String(a.name).trim() });
+}
+
+export async function editRemoteUrl(ctx: Ctx, remote: string) {
+  const urls = await core<RemoteUrls[]>('remotes', { root: ctx.snap.repo.root }).catch(() => []);
+  const current = urls.find((r) => r.name === remote);
+  const a = await ctx.ask({
+    title: `Edit URL of ${remote}`,
+    message: current && current.pushUrl !== current.fetchUrl ? `Pushes go to ${current.pushUrl}.` : undefined,
+    fields: [{ name: 'url', label: 'URL', value: current?.fetchUrl ?? '' }],
+    confirmLabel: 'Save',
+  });
+  if (a && a.url !== current?.fetchUrl) await ctx.op('remoteSetUrl', { name: remote, url: a.url });
+}
+
+export async function renameRemote(ctx: Ctx, remote: string) {
+  const a = await ctx.ask({
+    title: `Rename remote ${remote}`,
+    fields: [{ name: 'to', label: 'New name', value: remote }],
+    confirmLabel: 'Rename',
+  });
+  if (a && a.to !== remote) await ctx.op('remoteRename', { name: remote, to: a.to });
+}
+
+export async function removeRemote(ctx: Ctx, remote: string) {
+  const ok = await ctx.ask({
+    title: `Remove remote ${remote}?`,
+    message: `Its remote-tracking branches are deleted from this repository. Nothing on ${remote} itself changes.`,
+    confirmLabel: 'Remove remote',
+    danger: true,
+  });
+  if (ok) await ctx.op('remoteRemove', { name: remote });
+}
+
+export async function deleteRemoteBranch(ctx: Ctx, ref: RefInfo) {
+  const target = remoteBranch(ref);
+  if (!target) return;
+  const ok = await ctx.ask({
+    title: `Delete ${target.branch} from ${target.remote}?`,
+    message: `This deletes the branch refs/heads/${target.branch} on the remote "${target.remote}" for everyone who uses it. It cannot be undone from here.`,
+    confirmLabel: `Delete from ${target.remote}`,
+    danger: true,
+  });
+  if (ok) await ctx.op('deleteRemoteBranch', target);
+}
+
+/** Asks which remote to use when there is more than one. */
+async function pickRemote(ctx: Ctx, title: string, confirmLabel: string): Promise<string | null> {
+  const { remotes } = ctx.snap;
+  if (remotes.length === 0) {
+    ctx.toast('This repository has no remotes', 'error');
+    return null;
+  }
+  if (remotes.length === 1) return remotes[0];
+  const a = await ctx.ask({
+    title,
+    fields: [
+      {
+        name: 'remote',
+        label: 'Remote',
+        type: 'select',
+        value: remotes.includes('origin') ? 'origin' : remotes[0],
+        options: remotes.map((r) => ({ value: r, label: r })),
+      },
+    ],
+    confirmLabel,
+  });
+  return a ? String(a.remote) : null;
+}
+
+export async function pushTag(ctx: Ctx, ref: RefInfo) {
+  const remote = await pickRemote(ctx, `Push tag ${ref.short}`, 'Push tag');
+  if (remote) await ctx.op('pushTag', { remote, tag: ref.short });
+}
+
+export async function deleteRemoteTag(ctx: Ctx, ref: RefInfo) {
+  const remote = await pickRemote(ctx, `Delete tag ${ref.short} from a remote`, 'Next');
+  if (!remote) return;
+  const ok = await ctx.ask({
+    title: `Delete tag ${ref.short} from ${remote}?`,
+    message: `This deletes refs/tags/${ref.short} on the remote "${remote}" for everyone who uses it. Your local tag is kept.`,
+    confirmLabel: `Delete from ${remote}`,
+    danger: true,
+  });
+  if (ok) await ctx.op('deleteRemoteTag', { remote, tag: ref.short });
+}
+
+export async function setUpstream(ctx: Ctx, ref: RefInfo) {
+  const candidates = ctx.snap.refs.filter((r) => r.kind === 'remote');
+  if (!candidates.length) {
+    ctx.toast('There are no remote branches to track. Fetch or push first.', 'error');
+    return;
+  }
+  const same = candidates.find((r) => remoteBranch(r)?.branch === ref.short);
+  const current = candidates.find((r) => r.short === ref.upstream);
+  const a = await ctx.ask({
+    title: `Set upstream of ${ref.short}`,
+    message: 'Pull and push on this branch will use the branch you choose, and ahead/behind counts compare with it.',
+    fields: [
+      {
+        name: 'upstream',
+        label: 'Upstream branch',
+        type: 'select',
+        value: (current ?? same ?? candidates[0]).name,
+        options: candidates.map((r) => ({ value: r.name, label: r.short })),
+      },
+    ],
+    confirmLabel: 'Set upstream',
+  });
+  if (a) await ctx.op('setUpstream', { branch: ref.short, upstream: a.upstream });
+}
+
+export function remoteMenu(ctx: Ctx, remote: string): MenuItem[] {
+  return [
+    { label: `Fetch ${remote}`, onClick: () => ctx.op('fetchRemote', { remote }) },
+    sep,
+    { label: 'Edit URL…', onClick: () => editRemoteUrl(ctx, remote) },
+    { label: 'Rename…', onClick: () => renameRemote(ctx, remote) },
+    { label: 'Remove…', danger: true, onClick: () => removeRemote(ctx, remote) },
+    sep,
+    { label: 'Copy name', onClick: () => ctx.copy(remote, 'Name') },
+  ];
+}
+
 export function reveal(ctx: Ctx, path: string) {
   core('reveal', { path }).catch((e) => ctx.toast(String(e.message ?? e), 'error'));
 }
@@ -277,14 +428,40 @@ export function branchMenu(ctx: Ctx, ref: RefInfo): MenuItem[] {
     items.push(
       { label: 'Rename…', onClick: () => renameBranch(ctx, ref) },
       { label: 'Delete…', danger: true, disabled: ref.current, onClick: () => deleteBranch(ctx, ref) },
+      sep,
+      { label: ref.upstream ? `Change upstream (${ref.upstream})…` : 'Set upstream…', onClick: () => setUpstream(ctx, ref) },
     );
+    if (ref.upstream) {
+      items.push({ label: 'Unset upstream', onClick: () => ctx.op('unsetUpstream', { branch: ref.short }) });
+    }
+  }
+  const target = remoteBranch(ref);
+  if (target) {
+    const branch = ctx.snap.refs.find((r) => r.current);
+    if (branch && branch.upstream !== ref.short) {
+      items.push({
+        label: `Set as upstream of ${branch.short}`,
+        onClick: () => ctx.op('setUpstream', { branch: branch.short, upstream: ref.name }),
+      });
+    }
+    items.push({
+      label: `Delete ${target.branch} from ${target.remote}…`,
+      danger: true,
+      onClick: () => deleteRemoteBranch(ctx, ref),
+    });
   }
   if (ref.kind === 'tag') {
-    items.push({
-      label: 'Delete tag',
-      danger: true,
-      onClick: () => ctx.op('deleteTag', { name: ref.short }),
-    });
+    const one = ctx.snap.remotes.length === 1 ? ctx.snap.remotes[0] : null;
+    items.push(
+      { label: one ? `Push tag to ${one}` : 'Push tag…', disabled: !ctx.snap.remotes.length, onClick: () => pushTag(ctx, ref) },
+      { label: 'Delete tag', danger: true, onClick: () => ctx.op('deleteTag', { name: ref.short }) },
+      {
+        label: one ? `Delete tag from ${one}…` : 'Delete tag from a remote…',
+        danger: true,
+        disabled: !ctx.snap.remotes.length,
+        onClick: () => deleteRemoteTag(ctx, ref),
+      },
+    );
   }
   items.push(sep, { label: 'Copy name', onClick: () => ctx.copy(ref.short, 'Name') });
   return items;

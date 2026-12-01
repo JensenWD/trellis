@@ -2,7 +2,17 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Archive, Check, ChevronDown, ChevronRight, Cloud, FolderTree, GitBranch, Plus, Tag } from 'lucide-react';
-import { addWorktree, branchMenu, checkoutRef, createBranch, stashChanges, stashMenu, worktreeMenu } from './actions.ts';
+import {
+  addRemote,
+  addWorktree,
+  branchMenu,
+  checkoutRef,
+  createBranch,
+  remoteMenu,
+  stashChanges,
+  stashMenu,
+  worktreeMenu,
+} from './actions.ts';
 import type { RefInfo } from './types.ts';
 import { baseName, useApp } from './ui.tsx';
 
@@ -107,13 +117,20 @@ export function Sidebar() {
         <Section title="Local" count={heads.length} onAdd={() => void createBranch(ctx)} addLabel="Create branch">
           <Limited items={heads}>{(r) => <RefItem key={r.name} r={r} />}</Limited>
         </Section>
-        <Section title="Remote" count={remoteRefs.length}>
+        <Section title="Remote" count={remoteRefs.length} onAdd={() => void addRemote(ctx)} addLabel="Add remote">
           {snap.remotes.map((remote) => {
             const items = remoteRefs.filter((r) => r.remote === remote);
-            if (!items.length) return null;
+            if (!items.length && q && !match(remote)) return null;
             return (
               <div key={remote}>
-                <div className="side-group">{remote}</div>
+                <button
+                  className="side-group"
+                  title={`${remote}: right-click to fetch, edit, rename or remove`}
+                  onContextMenu={(e) => ctx.menu(e, remoteMenu(ctx, remote))}
+                  onClick={(e) => ctx.menu(e, remoteMenu(ctx, remote))}
+                >
+                  {remote}
+                </button>
                 <Limited items={items}>
                   {(r) => <RefItem key={r.name} r={r} label={r.short.slice(remote.length + 1)} />}
                 </Limited>

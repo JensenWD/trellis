@@ -195,6 +195,30 @@ fn list<'a>(p: &'a Value, key: &str) -> Vec<&'a str> {
         .unwrap_or_default()
 }
 
+/// A configured remote, by exact name. Git accepts a URL or a path wherever
+/// a remote name goes, so anything else is refused.
+fn remote_name(root: &Path, name: &str) -> Result<String, String> {
+    let name = safe(name)?;
+    if read::remotes(root).iter().any(|r| r == name) {
+        Ok(name.to_string())
+    } else {
+        Err(format!("There is no remote named {name}"))
+    }
+}
+
+/// A well-formed full ref name (`refs/heads/x`, `refs/tags/y`).
+fn full_ref(root: &Path, prefix: &str, name: &str) -> Result<String, String> {
+    let full = format!("{prefix}{}", safe(name)?);
+    git::read(root, &["check-ref-format", &full]).map_err(|_| format!("\"{name}\" is not a valid name"))?;
+    Ok(full)
+}
+
+fn local_branch(root: &Path, name: &str) -> Result<String, String> {
+    let full = full_ref(root, "refs/heads/", name)?;
+    rev(root, &full).ok_or_else(|| format!("Branch {name} does not exist"))?;
+    Ok(name.to_string())
+}
+
 fn with_paths<'a>(head: &[&'a str], paths: &[&'a str]) -> Vec<&'a str> {
     let mut args = head.to_vec();
     args.push("--");
@@ -515,6 +539,85 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             }
             git::network(root, &args)?;
             message = Some(format!("Pushed {branch}"));
+            None
+        }
+
+        // Remote management. Refs on a remote are always named in full
+        // (`refs/heads/x`, `refs/tags/x`) so a branch and a tag that share a
+        // name can never be confused.
+        "remoteAdd" => {
+            let name = safe(text(p, "name")?)?;
+            let url = safe(text(p, "url")?)?;
+            if read::remotes(root).iter().any(|r| r == name) {
+                return Err(format!("A remote named {name} already exists"));
+            }
+            git::write(root, &["remote", "add", name, url])?;
+            message = Some(format!("Added remote {name}"));
+            None
+        }
+        "remoteRename" => {
+            let name = remote_name(root, text(p, "name")?)?;
+            let to = safe(text(p, "to")?)?;
+            git::write(root, &["remote", "rename", &name, to])?;
+            None
+        }
+        "remoteRemove" => {
+            let name = remote_name(root, text(p, "name")?)?;
+            git::write(root, &["remote", "remove", &name])?;
+            message = Some(format!("Removed remote {name}"));
+            None
+        }
+        "remoteSetUrl" => {
+            let name = remote_name(root, text(p, "name")?)?;
+            let url = safe(text(p, "url")?)?;
+            git::write(root, &["remote", "set-url", &name, url])?;
+            None
+        }
+        "fetchRemote" => {
+            let name = remote_name(root, text(p, "remote")?)?;
+            git::network(root, &["fetch", "--prune", &name])?;
+            message = Some(format!("Fetched {name}"));
+            None
+        }
+        "setUpstream" => {
+            let branch = local_branch(root, text(p, "branch")?)?;
+            let upstream = safe(text(p, "upstream")?)?;
+            let known = (upstream.starts_with("refs/remotes/") || upstream.starts_with("refs/heads/"))
+                && rev(root, upstream).is_some();
+            if !known {
+                return Err(format!("{upstream} is not a branch"));
+            }
+            git::write(root, &["branch", &format!("--set-upstream-to={upstream}"), "--", &branch])?;
+            None
+        }
+        "unsetUpstream" => {
+            let branch = local_branch(root, text(p, "branch")?)?;
+            git::write(root, &["branch", "--unset-upstream", "--", &branch])?;
+            None
+        }
+        "pushTag" => {
+            let remote = remote_name(root, text(p, "remote")?)?;
+            let tag = text(p, "tag")?;
+            let full = full_ref(root, "refs/tags/", tag)?;
+            rev(root, &full).ok_or_else(|| format!("Tag {tag} does not exist"))?;
+            git::network(root, &["push", &remote, &format!("{full}:{full}")])?;
+            message = Some(format!("Pushed tag {tag} to {remote}"));
+            None
+        }
+        "deleteRemoteBranch" => {
+            let remote = remote_name(root, text(p, "remote")?)?;
+            let branch = text(p, "branch")?;
+            let full = full_ref(root, "refs/heads/", branch)?;
+            git::network(root, &["push", &remote, &format!(":{full}")])?;
+            message = Some(format!("Deleted branch {branch} from {remote}"));
+            None
+        }
+        "deleteRemoteTag" => {
+            let remote = remote_name(root, text(p, "remote")?)?;
+            let tag = text(p, "tag")?;
+            let full = full_ref(root, "refs/tags/", tag)?;
+            git::network(root, &["push", &remote, &format!(":{full}")])?;
+            message = Some(format!("Deleted tag {tag} from {remote}"));
             None
         }
 

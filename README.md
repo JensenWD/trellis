@@ -6,6 +6,7 @@ A fast, native visual Git client. Rust core, Tauri shell, a small React UI for t
 - **Tabs** — keep several repositories open at once; tabs are restored on launch and load on first view. ⌘T opens, ⌘1–9 jumps, Ctrl+Tab cycles, middle-click closes.
 - **Sidebar** — local branches (with ahead/behind counts), remotes, tags, stashes and worktrees, including which branch is checked out in which worktree.
 - **Toolbar** — Undo, Redo, Fetch, Pull (fast-forward / fast-forward only / rebase), Push (and force-with-lease), Branch, Stash, Pop.
+- **Remotes** — add, rename and remove remotes, edit their URLs and fetch one at a time (click or right-click a remote's name in the sidebar). Set or unset a branch's upstream, push a tag, and delete a branch or tag on a remote; every remote delete asks first and names the remote and the ref. Refs on a remote are always addressed in full (`refs/heads/…`, `refs/tags/…`), so a branch and a tag with the same name are never confused.
 - **Working tree** — stage, unstage and discard files, view diffs, commit or amend.
 - **Diffs** — inline or side by side (remembered), syntax highlighting chosen by file extension, and word-level highlights where a removed line is paired with an added one. The highlighter loads the first time a diff opens, so it never slows the first paint; very long lines and very large diffs are shown plain. File content is always displayed as text.
 - **Hunk and line staging** — in a working-tree diff, stage, unstage or discard one hunk at a time, or pick single lines by clicking their line numbers (shift-click or drag for a range) and act on just those. Discards ask first and cannot be undone. Untracked, renamed and conflicted files are staged as a whole; new and deleted files by whole hunk.
@@ -61,7 +62,8 @@ Two rules keep this safe:
 - **Undo never discards uncommitted work.** `reset --keep` refuses to run over local edits, so the undo fails with a message instead.
 - **The journal never guesses.** If the repository changed outside Trellis since the action (HEAD is somewhere else), the undo is refused and the history is cleared.
 
-Push, stash pop/apply, file discards and worktree changes are not undoable. Undoing a pull or a commit you already pushed only moves your local branch.
+Push, remote changes (adding, removing or deleting on a remote), stash pop/apply, file discards,
+conflict resolutions and worktree changes are not undoable. Undoing a pull or a commit you already pushed only moves your local branch.
 
 ## Layout
 

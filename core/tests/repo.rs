@@ -918,3 +918,91 @@ fn file_history_follows_renames_and_blame_attributes_lines() {
     assert!(read::file_history(&f.work, "guide.md", Some("-p"), 10).is_err());
     assert!(read::file_history(&f.work, "/etc/hosts", None, 10).is_err());
 }
+
+// ---- remotes -----------------------------------------------------------------
+
+fn remote_refs(origin: &Path) -> Vec<String> {
+    git::read(origin, &["for-each-ref", "--format=%(refname)"]).unwrap().lines().map(str::to_string).collect()
+}
+
+#[test]
+fn remotes_are_added_renamed_fetched_and_removed() {
+    let f = Fixture::new();
+    let origin = f.dir.join("origin.git");
+    let url = origin.to_str().unwrap();
+
+    // A remote whose name contains a slash: its refs must still be attributed
+    // to it, not to a remote called "team".
+    f.ok("remoteAdd", json!({ "name": "team/one", "url": url }));
+    assert!(f.op("remoteAdd", json!({ "name": "team/one", "url": url })).is_err(), "duplicate");
+    f.ok("fetchRemote", json!({ "remote": "team/one" }));
+    let s = f.snap();
+    assert_eq!(s.remotes, vec!["origin", "team/one"]);
+    let mirrored = find(&s, "team/one/feature/login");
+    assert_eq!(mirrored.remote.as_deref(), Some("team/one"));
+    let info = dispatch("remotes", &json!({ "root": f.work })).unwrap();
+    assert_eq!(info[1], json!({ "name": "team/one", "fetchUrl": url, "pushUrl": url }));
+
+    f.ok("remoteRename", json!({ "name": "team/one", "to": "mirror" }));
+    assert!(exists(&f.work, "refs/remotes/mirror/main"));
+    let elsewhere = f.dir.join("other");
+    f.ok("remoteSetUrl", json!({ "name": "mirror", "url": elsewhere }));
+    assert_eq!(git::try_read(&f.work, &["remote", "get-url", "mirror"]).unwrap(), elsewhere.to_str().unwrap());
+    f.ok("remoteRemove", json!({ "name": "mirror" }));
+    assert_eq!(f.snap().remotes, vec!["origin"]);
+    assert!(!exists(&f.work, "refs/remotes/mirror/main"));
+
+    // Only configured remotes, by exact name: never a URL, a path or an option.
+    for bad in ["mirror", url, "../origin.git", "--upload-pack=touch x", "orig"] {
+        assert!(f.op("fetchRemote", json!({ "remote": bad })).is_err(), "{bad}");
+        assert!(f.op("remoteRemove", json!({ "name": bad })).is_err(), "{bad}");
+    }
+    assert!(f.op("remoteAdd", json!({ "name": "x", "url": "--upload-pack=touch x" })).is_err());
+
+    // Upstream of a local branch.
+    f.ok("setUpstream", json!({ "branch": "feature/search", "upstream": "refs/remotes/origin/main" }));
+    assert_eq!(find(&f.snap(), "feature/search").upstream.as_deref(), Some("origin/main"));
+    f.ok("unsetUpstream", json!({ "branch": "feature/search" }));
+    assert!(find(&f.snap(), "feature/search").upstream.is_none());
+    assert!(f.op("setUpstream", json!({ "branch": "feature/search", "upstream": "refs/remotes/origin/nope" })).is_err());
+    assert!(f.op("setUpstream", json!({ "branch": "nope", "upstream": "refs/remotes/origin/main" })).is_err());
+}
+
+#[test]
+fn remote_branches_and_tags_with_the_same_name_are_never_confused() {
+    let f = Fixture::new();
+    let origin = f.dir.join("origin.git");
+    // A local tag named exactly like a branch that exists on the remote.
+    git::write(&f.work, &["tag", "feature/login", "main"]).unwrap();
+    assert!(remote_refs(&origin).contains(&"refs/heads/feature/login".to_string()));
+
+    f.ok("pushTag", json!({ "remote": "origin", "tag": "feature/login" }));
+    let refs = remote_refs(&origin);
+    assert!(refs.contains(&"refs/tags/feature/login".to_string()) && refs.contains(&"refs/heads/feature/login".to_string()));
+
+    // Deleting the tag leaves the branch.
+    f.ok("deleteRemoteTag", json!({ "remote": "origin", "tag": "feature/login" }));
+    let refs = remote_refs(&origin);
+    assert!(!refs.contains(&"refs/tags/feature/login".to_string()));
+    assert!(refs.contains(&"refs/heads/feature/login".to_string()));
+
+    // Deleting the branch leaves the tag, and drops the remote-tracking ref.
+    f.ok("pushTag", json!({ "remote": "origin", "tag": "feature/login" }));
+    f.ok("deleteRemoteBranch", json!({ "remote": "origin", "branch": "feature/login" }));
+    let refs = remote_refs(&origin);
+    assert!(!refs.contains(&"refs/heads/feature/login".to_string()));
+    assert!(refs.contains(&"refs/tags/feature/login".to_string()));
+    assert!(!exists(&f.work, "refs/remotes/origin/feature/login"));
+    assert!(exists(&f.work, "refs/heads/feature/login"), "the local branch is untouched");
+
+    // Refused before anything reaches the network.
+    let elsewhere = f.dir.join("elsewhere.git");
+    git::write(&f.dir, &["init", "-q", "--bare", "-b", "main", elsewhere.to_str().unwrap()]).unwrap();
+    assert!(f.op("pushTag", json!({ "remote": elsewhere, "tag": "v0.1.0" })).is_err());
+    assert!(f.op("pushTag", json!({ "remote": "origin", "tag": "v9.9.9" })).is_err(), "unknown tag");
+    assert!(f.op("deleteRemoteBranch", json!({ "remote": "origin", "branch": "--force" })).is_err());
+    assert!(f.op("deleteRemoteBranch", json!({ "remote": "origin", "branch": "a..b" })).is_err());
+    assert!(f.op("deleteRemoteTag", json!({ "remote": "origin", "tag": "v0.1.0:refs/heads/main" })).is_err());
+    assert!(remote_refs(&elsewhere).is_empty());
+    assert!(remote_refs(&origin).contains(&"refs/heads/main".to_string()));
+}
