@@ -7,6 +7,7 @@ A fast, native visual Git client. Rust core, Tauri shell, a small React UI for t
 - **Sidebar** — local branches (with ahead/behind counts), remotes, tags, stashes and worktrees, including which branch is checked out in which worktree.
 - **Toolbar** — Undo, Redo, Fetch, Pull (fast-forward / fast-forward only / rebase), Push (and force-with-lease), Branch, Stash, Pop.
 - **Working tree** — stage, unstage and discard files, view diffs, commit or amend.
+- **Hunk and line staging** — in a working-tree diff, stage, unstage or discard one hunk at a time, or pick single lines by clicking their line numbers (shift-click or drag for a range) and act on just those. Discards ask first and cannot be undone. Untracked, renamed and conflicted files are staged as a whole; new and deleted files by whole hunk.
 - **Commit actions** (right-click) — checkout, branch, tag, cherry-pick, revert, reset soft/mixed/hard, merge, rebase.
 - **Worktrees** — add, remove, prune, and double-click to switch the window to another worktree.
 - **In-progress merges / rebases** — a banner with Continue and Abort; conflicted files are marked in the file list.

@@ -262,10 +262,10 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             let file = patch::parse(&diff);
             let index = p.get("hunk").and_then(Value::as_u64).ok_or("Missing \"hunk\"")? as usize;
             // The UI names the hunk it was looking at; refuse if the file moved on.
+            // Parameters arrive trimmed, so compare the trimmed header.
             let seen = text(p, "header")?;
-            if file.hunks.get(index).map(|h| String::from_utf8_lossy(&h.header).into_owned()).as_deref()
-                != Some(seen)
-            {
+            let header = file.hunks.get(index).map(|h| String::from_utf8_lossy(&h.header).trim().to_string());
+            if header.as_deref() != Some(seen) {
                 return Err("The file changed since this diff was shown. Reopen it and try again.".into());
             }
             let lines: Option<Vec<usize>> = p.get("lines").and_then(Value::as_array).map(|a| {
