@@ -379,10 +379,10 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             let label = files_label("Discard changes to", &paths);
             let entry = file_entry(root, &paths, label.clone(), None, || {
                 if !tracked.is_empty() {
-                    git::write(root, &with_paths(&["--literal-pathspecs", "restore", "--worktree"], &tracked))?;
+                    git::write(root, &with_paths(&["restore", "--worktree"], &tracked))?;
                 }
                 if !untracked.is_empty() {
-                    git::write(root, &with_paths(&["--literal-pathspecs", "clean", "-f", "-q"], &untracked))?;
+                    git::write(root, &with_paths(&["clean", "-f", "-q"], &untracked))?;
                 }
                 Ok(())
             })?;
