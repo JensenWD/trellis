@@ -80,12 +80,15 @@ function ToolButton({
 
 export function RepoView({
   path,
+  alias,
   active,
   shell,
   onLoaded,
   onFailed,
 }: {
   path: string;
+  /** The tab's custom name, shown in place of the repository's folder name. */
+  alias?: string;
   active: boolean;
   shell: Shell;
   onLoaded: (info: RepoInfo) => void;
@@ -378,7 +381,7 @@ export function RepoView({
           <button className="repo-btn" data-tip={snap.repo.root} onClick={(e) => shell.repoMenu(e, snap.repo.root)}>
             <span className="repo-label">Repository</span>
             <span className="repo-name">
-              {snap.repo.name} <ChevronDown size={13} />
+              {alias ?? snap.repo.name} <ChevronDown size={13} />
             </span>
           </button>
           <div className="repo-btn static" data-tip={snap.upstream ? `Tracking ${snap.upstream}` : 'No upstream branch'}>

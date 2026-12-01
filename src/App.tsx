@@ -1,6 +1,6 @@
 // The window shell: repository tabs, the welcome screen and app-wide overlays.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { MouseEvent } from 'react';
+import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { FolderGit2, FolderOpen, Plus, X } from 'lucide-react';
 import { initialRepo, pickDirectory } from './api.ts';
 import { RepoView } from './RepoView.tsx';
@@ -11,6 +11,10 @@ import type { Answers, AskConfig, MenuItem, Toast } from './ui.tsx';
 
 const RECENT_KEY = 'trellis.recent';
 const TABS_KEY = 'trellis.tabs';
+/** Custom tab names: `{ [canonical repository root]: name }`. */
+const ALIASES_KEY = 'trellis.aliases';
+/** How far (px) a press must move before it drags a tab rather than clicks it. */
+const DRAG_THRESHOLD = 4;
 
 interface Tab {
   id: number;
@@ -40,6 +44,66 @@ const strings = (value: unknown): string[] =>
 
 const normalize = (path: string) => (path.length > 1 ? path.replace(/\/+$/, '') : path);
 
+function readAliases(): Record<string, string> {
+  const value = readJson<unknown>(ALIASES_KEY, {});
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].trim() !== ''),
+  );
+}
+
+const aliasOf = (aliases: Record<string, string>, path: string): string | undefined =>
+  Object.hasOwn(aliases, path) ? aliases[path] : undefined;
+
+/**
+ * The inline tab-name editor: Enter or leaving it saves, Escape cancels.
+ * `refocus`: opened from the keyboard, so Enter / Escape go back to the tab.
+ */
+function RenameInput({
+  initial,
+  refocus,
+  onDone,
+}: {
+  initial: string;
+  refocus: boolean;
+  onDone: (value: string | null) => void;
+}) {
+  const done = useRef(false);
+  const finish = (value: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(value);
+  };
+  // Keep keys, clicks and presses inside the editor away from the tab (which
+  // would activate, close, drag or re-edit it) and the app's shortcuts.
+  const stop = (e: { stopPropagation(): void }) => e.stopPropagation();
+  return (
+    <input
+      className="tab-rename"
+      aria-label="Tab name"
+      defaultValue={initial}
+      autoFocus
+      spellCheck={false}
+      autoComplete="off"
+      onFocus={(e) => e.currentTarget.select()}
+      onBlur={(e) => finish(e.currentTarget.value)}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key !== 'Enter' && e.key !== 'Escape') return;
+        e.preventDefault();
+        finish(e.key === 'Enter' ? e.currentTarget.value : null);
+        // The blur this causes is ignored.
+        if (refocus) e.currentTarget.closest<HTMLElement>('[role="tab"]')?.focus();
+      }}
+      onClick={stop}
+      onDoubleClick={stop}
+      onAuxClick={stop}
+      onPointerDown={stop}
+      onContextMenu={stop}
+    />
+  );
+}
+
 export function App() {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
@@ -48,6 +112,14 @@ export function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [dialog, setDialog] = useState<{ config: AskConfig; resolve: (a: Answers | null) => void } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const [aliases, setAliases] = useState<Record<string, string>>(readAliases);
+  /** The tab whose name is being edited inline, and whether that began from the keyboard. */
+  const [editing, setEditing] = useState<{ id: number; keyboard: boolean } | null>(null);
+  /** A tab being dragged, and the gap (0…tabs.length) it would drop into; null: where it is. */
+  const [drag, setDrag] = useState<{ id: number; slot: number | null } | null>(null);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  /** Set for the click that ends a drag, so dropping a tab doesn't also select it. */
+  const swallowClick = useRef(false);
 
   const tabsRef = useRef<Tab[]>([]);
   tabsRef.current = tabs;
@@ -95,6 +167,29 @@ export function App() {
     if (activeRef.current === id) setActiveId((next[index] ?? next[index - 1])?.id ?? null);
   }, []);
 
+  /** Moves a tab to `index` in the tab order (which is also the saved order). */
+  const placeTab = useCallback((id: number, index: number) => {
+    const list = [...tabsRef.current];
+    const from = list.findIndex((t) => t.id === id);
+    const to = Math.max(0, Math.min(list.length - 1, index));
+    if (from < 0 || from === to) return;
+    list.splice(to, 0, ...list.splice(from, 1));
+    tabsRef.current = list;
+    setTabs(list);
+  }, []);
+
+  /** Sets (or, with an empty name, removes) the custom name of a repository. */
+  const setAlias = useCallback((path: string, name: string | null) => {
+    setAliases((map) => {
+      const next = { ...map };
+      const clean = name?.trim();
+      if (clean) next[path] = clean;
+      else delete next[path];
+      writeJson(ALIASES_KEY, next);
+      return next;
+    });
+  }, []);
+
   /** A tab finished loading: record the canonical path, merging duplicates. */
   const loaded = useCallback(
     (id: number, info: RepoInfo) => {
@@ -104,6 +199,17 @@ export function App() {
         closeTab(id);
         setActiveId(twin.id);
         return;
+      }
+      // A name given before the tab knew its canonical root moves to that root.
+      const before = tabsRef.current.find((t) => t.id === id)?.path;
+      if (before && before !== info.root) {
+        setAliases((map) => {
+          if (!Object.hasOwn(map, before) || Object.hasOwn(map, info.root)) return map;
+          const { [before]: alias, ...rest } = map;
+          const next = { ...rest, [info.root]: alias };
+          writeJson(ALIASES_KEY, next);
+          return next;
+        });
       }
       tabsRef.current = tabsRef.current.map((t) => (t.id === id ? { ...t, path: info.root, name: info.name } : t));
       setTabs(tabsRef.current);
@@ -128,10 +234,10 @@ export function App() {
       showMenu(e, [
         { label: 'Open repository in new tab…', onClick: () => void chooseRepo() },
         ...(others.length ? [{ separator: true }] : []),
-        ...others.map((p) => ({ label: `${baseName(p)}  —  ${p}`, onClick: () => void openRepo(p) })),
+        ...others.map((p) => ({ label: `${aliasOf(aliases, p) ?? baseName(p)}  —  ${p}`, onClick: () => void openRepo(p) })),
       ]);
     },
-    [recent, showMenu, chooseRepo, openRepo],
+    [recent, aliases, showMenu, chooseRepo, openRepo],
   );
 
   // Startup: restore the previous session's tabs, plus any repository given
@@ -192,58 +298,194 @@ export function App() {
     if (activeId !== null && !visited.has(activeId)) setVisited(new Set(visited).add(activeId));
   }, [activeId, visited]);
 
-  // Two tabs can share a folder name; show the parent folder to tell them apart.
+  // A tab's custom name is shown as given. Two tabs without one can share a
+  // folder name; show the parent folder to tell them apart.
   const label = (tab: Tab) =>
-    tabs.some((t) => t.id !== tab.id && t.name === tab.name)
+    aliasOf(aliases, tab.path) ??
+    (tabs.some((t) => t.id !== tab.id && t.name === tab.name && !aliasOf(aliases, t.path))
       ? `${tab.name} — ${baseName(tab.path.slice(0, tab.path.lastIndexOf('/')))}`
-      : tab.name;
+      : tab.name);
+
+  const moveBy = (id: number, delta: number) => {
+    const at = tabsRef.current.findIndex((t) => t.id === id);
+    if (at >= 0) placeTab(id, at + delta);
+  };
+
+  /** Saves what the inline editor of tab `id` ended with (null: cancelled). */
+  const renamed = (id: number, value: string | null) => {
+    setEditing(null);
+    // Looked up now: the tab's path becomes its canonical root once it loads.
+    const tab = tabsRef.current.find((t) => t.id === id);
+    if (value === null || !tab) return;
+    const name = value.trim();
+    setAlias(tab.path, name === tab.name ? null : name);
+  };
+
+  // Reordering: a press that moves a few pixels sideways drags the tab (until
+  // then it is still a click, double-click or middle-click). The tab captures
+  // the pointer and dims, a bar marks the gap it would drop into, and the order
+  // changes only on release, so nothing moves under the pointer mid-drag.
+  const startDrag = (e: ReactPointerEvent<HTMLDivElement>, id: number) => {
+    if (e.button !== 0 || tabsRef.current.length < 2) return;
+    if (e.target instanceof Element && e.target.closest('button, input')) return;
+    const el = e.currentTarget;
+    const { pointerId } = e;
+    const startX = e.clientX;
+    let started = false;
+    let cancelled = false;
+    let slot: number | null = null;
+    const index = () => tabsRef.current.findIndex((t) => t.id === id);
+    // The gap (0…tabs.length) nearest the pointer, or null where the tab already is.
+    const slotAt = (x: number) => {
+      let gap = 0;
+      for (const t of barRef.current?.querySelectorAll('[role="tab"]') ?? []) {
+        const r = t.getBoundingClientRect();
+        if (x > r.left + r.width / 2) gap++;
+      }
+      const at = index();
+      return gap === at || gap === at + 1 ? null : gap;
+    };
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId || cancelled) return;
+      const first = !started;
+      if (first) {
+        if (Math.abs(ev.clientX - startX) < DRAG_THRESHOLD) return;
+        started = true;
+        try {
+          el.setPointerCapture(pointerId);
+        } catch {
+          /* the pointer is already gone */
+        }
+        // Capture lost without a release (the window lost focus, the tab
+        // closed): give up. A normal release detaches this first.
+        el.addEventListener('lostpointercapture', end);
+      }
+      // Near either end of a tab bar too narrow for its tabs, scroll it along.
+      const bar = barRef.current;
+      if (bar && bar.scrollWidth > bar.clientWidth) {
+        const box = bar.getBoundingClientRect();
+        if (ev.clientX < box.left + 32) bar.scrollLeft -= 12;
+        else if (ev.clientX > box.right - 32) bar.scrollLeft += 12;
+      }
+      const next = slotAt(ev.clientX);
+      if (first || next !== slot) {
+        slot = next;
+        setDrag({ id, slot });
+      }
+    };
+    const end = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      window.removeEventListener('keydown', key, true);
+      el.removeEventListener('lostpointercapture', end);
+      if (!started) return;
+      setDrag(null);
+      swallowClick.current = true;
+      window.setTimeout(() => (swallowClick.current = false));
+      if (cancelled || ev.type !== 'pointerup' || slot === null) return;
+      placeTab(id, slot > index() ? slot - 1 : slot);
+    };
+    // Escape puts the tab back; the release that follows is then ignored.
+    const key = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape' || !started || cancelled) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      cancelled = true;
+      setDrag(null);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    window.addEventListener('keydown', key, true);
+  };
 
   return (
     <div className="shell">
       {tabs.length > 0 && (
-        <div className="tabs" role="tablist" aria-label="Open repositories">
-          {tabs.map((tab) => (
-            <div
-              key={tab.id}
-              role="tab"
-              tabIndex={0}
-              aria-selected={tab.id === activeId}
-              className={`tab ${tab.id === activeId ? 'active' : ''}`}
-              data-tip={tab.path}
-              onClick={() => setActiveId(tab.id)}
-              onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setActiveId(tab.id)}
-              onAuxClick={(e) => e.button === 1 && closeTab(tab.id)}
-              onContextMenu={(e) =>
-                showMenu(e, [
-                  { label: 'Close tab', onClick: () => closeTab(tab.id) },
-                  {
-                    label: 'Close other tabs',
-                    disabled: tabs.length < 2,
-                    onClick: () => tabs.filter((t) => t.id !== tab.id).forEach((t) => closeTab(t.id)),
-                  },
-                  { separator: true },
-                  {
-                    label: 'Copy path',
-                    onClick: () => void navigator.clipboard.writeText(tab.path).then(() => toast('Path copied')),
-                  },
-                ])
-              }
-            >
-              <FolderGit2 size={14} />
-              <span className="tab-name">{label(tab)}</span>
-              <button
-                className="icon-btn tab-close"
-                aria-label={`Close ${tab.name}`}
-                data-tip="Close tab"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeTab(tab.id);
+        <div
+          ref={barRef}
+          className={`tabs ${drag ? 'reordering' : ''}`}
+          role="tablist"
+          aria-label="Open repositories"
+        >
+          {tabs.map((tab, index) => {
+            const alias = aliasOf(aliases, tab.path);
+            const name = label(tab);
+            const classes = [
+              'tab',
+              tab.id === activeId && 'active',
+              drag?.id === tab.id && 'dragging',
+              drag?.slot === index && 'drop-before',
+              drag?.slot === tabs.length && index === tabs.length - 1 && 'drop-after',
+            ];
+            return (
+              <div
+                key={tab.id}
+                role="tab"
+                tabIndex={0}
+                aria-selected={tab.id === activeId}
+                className={classes.filter(Boolean).join(' ')}
+                data-tip={alias ? `${alias}\n${tab.path}` : tab.path}
+                onPointerDown={(e) => startDrag(e, tab.id)}
+                onClick={() => !swallowClick.current && setActiveId(tab.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') setActiveId(tab.id);
+                  else if (e.key === 'F2') {
+                    e.preventDefault();
+                    setEditing({ id: tab.id, keyboard: true });
+                  }
                 }}
+                onAuxClick={(e) => e.button === 1 && closeTab(tab.id)}
+                onContextMenu={(e) =>
+                  showMenu(e, [
+                    { label: 'Close tab', onClick: () => closeTab(tab.id) },
+                    {
+                      label: 'Close other tabs',
+                      disabled: tabs.length < 2,
+                      onClick: () => tabs.filter((t) => t.id !== tab.id).forEach((t) => closeTab(t.id)),
+                    },
+                    { separator: true },
+                    { label: 'Rename tab…', onClick: () => setEditing({ id: tab.id, keyboard: false }) },
+                    ...(alias ? [{ label: 'Reset name', onClick: () => renamed(tab.id, '') }] : []),
+                    { separator: true },
+                    { label: 'Move tab left', disabled: index === 0, onClick: () => moveBy(tab.id, -1) },
+                    { label: 'Move tab right', disabled: index === tabs.length - 1, onClick: () => moveBy(tab.id, 1) },
+                    { separator: true },
+                    {
+                      label: 'Copy path',
+                      onClick: () => void navigator.clipboard.writeText(tab.path).then(() => toast('Path copied')),
+                    },
+                  ])
+                }
               >
-                <X size={13} />
-              </button>
-            </div>
-          ))}
+                <FolderGit2 size={14} />
+                {editing?.id === tab.id ? (
+                  <RenameInput
+                    initial={alias ?? tab.name}
+                    refocus={editing.keyboard}
+                    onDone={(value) => renamed(tab.id, value)}
+                  />
+                ) : (
+                  <span className="tab-name" onDoubleClick={() => setEditing({ id: tab.id, keyboard: false })}>
+                    {name}
+                  </span>
+                )}
+                <button
+                  className="icon-btn tab-close"
+                  aria-label={`Close ${name}`}
+                  data-tip="Close tab"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeTab(tab.id);
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            );
+          })}
           <button
             className="icon-btn tab-add"
             aria-label="Open repository in new tab"
@@ -255,12 +497,16 @@ export function App() {
         </div>
       )}
       <div className="views">
-        {tabs
+        {/* In the order the tabs were opened, not the tab order: reordering tabs
+            must not move these (large) views around in the document. */}
+        {[...tabs]
+          .sort((a, b) => a.id - b.id)
           .filter((tab) => visited.has(tab.id) || tab.id === activeId)
           .map((tab) => (
             <RepoView
               key={tab.id}
               path={tab.path}
+              alias={aliasOf(aliases, tab.path)}
               active={tab.id === activeId}
               shell={shell}
               onLoaded={(info) => loaded(tab.id, info)}
@@ -280,7 +526,7 @@ export function App() {
                   <h2>Recent</h2>
                   {recent.map((p) => (
                     <button key={p} className="recent-item" onClick={() => void openRepo(p)}>
-                      <strong>{baseName(p)}</strong>
+                      <strong>{aliasOf(aliases, p) ?? baseName(p)}</strong>
                       <span>{p}</span>
                     </button>
                   ))}

@@ -226,6 +226,7 @@ h2 {
 }
 
 .tab {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -286,6 +287,59 @@ h2 {
   margin-left: 4px;
   width: 26px;
   height: 26px;
+}
+
+/* Reordering by drag: the dragged tab dims and a bar marks the gap it would
+   drop into (the 2px between tabs, or after the last one). */
+.tabs.reordering,
+.tabs.reordering .tab {
+  cursor: grabbing;
+}
+
+.tab.dragging {
+  opacity: 0.45;
+}
+
+.tab.drop-before::before,
+.tab.drop-after::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.tab.drop-before::before {
+  left: -2px;
+}
+
+.tab.drop-after::after {
+  right: -2px;
+}
+
+/* Inline rename, in place of the tab's name. */
+.tab-rename {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  margin-left: -5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  outline-offset: 0;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* The whole name starts selected; keep it readable on the dark field. */
+.tab-rename::selection {
+  background: rgba(94, 234, 212, 0.3);
+  color: var(--text);
 }
 
 .main {
