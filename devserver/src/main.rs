@@ -38,7 +38,18 @@ fn main() {
     let mut open = String::new();
     if let Some(dir) = value_of("--fixture") {
         let dir = PathBuf::from(dir);
-        let _ = std::fs::remove_dir_all(&dir);
+        // Only ever replace a previous fixture; never delete an arbitrary directory.
+        let is_fixture = dir.join("origin.git").is_dir() && dir.join("work").is_dir();
+        let is_empty = std::fs::read_dir(&dir).map(|mut d| d.next().is_none()).unwrap_or(true);
+        if is_fixture {
+            let _ = std::fs::remove_dir_all(&dir);
+        } else if !is_empty {
+            eprintln!(
+                "{} exists and is not a Trellis fixture; choose an empty or new directory.",
+                dir.display()
+            );
+            std::process::exit(1);
+        }
         match trellis_core::fixture::build(&dir) {
             Ok(work) => open = format!("?repo={}", work.display()),
             Err(e) => {
@@ -54,6 +65,25 @@ fn main() {
     for mut request in server.incoming_requests() {
         let url = request.url().split('?').next().unwrap_or("/").to_string();
         if request.method() == &Method::Post && url == "/invoke" {
+            // Only this server's own page may issue commands.
+            let own = [format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")];
+            let foreign = request
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("Origin"))
+                .is_some_and(|h| !own.iter().any(|o| o == h.value.as_str()));
+            // Refuse rebinding (unexpected Host) and simple cross-site form posts
+            // (which cannot send a JSON content type without a preflight).
+            let header_is = |name: &'static str, ok: &dyn Fn(&str) -> bool| {
+                request.headers().iter().find(|h| h.field.equiv(name)).is_some_and(|h| ok(h.value.as_str()))
+            };
+            let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+            let good_host = header_is("Host", &|v| hosts.iter().any(|h| h == v));
+            let json = header_is("Content-Type", &|v| v.starts_with("application/json"));
+            if foreign || !good_host || !json {
+                let _ = request.respond(Response::from_string("Forbidden").with_status_code(403));
+                continue;
+            }
             let mut body = String::new();
             let _ = request.as_reader().read_to_string(&mut body);
             let reply = match serde_json::from_str::<Value>(&body) {
@@ -75,8 +105,9 @@ fn main() {
 
         let rel = url.trim_start_matches('/');
         let rel = if rel.is_empty() { "index.html" } else { rel };
-        let file = dist.join(rel);
-        let inside = !rel.split('/').any(|part| part == "..");
+        // Resolve symlinks and `..`, then require the result to stay inside dist.
+        let file = std::fs::canonicalize(dist.join(rel)).unwrap_or_default();
+        let inside = std::fs::canonicalize(&dist).is_ok_and(|root| file.starts_with(root));
         match std::fs::read(&file) {
             Ok(bytes) if inside => {
                 let response = Response::from_data(bytes)

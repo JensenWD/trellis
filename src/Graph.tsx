@@ -8,7 +8,8 @@ import { formatDate, laneColor, shortSha, useApp } from './ui.tsx';
 
 export const ROW_H = 30;
 const PAD = 14;
-const MAX_LANES = 40;
+const MAX_GRAPH_W = 232;
+const COL = { refs: 168, author: 130, date: 176, sha: 68, subjectMin: 180 };
 const OVERSCAN = 12;
 
 /** Lanes get narrower when a history has many parallel branches. */
@@ -179,7 +180,8 @@ export function Graph({
   const ctx = useApp();
   const scroller = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
-  const [height, setHeight] = useState(600);
+  const [size, setSize] = useState({ w: 900, h: 600 });
+  const height = size.h;
   const [query, setQuery] = useState('');
   const [matchAt, setMatchAt] = useState(0);
   const { rows } = snap;
@@ -215,9 +217,10 @@ export function Graph({
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const observer = new ResizeObserver(() => setHeight(el.clientHeight));
+    const measure = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+    const observer = new ResizeObserver(measure);
     observer.observe(el);
-    setHeight(el.clientHeight);
+    measure();
     return () => observer.disconnect();
   }, []);
 
@@ -244,13 +247,25 @@ export function Graph({
   };
 
   const laneW = laneWidth(snap.maxLanes);
-  const graphWidth = Math.max(56, PAD * 2 + (Math.min(snap.maxLanes, MAX_LANES) - 1) * laneW);
+  const graphWidth = Math.min(MAX_GRAPH_W, Math.max(56, PAD * 2 + (snap.maxLanes - 1) * laneW));
+  // Drop the least important columns when the panel is too narrow for the message.
+  const room = size.w - COL.refs - graphWidth - COL.sha - COL.subjectMin;
+  const showDate = room >= COL.date;
+  const showAuthor = room >= COL.date + COL.author;
+  const cols = [
+    `${COL.refs}px`,
+    `${graphWidth}px`,
+    'minmax(0, 1fr)',
+    ...(showAuthor ? [`${COL.author}px`] : []),
+    ...(showDate ? [`${COL.date}px`] : []),
+    `${COL.sha}px`,
+  ].join(' ');
   const first = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN);
   const last = Math.min(rows.length, Math.ceil((scrollTop + height) / ROW_H) + OVERSCAN);
-  const style = { '--graph-w': `${graphWidth}px` } as React.CSSProperties;
+  const style = { '--cols': cols } as React.CSSProperties;
 
   return (
-    <div className="graph" style={style}>
+    <div className={`graph ${showAuthor ? '' : 'no-author'} ${showDate ? '' : 'no-date'}`} style={style}>
       <div className="graph-head" role="row">
         <div className="cell">Branch / Tag</div>
         <div className="cell">Graph</div>
@@ -273,8 +288,8 @@ export function Graph({
           />
           {matches && <span className="match-count">{matches.length} found</span>}
         </div>
-        <div className="cell">Author</div>
-        <div className="cell">Date</div>
+        <div className="cell author">Author</div>
+        <div className="cell date">Date</div>
         <div className="cell">Hash</div>
       </div>
       <div

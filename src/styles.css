@@ -474,7 +474,6 @@ h2 {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  --cols: 176px var(--graph-w) minmax(120px, 1fr) 130px 176px 68px;
 }
 
 .graph-head,
@@ -498,6 +497,13 @@ h2 {
 
 .graph-head .cell {
   padding: 0 8px;
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.no-author .cell.author,
+.no-date .cell.date {
+  display: none;
 }
 
 .graph-head .search {

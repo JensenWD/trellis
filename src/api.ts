@@ -20,7 +20,11 @@ export async function core<T>(cmd: string, args: Record<string, unknown>): Promi
       throw new Error(message(e));
     }
   }
-  const res = await fetch('/invoke', { method: 'POST', body: JSON.stringify({ cmd, args }) });
+  const res = await fetch('/invoke', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cmd, args }),
+  });
   const reply = await res.json();
   if (!reply.ok) throw new Error(reply.error);
   return reply.value as T;

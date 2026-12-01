@@ -614,6 +614,15 @@ pub fn diff(
     sha: Option<&str>,
     parent: Option<&str>,
 ) -> Result<String, String> {
+    // Paths come from the UI; keep them inside the repository.
+    for p in std::iter::once(path).chain(orig) {
+        let inside = Path::new(p)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !inside || p.starts_with('-') {
+            return Err(format!("Invalid path {p}"));
+        }
+    }
     let base = ["--no-ext-diff", "--no-color", "-M"];
     let mut args: Vec<&str> = Vec::new();
     match kind {

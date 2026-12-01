@@ -375,4 +375,9 @@ fn commit_details_and_diffs() {
     let stash = read::commit_detail(&f.work, &s.stashes[0].sha).unwrap();
     assert!(!stash.message.is_empty());
     assert!(read::resolve(&f.dir).is_err());
+
+    // Diff paths may not escape the repository.
+    assert!(read::diff(&f.work, "untracked", "/etc/hosts", None, None, None).is_err());
+    assert!(read::diff(&f.work, "untracked", "../other/REMOTE.md", None, None, None).is_err());
+    assert!(dispatch("reveal", &json!({ "path": "https://example.com" })).is_err());
 }

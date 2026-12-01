@@ -57,6 +57,11 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
 
 /// Shows a path in the platform file manager.
 fn reveal(path: &str) -> Result<(), String> {
+    // Only existing absolute directories: never a URL, an option or a file to launch.
+    let dir = Path::new(path);
+    if !dir.is_absolute() || !dir.is_dir() {
+        return Err(format!("{path} is not a directory"));
+    }
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(target_os = "windows") {
