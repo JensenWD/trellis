@@ -3,6 +3,7 @@
 //! The desktop shell and the dev server both funnel requests through
 //! [`dispatch`], so the two always behave identically.
 
+pub mod conflict;
 pub mod fixture;
 pub mod git;
 pub mod graph;
@@ -48,6 +49,10 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             opt(args, "parent"),
         )
         .map(Value::String),
+        "conflict" => {
+            let repo = read::resolve(Path::new(text(args, "root")?))?;
+            to_value(conflict::read(&repo, text(args, "path")?)?)
+        }
         "op" => ops::run(
             Path::new(text(args, "root")?),
             text(args, "op")?,

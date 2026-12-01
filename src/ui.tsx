@@ -58,7 +58,9 @@ export interface Ctx {
   ask(config: AskConfig): Promise<Answers | null>;
   menu(e: MouseEvent, items: MenuItem[]): void;
   select(id: string | null, reveal?: boolean): void;
+  /** Shows a diff over the graph; `null` closes whatever covers it. */
   openDiff(spec: DiffSpec | null): void;
+  openConflict(path: string): void;
   toast(text: string, kind?: 'info' | 'error'): void;
   openRepo(path: string): Promise<void>;
   copy(text: string, what?: string): void;

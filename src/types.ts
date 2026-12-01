@@ -68,6 +68,12 @@ export interface Row {
 
 export type OpState = 'merge' | 'rebase' | 'cherry-pick' | 'revert';
 
+/** Names for the two sides of every conflict, from the operation in progress. */
+export interface Sides {
+  ours: string;
+  theirs: string;
+}
+
 export interface Snapshot {
   repo: RepoInfo;
   head: string | null;
@@ -81,6 +87,7 @@ export interface Snapshot {
   worktrees: Worktree[];
   files: FileStatus[];
   opState: OpState | null;
+  conflictSides: Sides | null;
   rows: Row[];
   maxLanes: number;
   hasMore: boolean;
@@ -115,3 +122,28 @@ export interface DiffSpec {
   sha?: string;
   parent?: string | null;
 }
+
+export interface ConflictSide {
+  /** Text after the marker, e.g. `HEAD` or `feature/login`. */
+  label: string;
+  text: string;
+}
+
+export type ConflictPart =
+  | { kind: 'text'; text: string }
+  | { kind: 'conflict'; ours: ConflictSide; base: ConflictSide | null; theirs: ConflictSide };
+
+export interface ConflictFile {
+  path: string;
+  fingerprint: string;
+  parts: ConflictPart[];
+  conflicts: number;
+  /** Set when the file can only be resolved by taking one side whole. */
+  wholeFile: string | null;
+  /** Which index stages exist: base, ours, theirs. */
+  stages: [boolean, boolean, boolean];
+  sides: Sides;
+}
+
+/** What covers the graph: a diff, or a conflicted file being resolved. */
+export type Overlay = { kind: 'diff'; spec: DiffSpec } | { kind: 'conflict'; path: string };

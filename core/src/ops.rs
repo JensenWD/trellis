@@ -9,6 +9,7 @@
 //! `reset --soft` (changes return to the index) and every other branch move
 //! with `reset --keep`, which refuses to run over local modifications.
 
+use crate::conflict;
 use crate::git;
 use crate::patch;
 use crate::read::{self, RepoInfo};
@@ -174,6 +175,11 @@ fn text<'a>(p: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("Missing \"{key}\""))
 }
 
+/// A file path, taken as given (paths may begin or end with spaces).
+fn file_arg<'a>(p: &'a Value, key: &str) -> Result<&'a str, String> {
+    p.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| format!("Missing \"{key}\""))
+}
+
 fn opt_text<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
@@ -250,7 +256,7 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
         }
         // Stage, unstage or discard one hunk, or selected lines of it.
         "applyLines" => {
-            let file_path = text(p, "path")?;
+            let file_path = file_arg(p, "path")?;
             let mode = text(p, "mode")?;
             let (staged, reverse, cached) = match mode {
                 "stage" => (false, false, true),
@@ -284,6 +290,23 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             }
             args.push("-");
             git::write_stdin(root, &args, &built.text)?;
+            None
+        }
+        // Write a resolved conflict (one choice per conflict) and stage it.
+        "resolveConflict" => {
+            let choices = p
+                .get("choices")
+                .and_then(Value::as_array)
+                .ok_or("Missing \"choices\"")?
+                .iter()
+                .map(conflict::Choice::from_json)
+                .collect::<Result<Vec<_>, _>>()?;
+            conflict::resolve(root, file_arg(p, "path")?, text(p, "fingerprint")?, &choices)?;
+            None
+        }
+        // Resolve a conflicted file by taking one side whole.
+        "takeSide" => {
+            conflict::take_side(root, file_arg(p, "path")?, text(p, "side")?)?;
             None
         }
         "discardAll" => {

@@ -345,8 +345,247 @@ fn conflicts_surface_as_an_in_progress_merge() {
     let s = f.snap();
     assert_eq!(s.op_state, Some("merge"));
     assert!(s.files.iter().any(|x| x.conflicted && x.path == "src/search.txt"));
+    let sides = s.conflict_sides.clone().unwrap();
+    assert_eq!((sides.ours.as_str(), sides.theirs.as_str()), ("main", "feature/search"));
     f.ok("abort", json!({}));
     assert!(f.snap().op_state.is_none());
+
+    // Again, this time resolving the conflict and continuing.
+    assert!(f.op("merge", json!({ "ref": "feature/search" })).is_err());
+    let c = conflict(&f, "src/search.txt");
+    assert_eq!(c["conflicts"], 1);
+    let part = c["parts"].as_array().unwrap().iter().find(|p| p["kind"] == "conflict").unwrap().clone();
+    // Labels come from the marker lines.
+    assert_eq!((part["ours"]["label"].as_str(), part["theirs"]["label"].as_str()), (Some("HEAD"), Some("feature/search")));
+    assert_eq!(part["ours"]["text"], "conflicting\n");
+    assert_eq!(part["theirs"]["text"], "search box\nranking\n");
+
+    let resolve = |fingerprint: &Value, choices: Value| {
+        f.op("resolveConflict", json!({ "path": "src/search.txt", "fingerprint": fingerprint, "choices": choices }))
+    };
+    assert!(resolve(&json!("0-0"), json!([{ "take": "ours" }])).is_err(), "stale fingerprint");
+    assert!(resolve(&c["fingerprint"], json!([])).is_err(), "one choice per conflict");
+    assert!(resolve(&c["fingerprint"], json!([{ "take": "sideways" }])).is_err());
+    resolve(&c["fingerprint"], json!([{ "take": "theirs-ours" }])).unwrap();
+    let resolved = "search box\nranking\nconflicting\n";
+    assert_eq!(std::fs::read_to_string(f.work.join("src/search.txt")).unwrap(), resolved);
+    let s = f.snap();
+    assert!(s.files.iter().all(|x| !x.conflicted));
+    assert_eq!(s.files.iter().find(|x| x.path == "src/search.txt").unwrap().x, "M");
+    assert!(f.op("resolveConflict", json!({ "path": "src/search.txt", "fingerprint": c["fingerprint"], "choices": [] })).is_err(), "no longer in conflict");
+
+    f.ok("continue", json!({}));
+    let s = f.snap();
+    assert!(s.op_state.is_none() && s.conflict_sides.is_none());
+    assert!(exists(&f.work, "HEAD^2"), "a merge commit was made");
+    assert_eq!(String::from_utf8(show(&f.work, "HEAD:src/search.txt")).unwrap(), resolved);
+}
+
+fn conflict(f: &Fixture, path: &str) -> Value {
+    dispatch("conflict", &json!({ "root": f.work, "path": path })).unwrap_or_else(|e| panic!("conflict {path}: {e}"))
+}
+
+/// Commits `files` on a new branch from main, then different `files` on main,
+/// and merges, leaving conflicts. `base` is committed on main first.
+fn conflicted_merge(f: &Fixture, base: &[(&str, &[u8])], theirs: &[(&str, Option<&[u8]>)], ours: &[(&str, Option<&[u8]>)]) {
+    f.clean();
+    let put = |files: &[(&str, Option<&[u8]>)]| {
+        for (name, body) in files {
+            let path = f.work.join(name);
+            match body {
+                Some(body) => std::fs::write(&path, body).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+        }
+    };
+    for (name, body) in base {
+        std::fs::write(f.work.join(name), body).unwrap();
+    }
+    f.ok("commit", json!({ "message": "Base", "stageAll": true }));
+    f.ok("createBranch", json!({ "name": "other", "checkout": true }));
+    put(theirs);
+    f.ok("commit", json!({ "message": "Theirs", "stageAll": true }));
+    f.ok("checkout", json!({ "ref": "main" }));
+    put(ours);
+    f.ok("commit", json!({ "message": "Ours", "stageAll": true }));
+    assert!(f.op("merge", json!({ "ref": "other" })).is_err());
+}
+
+#[test]
+fn conflict_resolutions_match_git_merge_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    git::write(&f.work, &["config", "merge.conflictStyle", "diff3"]).unwrap();
+    let base: &[(&str, &[u8])] = &[
+        ("crlf.txt", b"a\r\nb\r\nc\r\nd\r\n"),
+        ("nonl.txt", b"x\ny\nz"),
+        ("d3.txt", b"keep\nbase\n1\n2\n3\n4\n5\n6\n7\n8\nend\n"),
+        ("run.sh", b"#!/bin/sh\necho base\n"),
+        ("latin1.txt", b"caf\xe9\nbase\n"),
+    ];
+    conflicted_merge(
+        &f,
+        base,
+        &[
+            ("crlf.txt", Some(b"a\r\nB-other\r\nc\r\nd\r\n")),
+            ("nonl.txt", Some(b"x\ny\nZ-other")),
+            ("d3.txt", Some(b"keep\nOTHER\n1\n2\n3\n4\n5\n6\n7\n8\nEND-OTHER\n")),
+            ("run.sh", Some(b"#!/bin/sh\necho other\n")),
+            ("latin1.txt", Some(b"caf\xe9\nother\n")),
+        ],
+        &[
+            ("crlf.txt", Some(b"a\r\nB-main\r\nc\r\nd\r\n")),
+            ("nonl.txt", Some(b"x\ny\nZ-main")),
+            ("d3.txt", Some(b"keep\nMAIN\n1\n2\n3\n4\n5\n6\n7\n8\nEND-MAIN\n")),
+            ("run.sh", Some(b"#!/bin/sh\necho main\n")),
+            ("latin1.txt", Some(b"caf\xe9\nmain\n")),
+        ],
+    );
+    let set_exec = |path: &Path| {
+        let mut p = std::fs::metadata(path).unwrap().permissions();
+        p.set_mode(0o755);
+        std::fs::set_permissions(path, p).unwrap();
+    };
+
+    let d3 = conflict(&f, "d3.txt");
+    assert_eq!(d3["conflicts"], 2);
+    let first = d3["parts"].as_array().unwrap().iter().find(|p| p["kind"] == "conflict").unwrap();
+    assert_eq!(first["base"]["text"], "base\n", "diff3 base section");
+    assert!(first["base"]["label"].as_str().is_some());
+
+    let blob = |stage: u32, path: &str| -> Vec<u8> {
+        git::read_bytes(&f.work, &["cat-file", "blob", &format!(":{stage}:{path}")]).unwrap_or_default()
+    };
+    let oracle = |path: &str, mode: &str| -> Vec<u8> {
+        let dir = f.dir.join("oracle");
+        std::fs::create_dir_all(&dir).unwrap();
+        for stage in 1..=3 {
+            std::fs::write(dir.join(format!("{stage}")), blob(stage, path)).unwrap();
+        }
+        let out = std::process::Command::new("git")
+            .args(["merge-file", "-p", mode, "2", "1", "3"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        out.stdout
+    };
+    for path in ["crlf.txt", "nonl.txt", "d3.txt", "run.sh", "latin1.txt"] {
+        for (take, mode) in [("ours", "--ours"), ("theirs", "--theirs"), ("ours-theirs", "--union")] {
+            let expected = oracle(path, mode);
+            let c = conflict(&f, path);
+            let n = c["conflicts"].as_u64().unwrap() as usize;
+            assert!(n >= 1, "{path} has conflicts");
+            let choices: Vec<Value> = (0..n).map(|_| json!({ "take": take })).collect();
+            f.ok("resolveConflict", json!({ "path": path, "fingerprint": c["fingerprint"], "choices": choices }));
+            let got = std::fs::read(f.work.join(path)).unwrap();
+            assert_eq!(got, expected, "{path} {take}: {:?} vs {:?}", String::from_utf8_lossy(&got), String::from_utf8_lossy(&expected));
+            assert_eq!(show(&f.work, &format!(":{path}")), expected, "{path} {take} is staged");
+            // Put the conflict back for the next choice.
+            git::write(&f.work, &["checkout", "-m", "--", path]).unwrap();
+            assert!(conflict(&f, path)["stages"] == json!([true, true, true]));
+        }
+    }
+
+    // Edited text takes the file's line endings.
+    let c = conflict(&f, "crlf.txt");
+    f.ok("resolveConflict", json!({ "path": "crlf.txt", "fingerprint": c["fingerprint"], "choices": [{ "text": "one\ntwo" }] }));
+    assert_eq!(std::fs::read(f.work.join("crlf.txt")).unwrap(), b"a\r\none\r\ntwo\r\nc\r\nd\r\n");
+
+    // An executable keeps its mode through a resolution (the file is
+    // replaced via a rename, which must carry the permissions over).
+    set_exec(&f.work.join("run.sh"));
+    let c = conflict(&f, "run.sh");
+    f.ok("resolveConflict", json!({ "path": "run.sh", "fingerprint": c["fingerprint"], "choices": [{ "take": "ours" }] }));
+    let mode = std::fs::metadata(f.work.join("run.sh")).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755, "permissions kept");
+    assert!(git::read(&f.work, &["ls-files", "-s", "run.sh"]).unwrap().starts_with("100755"));
+}
+
+#[test]
+fn whole_file_conflicts_and_unsafe_paths() {
+    let f = Fixture::new();
+    conflicted_merge(
+        &f,
+        &[("blob.bin", b"bin\0base"), ("keep.txt", b"one\n"), ("gone.txt", b"one\n"), ("link.txt", b"base\n")],
+        &[("blob.bin", Some(b"bin\0theirs")), ("keep.txt", None), ("gone.txt", Some(b"theirs\n")), ("link.txt", Some(b"theirs\n"))],
+        &[("blob.bin", Some(b"bin\0ours")), ("keep.txt", Some(b"ours\n")), ("gone.txt", None), ("link.txt", Some(b"ours\n"))],
+    );
+    let s = f.snap();
+    let state = |p: &str| s.files.iter().find(|x| x.path == p).map(|x| (x.x.clone(), x.y.clone(), x.conflicted));
+    assert_eq!(state("keep.txt"), Some(("U".into(), "D".into(), true)), "modified by us, deleted by them");
+    assert_eq!(state("gone.txt"), Some(("D".into(), "U".into(), true)), "deleted by us, modified by them");
+
+    let bin = conflict(&f, "blob.bin");
+    assert!(bin["wholeFile"].as_str().unwrap().contains("Binary"));
+    assert_eq!(bin["stages"], json!([true, true, true]));
+    assert_eq!(conflict(&f, "keep.txt")["stages"], json!([true, true, false]));
+    assert!(conflict(&f, "keep.txt")["wholeFile"].is_string());
+
+    // A conflicted file replaced by a link pointing outside is never read or written.
+    let outside = f.dir.join("outside.txt");
+    std::fs::write(&outside, "secret\n").unwrap();
+    std::fs::remove_file(f.work.join("link.txt")).unwrap();
+    std::os::unix::fs::symlink(&outside, f.work.join("link.txt")).unwrap();
+    let link = conflict(&f, "link.txt");
+    assert!(link["wholeFile"].as_str().unwrap().contains("symbolic link"));
+    assert!(link["parts"].as_array().unwrap().is_empty());
+    assert!(f.op("resolveConflict", json!({ "path": "link.txt", "fingerprint": fingerprint_of(b"secret\n"), "choices": [{ "take": "ours" }] })).is_err());
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "secret\n");
+    assert!(dispatch("conflict", &json!({ "root": f.work, "path": "../outside.txt" })).is_err());
+    assert!(f.op("takeSide", json!({ "path": "../outside.txt", "side": "ours" })).is_err());
+    assert!(dispatch("conflict", &json!({ "root": f.work, "path": "README.md" })).is_err(), "not in conflict");
+
+    f.ok("takeSide", json!({ "path": "blob.bin", "side": "theirs" }));
+    assert_eq!(std::fs::read(f.work.join("blob.bin")).unwrap(), b"bin\0theirs");
+    f.ok("takeSide", json!({ "path": "keep.txt", "side": "theirs" }));
+    assert!(!f.work.join("keep.txt").exists(), "their side deleted it");
+    f.ok("takeSide", json!({ "path": "gone.txt", "side": "theirs" }));
+    assert_eq!(std::fs::read_to_string(f.work.join("gone.txt")).unwrap(), "theirs\n");
+    f.ok("takeSide", json!({ "path": "link.txt", "side": "ours" }));
+    assert_eq!(std::fs::read_to_string(f.work.join("link.txt")).unwrap(), "ours\n");
+    assert!(!f.work.join("link.txt").is_symlink());
+    assert!(f.op("takeSide", json!({ "path": "blob.bin", "side": "ours" })).is_err(), "already resolved");
+
+    let s = f.snap();
+    assert!(s.files.iter().all(|x| !x.conflicted));
+    f.ok("continue", json!({}));
+    assert!(f.snap().op_state.is_none());
+    assert!(!exists(&f.work, "HEAD:keep.txt"));
+}
+
+fn fingerprint_of(bytes: &[u8]) -> String {
+    trellis_core::conflict::fingerprint(bytes)
+}
+
+#[test]
+fn rebase_conflicts_are_labelled_by_what_each_side_holds() {
+    let f = Fixture::new();
+    f.clean();
+    std::fs::write(f.work.join("src/app.txt"), "app on main\n").unwrap();
+    f.ok("commit", json!({ "message": "Tweak app on main", "stageAll": true }));
+    f.ok("checkout", json!({ "ref": "feature/search" }));
+    std::fs::write(f.work.join("src/app.txt"), "app from search\n").unwrap();
+    f.ok("commit", json!({ "message": "Tweak app on search", "stageAll": true }));
+    let replayed = f.head();
+    assert!(f.op("rebase", json!({ "onto": "main" })).is_err());
+    let s = f.snap();
+    assert_eq!(s.op_state, Some("rebase"));
+    let sides = s.conflict_sides.clone().unwrap();
+    assert_eq!(sides.ours, "HEAD (rebasing onto main)");
+    assert_eq!(sides.theirs, format!("{} (Tweak app on search)", &replayed[..7]));
+
+    // "Theirs" during a rebase is the commit being replayed.
+    let c = conflict(&f, "src/app.txt");
+    let part = c["parts"].as_array().unwrap().iter().find(|p| p["kind"] == "conflict").unwrap().clone();
+    assert!(part["theirs"]["label"].as_str().unwrap().contains("Tweak app on search"));
+    assert_eq!(part["theirs"]["text"], "app from search\n");
+    f.ok("takeSide", json!({ "path": "src/app.txt", "side": "theirs" }));
+    assert_eq!(std::fs::read_to_string(f.work.join("src/app.txt")).unwrap(), "app from search\n");
+    f.ok("continue", json!({}));
+    let s = f.snap();
+    assert!(s.op_state.is_none());
+    assert_eq!(s.branch.as_deref(), Some("feature/search"));
+    assert_eq!(String::from_utf8(show(&f.work, "HEAD:src/app.txt")).unwrap(), "app from search\n");
 }
 
 #[test]

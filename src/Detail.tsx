@@ -2,7 +2,7 @@
 // changes with staging and the commit form.
 import { useEffect, useState } from 'react';
 import { Copy, Minus, Plus, Undo2 } from 'lucide-react';
-import { discardAll, discardFiles, dropStash } from './actions.ts';
+import { conflictMenu, discardAll, discardFiles, dropStash } from './actions.ts';
 import { core } from './api.ts';
 import type { CommitDetail, FileStatus } from './types.ts';
 import { FilePath, StatusBadge, formatDate, shortSha, useApp } from './ui.tsx';
@@ -12,15 +12,21 @@ function WipFile({ file, staged }: { file: FileStatus; staged: boolean }) {
   const status = staged ? file.x : file.conflicted ? 'U' : file.y;
   const kind = staged ? 'staged' : file.untracked ? 'untracked' : 'unstaged';
   const paths = file.orig && staged ? [file.path, file.orig] : [file.path];
+  // Conflicted files open the conflict editor instead of a diff.
+  const open = () =>
+    file.conflicted
+      ? ctx.openConflict(file.path)
+      : ctx.openDiff({ kind, path: file.path, orig: staged ? file.orig : null });
   return (
     <div
       className="file-row"
       role="button"
       tabIndex={0}
-      onClick={() => ctx.openDiff({ kind, path: file.path, orig: staged ? file.orig : null })}
-      onKeyDown={(e) => e.key === 'Enter' && ctx.openDiff({ kind, path: file.path, orig: staged ? file.orig : null })}
+      title={file.conflicted ? 'Conflicted: click to resolve' : undefined}
+      onClick={open}
+      onKeyDown={(e) => e.key === 'Enter' && open()}
       onContextMenu={(e) =>
-        ctx.menu(e, [
+        ctx.menu(e, file.conflicted ? conflictMenu(ctx, file) : [
           staged
             ? { label: 'Unstage file', onClick: () => ctx.op('unstage', { paths }) }
             : { label: 'Stage file', onClick: () => ctx.op('stage', { paths }) },

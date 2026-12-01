@@ -11,6 +11,7 @@ A fast, native visual Git client. Rust core, Tauri shell, a small React UI for t
 - **Commit actions** (right-click) — checkout, branch, tag, cherry-pick, revert, reset soft/mixed/hard, merge, rebase.
 - **Worktrees** — add, remove, prune, and double-click to switch the window to another worktree.
 - **In-progress merges / rebases** — a banner with Continue and Abort; conflicted files are marked in the file list.
+- **Conflict editor** — each conflict side by side, labelled from its marker lines (so the sides read correctly during a rebase), with the common ancestor for diff3-style markers. Take either side, both in either order, or edit the result, then *Save and mark resolved* writes the file and stages it. Line endings (CRLF) and the final newline are preserved exactly, and the file is refused if it changed on disk since it was opened. Binary and modify/delete conflicts, or any conflicted file from its context menu, can be resolved by taking one side for the whole file (a side that deleted the file removes it).
 
 ## Running
 

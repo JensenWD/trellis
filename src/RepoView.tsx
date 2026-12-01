@@ -16,10 +16,11 @@ import {
 import { createBranch, push, stashChanges } from './actions.ts';
 import { core, onRepoChanged, watch } from './api.ts';
 import { Detail } from './Detail.tsx';
+import { ConflictView } from './ConflictView.tsx';
 import { DiffView } from './DiffView.tsx';
 import { Graph } from './Graph.tsx';
 import { Sidebar } from './Sidebar.tsx';
-import type { DiffSpec, RepoInfo, Snapshot } from './types.ts';
+import type { DiffSpec, Overlay, RepoInfo, Snapshot } from './types.ts';
 import { AppContext } from './ui.tsx';
 import type { Answers, AskConfig, Ctx, MenuItem, OpResult } from './ui.tsx';
 
@@ -90,7 +91,7 @@ export function RepoView({
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [revealRequest, setRevealRequest] = useState<{ id: string; n: number } | null>(null);
-  const [diff, setDiff] = useState<DiffSpec | null>(null);
+  const [overlay, setOverlay] = useState<Overlay | null>(null);
   const [busy, setBusy] = useState(0);
   const [draft, setDraft] = useState({ message: '', amend: false });
 
@@ -216,9 +217,12 @@ export function RepoView({
 
   const select = useCallback((id: string | null, reveal = false) => {
     setSelected(id);
-    setDiff(null);
+    setOverlay(null);
     if (id && reveal) setRevealRequest((r) => ({ id, n: (r?.n ?? 0) + 1 }));
   }, []);
+
+  const openDiff = useCallback((spec: DiffSpec | null) => setOverlay(spec && { kind: 'diff', spec }), []);
+  const openConflict = useCallback((path: string) => setOverlay({ kind: 'conflict', path }), []);
 
   const copy = useCallback(
     (text: string, what = 'Text') => {
@@ -249,12 +253,13 @@ export function RepoView({
         ask,
         menu,
         select,
-        openDiff: setDiff,
+        openDiff,
+        openConflict,
         toast,
         openRepo: shell.openRepo,
         copy,
       },
-    [snap, busy, selected, draft, op, ask, menu, select, toast, shell.openRepo, copy],
+    [snap, busy, selected, draft, op, ask, menu, select, openDiff, openConflict, toast, shell.openRepo, copy],
   );
 
   // Undo / redo shortcuts for the visible tab, except while typing.
@@ -389,10 +394,18 @@ export function RepoView({
             <strong>{opNames[snap.opState]} in progress.</strong>
             <span>
               {conflicts > 0
-                ? `Resolve ${conflicts} conflicted file${conflicts === 1 ? '' : 's'}, stage ${conflicts === 1 ? 'it' : 'them'}, then continue.`
+                ? `Resolve ${conflicts} conflicted file${conflicts === 1 ? '' : 's'}, then continue.`
                 : 'All conflicts are resolved.'}
             </span>
             <span className="spacer" />
+            {conflicts > 0 && (
+              <button
+                className="btn small"
+                onClick={() => openConflict(snap.files.find((f) => f.conflicted)!.path)}
+              >
+                Resolve…
+              </button>
+            )}
             <button className="btn small" disabled={isBusy || conflicts > 0} onClick={() => void op('continue')}>
               Continue
             </button>
@@ -412,7 +425,8 @@ export function RepoView({
                 void refresh();
               }}
             />
-            {diff && <DiffView spec={diff} />}
+            {overlay?.kind === 'diff' && <DiffView spec={overlay.spec} />}
+            {overlay?.kind === 'conflict' && <ConflictView key={overlay.path} path={overlay.path} />}
           </div>
           <Detail />
         </div>

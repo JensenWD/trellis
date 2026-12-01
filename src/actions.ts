@@ -215,6 +215,46 @@ export async function discardAll(ctx: Ctx) {
   if (ok) await ctx.op('discardAll');
 }
 
+/** Labels for the two sides of a conflicted file, and whether taking a side
+ *  deletes it (that side removed the file). */
+export function conflictSides(ctx: Ctx, file: FileStatus) {
+  const sides = ctx.snap.conflictSides ?? { ours: 'current version', theirs: 'incoming version' };
+  return {
+    ours: { label: sides.ours, deletes: file.x === 'D' },
+    theirs: { label: sides.theirs, deletes: file.y === 'D' },
+  };
+}
+
+export async function takeSide(ctx: Ctx, path: string, side: 'ours' | 'theirs', label: string, deletes: boolean) {
+  if (deletes) {
+    const ok = await ctx.ask({
+      title: `Delete ${path}?`,
+      message: `${label} deleted this file. Taking that side removes it.`,
+      confirmLabel: 'Delete file',
+      danger: true,
+    });
+    if (!ok) return false;
+  }
+  return (await ctx.op('takeSide', { path, side })).ok;
+}
+
+export function conflictMenu(ctx: Ctx, file: FileStatus): MenuItem[] {
+  const sides = conflictSides(ctx, file);
+  const item = (side: 'ours' | 'theirs') => ({
+    label: `Take ${sides[side].label} (whole file${sides[side].deletes ? ': deletes it' : ''})`,
+    danger: sides[side].deletes,
+    onClick: () => void takeSide(ctx, file.path, side, sides[side].label, sides[side].deletes),
+  });
+  return [
+    { label: 'Resolve conflicts…', onClick: () => ctx.openConflict(file.path) },
+    sep,
+    item('ours'),
+    item('theirs'),
+    sep,
+    { label: 'Copy path', onClick: () => ctx.copy(file.path, 'Path') },
+  ];
+}
+
 export function reveal(ctx: Ctx, path: string) {
   core('reveal', { path }).catch((e) => ctx.toast(String(e.message ?? e), 'error'));
 }

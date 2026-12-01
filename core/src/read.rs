@@ -1,6 +1,7 @@
 //! Read-only views of a repository: refs, status, stashes, worktrees, the
 //! commit graph, commit details and diffs.
 
+use crate::conflict;
 use crate::git::{self, FS, RS};
 use crate::graph::{self, Layout};
 use crate::ops;
@@ -124,6 +125,8 @@ pub struct Snapshot {
     pub files: Vec<FileStatus>,
     /// `merge`, `rebase`, `cherry-pick` or `revert` while one is in progress.
     pub op_state: Option<&'static str>,
+    /// Names for the two sides of conflicts, while there are any.
+    pub conflict_sides: Option<conflict::Sides>,
     pub rows: Vec<Row>,
     pub max_lanes: u32,
     pub has_more: bool,
@@ -670,9 +673,13 @@ pub fn snapshot_with(path: &Path, limit: usize, fast: bool) -> Result<Snapshot, 
         row.layout = layout;
     }
 
+    let state = op_state(&repo.git_dir);
+    let conflict_sides =
+        (state.is_some() || st.files.iter().any(|f| f.conflicted)).then(|| conflict::sides(&repo, state));
     let mut snap = Snapshot {
         partial: fast,
-        op_state: op_state(&repo.git_dir),
+        op_state: state,
+        conflict_sides,
         journal: ops::journal_summary(&repo),
         repo,
         head: st.head,
