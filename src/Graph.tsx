@@ -28,15 +28,20 @@ const COLUMNS: Record<ColumnId, { label: string; width: number; min: number }> =
   graph: { label: 'Graph', width: 0, min: 40 },
   subject: { label: 'Message', width: 0, min: 180 },
   author: { label: 'Author', width: 130, min: 70 },
-  date: { label: 'Date', width: 148, min: 80 },
+  date: { label: 'Date', width: 124, min: 80 },
   sha: { label: 'Hash', width: 78, min: 60 },
 };
 const DEFAULT_ORDER: ColumnId[] = ['refs', 'graph', 'subject', 'author', 'date', 'sha'];
+/** Hidden until shown from the header menu: the message gets the room. */
+const DEFAULT_HIDDEN: ColumnId[] = ['sha'];
+/** Bumped when the defaults change in a way saved settings should pick up. */
+const PREFS_VERSION = 2;
 /** Dropped first, in this order, when the panel is too narrow for the message. */
 const AUTO_HIDE: ColumnId[] = ['date', 'author'];
 const COLUMNS_KEY = 'trellis.columns';
 
 interface ColumnPrefs {
+  version?: number;
   order: ColumnId[];
   /** Hidden by the user; wins over the automatic hiding for narrow panels. */
   hidden: ColumnId[];
@@ -54,14 +59,18 @@ function loadColumns(): ColumnPrefs {
     for (const [c, w] of Object.entries(raw?.widths ?? {})) {
       if (isColumn(c) && typeof w === 'number' && Number.isFinite(w)) widths[c] = Math.max(COLUMNS[c].min, Math.round(w));
     }
-    return {
-      order: valid ? order : DEFAULT_ORDER,
-      hidden: (Array.isArray(raw?.hidden) ? raw.hidden.filter(isColumn) : []).filter((c) => c !== 'subject'),
-      widths,
-    };
+    if (!raw) return defaultColumns();
+    let hidden = (Array.isArray(raw.hidden) ? raw.hidden.filter(isColumn) : []).filter((c) => c !== 'subject');
+    // Settings saved before the hash column was hidden by default lose it once.
+    if ((raw.version ?? 1) < 2 && !hidden.includes('sha')) hidden = [...hidden, 'sha'];
+    return { version: PREFS_VERSION, order: valid ? order : DEFAULT_ORDER, hidden, widths };
   } catch {
-    return { order: DEFAULT_ORDER, hidden: [], widths: {} };
+    return defaultColumns();
   }
+}
+
+function defaultColumns(): ColumnPrefs {
+  return { version: PREFS_VERSION, order: DEFAULT_ORDER, hidden: DEFAULT_HIDDEN, widths: {} };
 }
 
 function saveColumns(prefs: ColumnPrefs) {
@@ -448,7 +457,7 @@ export function Graph({
         };
       }),
       { separator: true },
-      { label: 'Reset columns', onClick: () => updatePrefs({ order: DEFAULT_ORDER, hidden: [], widths: {} }) },
+      { label: 'Reset columns', onClick: () => updatePrefs(defaultColumns()) },
     ]);
 
   const authorMenu = (e: React.MouseEvent) =>

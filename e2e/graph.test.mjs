@@ -97,8 +97,14 @@ export default async function ({ page, port, work, check }) {
   await page.click('button[aria-label="Clear author filter"]');
   check((await page.locator('.row.dim').count()) === 0, 'author filter cleared');
 
-  // Columns: hide Author; it stays hidden however wide the window is.
+  // Columns: the hash is hidden by default, to give the message room.
   const heads = () => page.locator('.graph-head .head-label').allTextContents();
+  check(!(await heads()).includes('Hash') && (await page.locator('.row .cell.sha').count()) === 0, 'hash column hidden by default');
+  await page.locator('.graph-head').click({ button: 'right' });
+  await page.click('.menu-item:text-is("Show Hash column")');
+  check((await heads()).includes('Hash'), 'hash column can be shown');
+
+  // Hide Author; it stays hidden however wide the window is.
   await page.locator('.graph-head').click({ button: 'right' });
   await page.click('.menu-item:text-is("Hide Author column")');
   check(!(await heads()).includes('Author') && (await page.locator('.row .cell.author').count()) === 0, 'author column hidden');
@@ -141,6 +147,21 @@ export default async function ({ page, port, work, check }) {
   check(Math.abs((await page.locator('.graph-head .head-refs').boundingBox()).width - after) <= 2, 'column width remembered');
   await page.locator('.graph-head').click({ button: 'right' });
   await page.click('.menu-item:text-is("Reset columns")');
-  check((await heads())[0] === 'Branch / Tag' && (await heads()).includes('Author'), 'reset columns');
+  check((await heads())[0] === 'Branch / Tag' && (await heads()).includes('Author') && !(await heads()).includes('Hash'), 'reset columns');
   check((await connectors()) > 0, 'badge lines back');
+  await migration({ page, port, work, check });
+}
+
+/** Column settings saved before the hash was hidden by default lose it once. */
+export async function migration({ page, port, work, check }) {
+  await page.evaluate(() =>
+    localStorage.setItem('trellis.columns', JSON.stringify({ order: ['refs', 'graph', 'subject', 'author', 'date', 'sha'], hidden: [], widths: { refs: 200 } })),
+  );
+  await page.reload();
+  await page.waitForSelector('.row');
+  const heads = await page.locator('.graph-head .head-label').allTextContents();
+  check(!heads.includes('Hash') && heads.includes('Author'), 'old settings: hash hidden once, the rest kept', heads);
+  check(Math.round((await page.locator('.graph-head .head-refs').boundingBox()).width) === 200, 'old widths kept');
+  void port;
+  void work;
 }
