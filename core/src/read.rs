@@ -195,7 +195,9 @@ fn existing_refs(root: &Path, names: &[String]) -> Vec<String> {
 }
 
 /// `git log` arguments selecting the refs to draw, honouring `hide`.
-fn ref_selection(filter: &GraphFilter) -> Vec<String> {
+/// `remotes` are the configured remotes, needed only when remote branches
+/// are hidden.
+fn ref_selection(filter: &GraphFilter, remotes: &[String]) -> Vec<String> {
     let mut args = Vec::new();
     for (prefix, option) in REF_KINDS {
         let hidden: Vec<&str> =
@@ -205,8 +207,14 @@ fn ref_selection(filter: &GraphFilter) -> Vec<String> {
         }
         // Exclusions apply to the next --branches/--tags/--remotes only, and
         // are matched without that option's prefix.
-        for rest in hidden {
+        for rest in &hidden {
             args.push(if rest.ends_with('/') { format!("--exclude={rest}*") } else { format!("--exclude={rest}") });
+        }
+        // A remote's HEAD (`origin/HEAD`) is a symbolic ref to one of its
+        // branches; left in, it would keep a hidden default branch drawn.
+        // It never adds commits of its own, so it can always go.
+        if option == "--remotes" && !hidden.is_empty() {
+            args.extend(remotes.iter().map(|r| format!("--exclude={r}/HEAD")));
         }
         args.push(option.to_string());
     }
@@ -583,7 +591,9 @@ struct LogCommit {
 fn log(root: &Path, tips: &[String], limit: usize, filter: &GraphFilter) -> Result<(Vec<LogCommit>, bool), String> {
     let count = format!("-n{}", limit + 1);
     let mut args: Vec<&str> = vec!["log", "--date-order", &count, "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1e"];
-    let selection = ref_selection(filter);
+    let hides_remote_refs = filter.hide.iter().any(|h| h.starts_with("refs/remotes/"));
+    let remote_names = if hides_remote_refs { remotes(root) } else { Vec::new() };
+    let selection = ref_selection(filter, &remote_names);
     args.extend(selection.iter().map(String::as_str));
     args.extend(tips.iter().map(String::as_str));
     if args.len() == 4 {

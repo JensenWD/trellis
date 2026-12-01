@@ -1058,7 +1058,17 @@ fn graph_filters_hide_and_solo_refs_in_fast_and_complete_snapshots() {
     assert_eq!(s.rows[0].kind, "wip");
     assert_eq!(s.rows[0].parents, vec![s.head.clone().unwrap()]);
 
-    // A whole remote: "Document the release process" is only on origin/main.
+    // One remote branch, even when the remote's HEAD points at it:
+    // "Document the release process" is only on origin/main.
+    git::write(&f.work, &["remote", "set-head", "origin", "main"]).unwrap();
+    assert!(exists(&f.work, "refs/remotes/origin/HEAD"));
+    assert_eq!(commits(&both(read::GraphFilter::default())), commits(&all), "origin/HEAD adds no rows");
+    let s = both(filter(&["refs/remotes/origin/main"], &[]));
+    assert!(!subjects(&s).iter().any(|t| t == "Document the release process"));
+    assert_eq!(commits(&s).len(), commits(&all).len() - 1);
+    assert!(!s.refs.iter().any(|r| r.short == "origin/HEAD"), "the symref is not listed");
+
+    // A whole remote.
     let s = both(filter(&["refs/remotes/origin/"], &[]));
     assert!(!subjects(&s).iter().any(|t| t == "Document the release process"));
     let s = both(filter(&["refs/remotes/"], &[]));
