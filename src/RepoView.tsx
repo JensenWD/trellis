@@ -62,7 +62,7 @@ function ToolButton({
 }) {
   return (
     <div className="tool">
-      <button className="tool-btn" title={title ?? label} disabled={disabled} onClick={onClick}>
+      <button className="tool-btn" data-tip={title ?? label} disabled={disabled} onClick={onClick}>
         <span className="tool-icon">
           {icon}
           {badge ? <span className="tool-badge">{badge}</span> : null}
@@ -70,7 +70,7 @@ function ToolButton({
         <span>{label}</span>
       </button>
       {onMore && (
-        <button className="tool-more" aria-label={moreLabel} title={moreLabel} disabled={disabled} onClick={onMore}>
+        <button className="tool-more" aria-label={moreLabel} data-tip={moreLabel} disabled={disabled} onClick={onMore}>
           <ChevronDown size={12} />
         </button>
       )}
@@ -366,13 +366,13 @@ export function RepoView({
     <AppContext.Provider value={ctx}>
       <div className="app" hidden={!active}>
         <div className="toolbar">
-          <button className="repo-btn" title={snap.repo.root} onClick={(e) => shell.repoMenu(e, snap.repo.root)}>
+          <button className="repo-btn" data-tip={snap.repo.root} onClick={(e) => shell.repoMenu(e, snap.repo.root)}>
             <span className="repo-label">Repository</span>
             <span className="repo-name">
               {snap.repo.name} <ChevronDown size={13} />
             </span>
           </button>
-          <div className="repo-btn static" title={snap.upstream ? `Tracking ${snap.upstream}` : 'No upstream branch'}>
+          <div className="repo-btn static" data-tip={snap.upstream ? `Tracking ${snap.upstream}` : 'No upstream branch'}>
             <span className="repo-label">Branch</span>
             <span className="repo-name">
               <GitBranch size={13} />

@@ -6,7 +6,7 @@ import { initialRepo, pickDirectory } from './api.ts';
 import { RepoView } from './RepoView.tsx';
 import type { Shell } from './RepoView.tsx';
 import type { RepoInfo } from './types.ts';
-import { ContextMenu, Dialog, Toasts, baseName } from './ui.tsx';
+import { ContextMenu, Dialog, Toasts, Tooltips, baseName } from './ui.tsx';
 import type { Answers, AskConfig, MenuItem, Toast } from './ui.tsx';
 
 const RECENT_KEY = 'trellis.recent';
@@ -209,7 +209,7 @@ export function App() {
               tabIndex={0}
               aria-selected={tab.id === activeId}
               className={`tab ${tab.id === activeId ? 'active' : ''}`}
-              title={tab.path}
+              data-tip={tab.path}
               onClick={() => setActiveId(tab.id)}
               onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setActiveId(tab.id)}
               onAuxClick={(e) => e.button === 1 && closeTab(tab.id)}
@@ -234,7 +234,7 @@ export function App() {
               <button
                 className="icon-btn tab-close"
                 aria-label={`Close ${tab.name}`}
-                title="Close tab"
+                data-tip="Close tab"
                 onClick={(e) => {
                   e.stopPropagation();
                   closeTab(tab.id);
@@ -247,7 +247,7 @@ export function App() {
           <button
             className="icon-btn tab-add"
             aria-label="Open repository in new tab"
-            title="Open repository in new tab"
+            data-tip="Open repository in new tab"
             onClick={(e) => repoMenu(e, null)}
           >
             <Plus size={16} />
@@ -301,6 +301,7 @@ export function App() {
         />
       )}
       <Toasts toasts={toasts} dismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
+      <Tooltips />
     </div>
   );
 }

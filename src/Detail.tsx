@@ -22,7 +22,7 @@ function WipFile({ file, staged }: { file: FileStatus; staged: boolean }) {
       className="file-row"
       role="button"
       tabIndex={0}
-      title={file.conflicted ? 'Conflicted: click to resolve' : undefined}
+      data-tip={file.conflicted ? 'Conflicted: click to resolve' : undefined}
       onClick={open}
       onKeyDown={(e) => e.key === 'Enter' && open()}
       onContextMenu={(e) =>
@@ -57,7 +57,7 @@ function WipFile({ file, staged }: { file: FileStatus; staged: boolean }) {
         <button
           className="icon-btn row-action"
           aria-label={`Discard changes to ${file.path}`}
-          title="Discard changes"
+          data-tip="Discard changes"
           onClick={(e) => {
             e.stopPropagation();
             void discardFiles(ctx, [file]);
@@ -69,7 +69,7 @@ function WipFile({ file, staged }: { file: FileStatus; staged: boolean }) {
       <button
         className="icon-btn row-action"
         aria-label={`${staged ? 'Unstage' : 'Stage'} ${file.path}`}
-        title={staged ? 'Unstage' : 'Stage'}
+        data-tip={staged ? 'Unstage' : 'Stage'}
         onClick={(e) => {
           e.stopPropagation();
           void ctx.op(staged ? 'unstage' : 'stage', { paths });
@@ -222,7 +222,7 @@ function CommitPanel({ sha }: { sha: string }) {
     <div className="detail">
       <div className="detail-title">
         <h2>{stash ? 'Stash' : 'Commit'}</h2>
-        <button className="sha-chip" title="Copy full hash" onClick={() => ctx.copy(sha, 'Commit hash')}>
+        <button className="sha-chip" data-tip="Copy full hash" onClick={() => ctx.copy(sha, 'Commit hash')}>
           {shortSha(sha)} <Copy size={11} />
         </button>
       </div>

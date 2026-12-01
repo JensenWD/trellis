@@ -142,13 +142,13 @@ export function ConflictView({ path }: { path: string }) {
           <button
             className="btn small primary"
             disabled={!stillConflicted || done < file.conflicts || saving || ctx.busy}
-            title={done < file.conflicts ? 'Choose a resolution for every conflict first' : undefined}
+            data-tip={done < file.conflicts ? 'Choose a resolution for every conflict first' : undefined}
             onClick={() => void save()}
           >
             Save and mark resolved
           </button>
         )}
-        <button className="icon-btn" aria-label="Close conflict editor" title="Close (Esc)" onClick={() => ctx.openDiff(null)}>
+        <button className="icon-btn" aria-label="Close conflict editor" data-tip="Close (Esc)" onClick={() => ctx.openDiff(null)}>
           <X size={16} />
         </button>
       </header>
@@ -203,7 +203,7 @@ export function ConflictView({ path }: { path: string }) {
                     { side: theirs, take: 'theirs' as const, cls: 'theirs' },
                   ].map(({ side, take, cls }) => (
                     <div key={take} className={`conflict-side ${cls} ${chosen(take) ? 'chosen' : ''}`}>
-                      <div className="conflict-label" title={side.label}>
+                      <div className="conflict-label" data-tip={side.label}>
                         {side.label || (take === 'ours' ? 'Current' : 'Incoming')}
                       </div>
                       <Lines text={side.text} empty="(no lines)" />

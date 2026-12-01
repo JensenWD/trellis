@@ -99,7 +99,7 @@ function Section({
         </button>
         {extra}
         {onAdd && (
-          <button className="icon-btn" aria-label={addLabel} title={addLabel} onClick={onAdd}>
+          <button className="icon-btn" aria-label={addLabel} data-tip={addLabel} onClick={onAdd}>
             <Plus size={14} />
           </button>
         )}
@@ -224,7 +224,7 @@ function FolderItem({ folder, depth, scope, refPrefix, allKeys }: TreeProps & { 
         style={{ paddingLeft: 10 + depth * INDENT }}
         aria-expanded={open}
         data-folder={key}
-        title={`${folder.path}/ — ${folder.count} ${folder.count === 1 ? 'item' : 'items'}${hidden ? ' (hidden from the graph)' : ''}`}
+        data-tip={`${folder.path}/ — ${folder.count} ${folder.count === 1 ? 'item' : 'items'}${hidden ? ' (hidden from the graph)' : ''}`}
         onClick={() => state.set({ [key]: !open })}
         onContextMenu={(e) =>
           ctx.menu(e, [
@@ -244,7 +244,7 @@ function FolderItem({ folder, depth, scope, refPrefix, allKeys }: TreeProps & { 
         <span
           className={`side-eye ${hidden ? 'on' : ''}`}
           aria-hidden="true"
-          title={hidden ? 'Show in graph' : 'Hide in graph'}
+          data-tip={hidden ? 'Show in graph' : 'Hide in graph'}
           onClick={(e) => {
             e.stopPropagation();
             toggleHide();
@@ -277,7 +277,7 @@ function GroupEye({ prefix, what }: { prefix: string; what: string }) {
     <button
       className={`icon-btn ${hidden ? 'on' : ''}`}
       aria-label={hidden ? `Show ${what} in graph` : `Hide ${what} in graph`}
-      title={hidden ? `Show ${what} in graph` : `Hide ${what} in graph`}
+      data-tip={hidden ? `Show ${what} in graph` : `Hide ${what} in graph`}
       onClick={() => ctx.setFilter(toggleHidden(ctx.filter, prefix))}
     >
       {hidden ? <EyeOff size={13} /> : <Eye size={13} />}
@@ -295,7 +295,7 @@ function RefItem({ r, label, depth = 0 }: { r: RefInfo; label?: string; depth?: 
       className={`side-item ${r.current ? 'current' : ''} ${ctx.selected === r.sha ? 'active' : ''} ${isShown(ctx.filter, r) ? '' : 'filtered'}`}
       style={depth ? { paddingLeft: 28 + depth * INDENT } : undefined}
       data-ref={r.name}
-      title={`${r.worktree ? `${r.short} — checked out in ${r.worktree}` : r.short}${hidden ? ' (hidden from the graph)' : ''}${soloed ? ' (soloed)' : ''}`}
+      data-tip={`${r.worktree ? `${r.short} — checked out in ${r.worktree}` : r.short}${hidden ? ' (hidden from the graph)' : ''}${soloed ? ' (soloed)' : ''}`}
       onClick={() => ctx.select(r.sha, true)}
       onDoubleClick={() => void checkoutRef(ctx, r)}
       onContextMenu={(e) => ctx.menu(e, branchMenu(ctx, r))}
@@ -312,7 +312,7 @@ function RefItem({ r, label, depth = 0 }: { r: RefInfo; label?: string; depth?: 
         <span
           className={`side-eye ${hidden ? 'on' : ''}`}
           aria-hidden="true"
-          title={hidden ? 'Show in graph' : 'Hide in graph'}
+          data-tip={hidden ? 'Show in graph' : 'Hide in graph'}
           onClick={(e) => {
             e.stopPropagation();
             ctx.setFilter(toggleHidden(ctx.filter, r.name));
@@ -403,7 +403,7 @@ export function Sidebar() {
               <button
                 key={s.sha}
                 className={`side-item ${ctx.selected === s.sha ? 'active' : ''}`}
-                title={`${s.name}: ${s.message}`}
+                data-tip={`${s.name}: ${s.message}`}
                 onClick={() => ctx.select(s.sha, true)}
                 onContextMenu={(e) => ctx.menu(e, stashMenu(ctx, s))}
               >
@@ -419,7 +419,7 @@ export function Sidebar() {
               <button
                 key={w.path}
                 className={`side-item worktree ${w.current ? 'current' : ''}`}
-                title={`${w.path}${w.current ? ' (open)' : ' — double-click to open'}`}
+                data-tip={`${w.path}${w.current ? ' (open)' : ' — double-click to open'}`}
                 onClick={() => w.head && ctx.select(w.head, true)}
                 onDoubleClick={() => !w.current && !w.prunable && void ctx.openRepo(w.path)}
                 onContextMenu={(e) => ctx.menu(e, worktreeMenu(ctx, w))}
@@ -458,7 +458,7 @@ function RemoteGroup({ remote, refs, hideIfEmpty }: { remote: string; refs: RefI
         style={{ paddingLeft: 10 }}
         aria-expanded={open}
         data-remote={remote}
-        title={`${remote}: right-click to fetch, edit, rename, remove or hide`}
+        data-tip={`${remote}: right-click to fetch, edit, rename, remove or hide`}
         onClick={() => state.set({ [key]: !open })}
         onContextMenu={(e) => ctx.menu(e, remoteMenu(ctx, remote))}
       >
@@ -469,7 +469,7 @@ function RemoteGroup({ remote, refs, hideIfEmpty }: { remote: string; refs: RefI
         <span
           className={`side-eye ${hidden ? 'on' : ''}`}
           aria-hidden="true"
-          title={hidden ? 'Show in graph' : 'Hide in graph'}
+          data-tip={hidden ? 'Show in graph' : 'Hide in graph'}
           onClick={(e) => {
             e.stopPropagation();
             ctx.setFilter(toggleHidden(ctx.filter, prefix));

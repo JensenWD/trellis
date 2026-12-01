@@ -162,7 +162,7 @@ function RefBadge({ r, color }: { r: RefInfo; color: string }) {
     <span
       className={`ref-badge ${r.kind} ${r.current ? 'current' : ''}`}
       style={{ '--c': color } as React.CSSProperties}
-      title={`${r.short}${r.current ? ' (checked out)' : ''} — double-click to check out`}
+      data-tip={`${r.short}${r.current ? ' (checked out)' : ''} — double-click to check out`}
       onDoubleClick={(e) => {
         e.stopPropagation();
         void checkoutRef(ctx, r);
@@ -216,7 +216,7 @@ const GraphRow = memo(function GraphRow({
               <RefBadge key={r.name} r={r} color={color} />
             ))}
             {extra > 0 && (
-              <span className="ref-more" title={refs!.slice(2).map((r) => r.short).join('\n')}>
+              <span className="ref-more" data-tip={refs!.slice(2).map((r) => r.short).join('\n')}>
                 +{extra}
               </span>
             )}
@@ -257,7 +257,7 @@ const GraphRow = memo(function GraphRow({
         );
       case 'date':
         return (
-          <div key={c} className="cell date" title={formatDate(row.date)}>
+          <div key={c} className="cell date" data-tip={formatDate(row.date)}>
             {formatShortDate(row.date)}
           </div>
         );
@@ -533,7 +533,7 @@ export function Graph({
                   }}
                 />
                 {author !== null && (
-                  <span className="chip author-chip" title={`Only commits by ${author} are highlighted`}>
+                  <span className="chip author-chip" data-tip={`Only commits by ${author} are highlighted`}>
                     by {author}
                     <button aria-label="Clear author filter" onClick={() => setAuthor(null)}>
                       <X size={11} />
@@ -556,7 +556,7 @@ export function Graph({
                 <button
                   className={`icon-btn ${author !== null ? 'on' : ''}`}
                   aria-label="Filter by author"
-                  title="Filter by author"
+                  data-tip="Filter by author"
                   onClick={authorMenu}
                 >
                   <User size={14} />
@@ -566,7 +566,7 @@ export function Graph({
               <span
                 className="head-label"
                 draggable
-                title="Drag to reorder; right-click to show or hide columns"
+                data-tip="Drag to reorder; right-click to show or hide columns"
                 onDragStart={(e) => {
                   e.dataTransfer.effectAllowed = 'move';
                   e.dataTransfer.setData('text/plain', c);

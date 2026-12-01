@@ -101,9 +101,9 @@ function HistoryPane({
           >
             <div className="history-subject">
               <StatusBadge status={c.status || 'M'} />
-              <span title={c.subject}>{c.subject}</span>
+              <span data-tip={c.subject}>{c.subject}</span>
             </div>
-            <div className="history-meta" title={formatDate(c.date)}>
+            <div className="history-meta" data-tip={formatDate(c.date)}>
               <span className="mono">{shortSha(c.sha)}</span> · {c.author} · {formatShortDate(c.date)}
             </div>
             {(c.orig || c.path !== path) && (
@@ -134,7 +134,7 @@ function BlameTag({ commit }: { commit: BlameCommit }) {
   return (
     <button
       className="blame-tag"
-      title={`${commit.summary}\n${commit.author} <${commit.email}>, ${formatDate(commit.date)}${commit.path ? `\n${commit.path}` : ''}\nClick to select it in the graph`}
+      data-tip={`${commit.summary}\n${commit.author} <${commit.email}>, ${formatDate(commit.date)}${commit.path ? `\n${commit.path}` : ''}\nClick to select it in the graph`}
       onClick={() => ctx.showCommit(commit.sha)}
     >
       <span className="sha">{shortSha(commit.sha)}</span>
@@ -250,7 +250,7 @@ export function FileView({ path, rev, tab: initial }: { path: string; rev: strin
             </button>
           ))}
         </div>
-        <button className="icon-btn" aria-label="Close file view" title="Close (Esc)" onClick={() => ctx.openDiff(null)}>
+        <button className="icon-btn" aria-label="Close file view" data-tip="Close (Esc)" onClick={() => ctx.openDiff(null)}>
           <X size={16} />
         </button>
       </header>

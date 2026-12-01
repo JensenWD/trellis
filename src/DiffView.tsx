@@ -546,7 +546,7 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
           </button>
         )}
         {!embedded && (
-          <button className="icon-btn" aria-label="Close diff" title="Close (Esc)" onClick={() => ctx.openDiff(null)}>
+          <button className="icon-btn" aria-label="Close diff" data-tip="Close (Esc)" onClick={() => ctx.openDiff(null)}>
             <X size={16} />
           </button>
         )}

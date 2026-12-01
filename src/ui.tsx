@@ -299,7 +299,7 @@ const STATUS_LABEL: Record<string, string> = {
 
 export function StatusBadge({ status }: { status: string }) {
   return (
-    <span className={`status status-${status === '?' ? 'new' : status}`} title={STATUS_LABEL[status] ?? status}>
+    <span className={`status status-${status === '?' ? 'new' : status}`} data-tip={STATUS_LABEL[status] ?? status}>
       {status === '?' ? 'A' : status}
     </span>
   );
@@ -308,9 +308,85 @@ export function StatusBadge({ status }: { status: string }) {
 export function FilePath({ path, orig }: { path: string; orig?: string | null }) {
   const cut = path.lastIndexOf('/');
   return (
-    <span className="file-path" title={orig ? `${orig} → ${path}` : path}>
+    <span className="file-path" data-tip={orig ? `${orig} → ${path}` : path}>
       <span className="file-name">{path.slice(cut + 1)}</span>
       {cut >= 0 && <span className="file-dir">{path.slice(0, cut)}</span>}
     </span>
+  );
+}
+
+/** Delay before a tooltip appears. */
+const TIP_DELAY = 300;
+
+/**
+ * Hover tooltips for every element with a `data-tip` attribute. The macOS
+ * webview never shows native `title` tooltips, so the app draws its own;
+ * this is how a truncated branch name, path or message can be read in full.
+ */
+export function Tooltips() {
+  const [tip, setTip] = useState<{ text: string; x: number; y: number; above: boolean } | null>(null);
+  const box = useRef<HTMLDivElement | null>(null);
+  const [left, setLeft] = useState(0);
+
+  useEffect(() => {
+    let target: Element | null = null;
+    let timer = 0;
+    const hide = () => {
+      window.clearTimeout(timer);
+      target = null;
+      setTip(null);
+    };
+    const over = (e: globalThis.MouseEvent) => {
+      const el = e.target instanceof Element ? e.target.closest('[data-tip]') : null;
+      if (el === target) return;
+      window.clearTimeout(timer);
+      setTip(null);
+      target = el;
+      if (!el || e.buttons) return;
+      timer = window.setTimeout(() => {
+        const text = el.getAttribute('data-tip');
+        if (!el.isConnected || !text) return;
+        const r = el.getBoundingClientRect();
+        const above = r.bottom + 60 > window.innerHeight;
+        setTip({ text, x: r.left, y: above ? r.top - 6 : r.bottom + 6, above });
+      }, TIP_DELAY);
+    };
+    const out = (e: globalThis.MouseEvent) => {
+      if (!e.relatedTarget) hide();
+    };
+    document.addEventListener('mouseover', over);
+    document.addEventListener('mouseout', out);
+    window.addEventListener('mousedown', hide, true);
+    window.addEventListener('wheel', hide, { capture: true, passive: true });
+    window.addEventListener('keydown', hide, true);
+    window.addEventListener('blur', hide);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('mouseover', over);
+      document.removeEventListener('mouseout', out);
+      window.removeEventListener('mousedown', hide, true);
+      window.removeEventListener('wheel', hide, true);
+      window.removeEventListener('keydown', hide, true);
+      window.removeEventListener('blur', hide);
+    };
+  }, []);
+
+  // Keep it on screen horizontally once its width is known.
+  useLayoutEffect(() => {
+    if (!tip || !box.current) return;
+    const width = box.current.getBoundingClientRect().width;
+    setLeft(Math.max(6, Math.min(tip.x, window.innerWidth - width - 6)));
+  }, [tip]);
+
+  if (!tip) return null;
+  return (
+    <div
+      ref={box}
+      className="tooltip"
+      role="tooltip"
+      style={{ left, top: tip.y, transform: tip.above ? 'translateY(-100%)' : undefined }}
+    >
+      {tip.text}
+    </div>
   );
 }
