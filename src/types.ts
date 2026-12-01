@@ -200,3 +200,10 @@ export type Overlay =
   | { kind: 'diff'; spec: DiffSpec }
   | { kind: 'conflict'; path: string }
   | { kind: 'file'; path: string; rev: string | null; tab: FileTab };
+
+/** The committer's identity and the repository's commit template. */
+export interface CommitInfo {
+  name: string | null;
+  email: string | null;
+  template: string | null;
+}

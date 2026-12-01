@@ -1,0 +1,116 @@
+//! Adding ignore rules for files: to the shared `.gitignore` at the top of
+//! the repository, or to `info/exclude`, which only this clone reads.
+
+use crate::git;
+use crate::read;
+use std::path::{Path, PathBuf};
+
+/// A path written so that gitignore matching treats it literally: glob
+/// characters and backslashes are escaped, as are trailing spaces (which git
+/// would otherwise drop). Leading `#` and `!` need nothing, since every rule
+/// built here starts with `/` or `*`.
+pub fn escape(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        if matches!(c, '*' | '?' | '[' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    let kept = out.trim_end_matches(' ').len();
+    let spaces = out.len() - kept;
+    out.truncate(kept);
+    out.extend(std::iter::repeat_n("\\ ", spaces));
+    out
+}
+
+/// The rule for `path`: exactly this file, every file with its extension, or
+/// its folder.
+pub fn rule(path: &str, scope: &str) -> Result<String, String> {
+    if !read::is_inside(path) {
+        return Err(format!("Invalid path {path}"));
+    }
+    match scope {
+        "file" => Ok(format!("/{}", escape(path))),
+        "extension" => {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            match name.rsplit_once('.') {
+                Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => Ok(format!("*.{}", escape(ext))),
+                _ => Err(format!("{name} has no extension")),
+            }
+        }
+        "folder" => match path.rsplit_once('/') {
+            Some((dir, _)) => Ok(format!("/{}/", escape(dir))),
+            None => Err(format!("{path} is not inside a folder")),
+        },
+        other => Err(format!("Unknown ignore scope {other}")),
+    }
+}
+
+/// `.gitignore` at the top of the working tree, or this clone's `info/exclude`.
+pub fn target(root: &Path, place: &str) -> Result<PathBuf, String> {
+    match place {
+        "gitignore" => Ok(root.join(".gitignore")),
+        "exclude" => {
+            let path = git::read(root, &["rev-parse", "--git-path", "info/exclude"])?;
+            let path = PathBuf::from(path.trim());
+            Ok(if path.is_absolute() { path } else { root.join(path) })
+        }
+        other => Err(format!("Unknown ignore file {other}")),
+    }
+}
+
+/// Appends `rules` that are not in `file` yet, keeping its line endings and
+/// making sure the last existing line is terminated first. Returns how many
+/// were added.
+pub fn append(file: &Path, rules: &[String]) -> Result<usize, String> {
+    let existing = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let text = String::from_utf8_lossy(&existing);
+    let crlf = text.contains("\r\n");
+    let present: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let mut fresh: Vec<&String> = Vec::new();
+    for rule in rules {
+        if !present.contains(&rule.as_str()) && !fresh.contains(&rule) {
+            fresh.push(rule);
+        }
+    }
+    if fresh.is_empty() {
+        return Ok(0);
+    }
+    let newline = if crlf { "\r\n" } else { "\n" };
+    let mut out = existing.clone();
+    if !out.is_empty() && !out.ends_with(b"\n") {
+        out.extend_from_slice(newline.as_bytes());
+    }
+    for rule in &fresh {
+        out.extend_from_slice(rule.as_bytes());
+        out.extend_from_slice(newline.as_bytes());
+    }
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::write(file, out).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(fresh.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_match_only_the_named_path() {
+        assert_eq!(rule("app/[id]/page.tsx", "file").unwrap(), "/app/\\[id]/page.tsx");
+        assert_eq!(rule("#notes!.txt", "file").unwrap(), "/#notes!.txt");
+        assert_eq!(rule("a*b?.log", "file").unwrap(), "/a*b?.log".replace('*', "\\*").replace('?', "\\?"));
+        assert_eq!(rule("dir/trailing  ", "file").unwrap(), "/dir/trailing\\ \\ ");
+        assert_eq!(rule("logs/today.log", "extension").unwrap(), "*.log");
+        assert_eq!(rule("logs/today.log", "folder").unwrap(), "/logs/");
+        assert!(rule(".env", "extension").is_err());
+        assert!(rule("top.txt", "folder").is_err());
+        assert!(rule("../out.txt", "file").is_err());
+    }
+}

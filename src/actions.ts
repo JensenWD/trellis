@@ -2,7 +2,7 @@
 import { pickDirectory, core } from './api.ts';
 import { isHidden, isSoloed, toggleHidden, toggleSolo } from './filter.ts';
 import type { FileStatus, RefInfo, Row, Stash, Worktree } from './types.ts';
-import type { Ctx, MenuItem } from './ui.tsx';
+import type { CoAuthor, Ctx, MenuItem } from './ui.tsx';
 import { baseName, shortSha } from './ui.tsx';
 
 const sep: MenuItem = { separator: true };
@@ -572,4 +572,178 @@ export function worktreeMenu(ctx: Ctx, wt: Worktree): MenuItem[] {
     { label: 'Remove worktree…', danger: true, disabled: wt.main || wt.current, onClick: () => removeWorktree(ctx, wt) },
     { label: 'Prune missing worktrees', onClick: () => ctx.op('worktreePrune') },
   ];
+}
+
+// ---- commit extras -------------------------------------------------------------
+
+/** Adds ignore rules for untracked files: this file, its extension or its
+ *  folder, in the shared `.gitignore` or this clone's `info/exclude`. */
+export async function ignoreFiles(ctx: Ctx, files: FileStatus[]) {
+  const one = files.length === 1 ? files[0].path : null;
+  const name = one?.split('/').pop() ?? '';
+  const ext = /.\.([^./]+)$/.exec(name)?.[1];
+  const dir = one?.includes('/') ? one.slice(0, one.lastIndexOf('/')) : null;
+  const scopes = one
+    ? [
+        { value: 'file', label: `This file (/${one})` },
+        ...(ext ? [{ value: 'extension', label: `All .${ext} files (*.${ext})` }] : []),
+        ...(dir ? [{ value: 'folder', label: `The folder ${dir}/ (/${dir}/)` }] : []),
+      ]
+    : [{ value: 'file', label: `These ${files.length} files` }];
+  const a = await ctx.ask({
+    title: one ? `Ignore ${one}` : `Ignore ${files.length} files`,
+    fields: [
+      ...(scopes.length > 1 ? [{ name: 'scope', label: 'Ignore', type: 'select' as const, value: 'file', options: scopes }] : []),
+      {
+        name: 'place',
+        label: 'Add the rule to',
+        type: 'select',
+        value: 'gitignore',
+        options: [
+          { value: 'gitignore', label: '.gitignore (shared: committed with the project)' },
+          { value: 'exclude', label: '.git/info/exclude (only this clone)' },
+        ],
+      },
+    ],
+    confirmLabel: 'Ignore',
+  });
+  if (!a) return;
+  await ctx.op('ignore', { paths: files.map((f) => f.path), scope: a.scope ?? 'file', place: a.place });
+}
+
+/** Removes files from the index, keeping them on disk. */
+export async function untrackFiles(ctx: Ctx, files: FileStatus[]) {
+  const label = files.length === 1 ? files[0].path : `${files.length} files`;
+  const a = await ctx.ask({
+    title: `Stop tracking ${label}?`,
+    message:
+      'Git stops tracking the file and keeps it on your disk. Commit to record this: for others, pulling that commit deletes the file.',
+    fields: [{ name: 'ignore', label: 'Also add it to .gitignore', type: 'checkbox', value: true }],
+    confirmLabel: 'Stop tracking',
+  });
+  if (a) await ctx.op('untrack', { paths: files.map((f) => f.path), ignore: a.ignore });
+}
+
+/** Puts a file's content from a commit into the working tree (undoable). */
+export async function restoreFile(ctx: Ctx, path: string, sha: string) {
+  if (ctx.snap.files.some((f) => f.path === path)) {
+    const ok = await ctx.ask({
+      title: `Restore ${path} from ${shortSha(sha)}?`,
+      message: 'The file has uncommitted changes; they are replaced by this version. You can undo this.',
+      confirmLabel: 'Restore',
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  await ctx.op('restoreFile', { path, sha });
+}
+
+/** People who committed to the loaded history, newest first, one per address. */
+export function knownAuthors(ctx: Ctx, except?: string | null): CoAuthor[] {
+  const seen = new Set<string>(except ? [except.toLowerCase()] : []);
+  const list: CoAuthor[] = [];
+  for (const r of ctx.snap.rows) {
+    const key = r.email.toLowerCase();
+    if (r.kind !== 'commit' || !r.email || seen.has(key)) continue;
+    seen.add(key);
+    list.push({ name: r.author, email: r.email });
+  }
+  return list;
+}
+
+const parseCoAuthor = (text: string): CoAuthor | null => {
+  const m = /^\s*([^<>]+?)\s*<([^<>\s]+@[^<>\s]+)>\s*$/.exec(text);
+  return m ? { name: m[1], email: m[2] } : null;
+};
+
+/** Picks co-authors from the history's authors, or by typing one in. */
+export async function chooseCoAuthors(ctx: Ctx, current: CoAuthor[], me?: string | null): Promise<CoAuthor[] | null> {
+  const people = knownAuthors(ctx, me);
+  for (const c of current) if (!people.some((p) => p.email.toLowerCase() === c.email.toLowerCase())) people.unshift(c);
+  const a = await ctx.ask({
+    title: 'Co-authors',
+    message: 'Each is credited with a Co-authored-by line at the end of the message.',
+    fields: [
+      {
+        name: 'people',
+        label: 'From this history',
+        type: 'checklist',
+        value: current.map((c) => c.email),
+        options: people.map((p) => ({ value: p.email, label: p.name, detail: p.email })),
+      },
+      { name: 'other', label: 'Someone else', optional: true, placeholder: 'Name <email@example.com>' },
+    ],
+    confirmLabel: 'Done',
+  });
+  if (!a) return null;
+  const picked = people.filter((p) => (a.people as string[]).includes(p.email));
+  const other = String(a.other).trim();
+  if (other) {
+    const extra = parseCoAuthor(other);
+    if (!extra) {
+      ctx.toast(`"${other}" is not in the form Name <email@example.com>`, 'error');
+      return picked;
+    }
+    if (!picked.some((p) => p.email.toLowerCase() === extra.email.toLowerCase())) picked.push(extra);
+  }
+  return picked;
+}
+
+// Commit message templates, kept by the app for every repository.
+const TEMPLATES_KEY = 'trellis.templates';
+
+export interface Template {
+  name: string;
+  text: string;
+}
+
+export function loadTemplates(): Template[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TEMPLATES_KEY) ?? '[]');
+    return Array.isArray(raw)
+      ? raw.filter((t): t is Template => typeof t?.name === 'string' && typeof t?.text === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function storeTemplates(list: Template[]) {
+  try {
+    localStorage.setItem(TEMPLATES_KEY, JSON.stringify(list));
+  } catch {
+    /* not remembered */
+  }
+}
+
+export async function saveTemplate(ctx: Ctx, text: string) {
+  const list = loadTemplates();
+  const a = await ctx.ask({
+    title: 'Save as template',
+    message: 'Templates are available in every repository, from the commit button’s menu.',
+    fields: [
+      { name: 'name', label: 'Name', placeholder: 'Bug fix' },
+      { name: 'text', label: 'Message', type: 'textarea', value: text },
+    ],
+    confirmLabel: 'Save template',
+  });
+  if (!a) return;
+  const name = String(a.name).trim();
+  storeTemplates([...list.filter((t) => t.name !== name), { name, text: String(a.text) }]);
+  ctx.toast(`Saved template "${name}"`);
+}
+
+export async function removeTemplates(ctx: Ctx) {
+  const list = loadTemplates();
+  const a = await ctx.ask({
+    title: 'Remove templates',
+    fields: [
+      { name: 'names', label: 'Templates', type: 'checklist', options: list.map((t) => ({ value: t.name, label: t.name })) },
+    ],
+    confirmLabel: 'Remove',
+    danger: true,
+  });
+  if (!a) return;
+  const gone = a.names as string[];
+  storeTemplates(list.filter((t) => !gone.includes(t.name)));
 }

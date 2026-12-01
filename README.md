@@ -12,6 +12,9 @@ A fast, native visual Git client. Rust core, Tauri shell, a small React UI for t
 - **Toolbar** — Undo, Redo, Fetch, Pull (fast-forward / fast-forward only / rebase), Push (and force-with-lease), Branch, Stash, Pop.
 - **Remotes** — add, rename and remove remotes, edit their URLs and fetch one at a time (click or right-click a remote's name in the sidebar). Set or unset a branch's upstream, push a tag, and delete a branch or tag on a remote; every remote delete asks first and names the remote and the ref. Refs on a remote are always addressed in full (`refs/heads/…`, `refs/tags/…`), so a branch and a tag with the same name are never confused.
 - **Working tree** — stage, unstage and discard files, view diffs, commit or amend. Select several files with ⌘-click or Shift-click; the list's header buttons and the context menu then stage, unstage, discard or stash just those.
+- **Committing** — ⌘↩ commits, ⌘⇧↩ commits and pushes. The caret next to the commit button holds *Commit and push*, *Skip hooks* (`--no-verify`, for the next commit only), co-authors (picked from the history's authors or typed in, added as `Co-authored-by` trailers, and kept for the following commits until removed) and message templates: the repository's `commit.template` (comment lines dropped) and your own saved ones, which every repository shares.
+- **Ignore and stop tracking** — right-click an untracked file to ignore it (exactly that path, its extension or its folder; in the shared `.gitignore` or this clone's `.git/info/exclude`), or a tracked one to stop tracking it (kept on disk, optionally ignored). Rules match the path literally: `app/[id]/page.tsx` never ignores `app/i/page.tsx`.
+- **Restore a file from a commit** — right-click a file in a commit's file list or its history to put that version in the working tree as an unstaged change (a deleted file: the version before). It can be undone.
 - **Stashes** — stash everything, or only selected files (right-click a file, or select several). A stash's panel lists its untracked files too, and any one file can be applied on its own (hover it, or right-click): Git merges it in as it would the whole stash, never overwrites local edits, and keeps the stash.
 - **Diffs** — inline or side by side (remembered), syntax highlighting chosen by file extension, and word-level highlights where a removed line is paired with an added one. The highlighter loads the first time a diff opens, so it never slows the first paint; very long lines and very large diffs are shown plain. File content is always displayed as text.
 - **Hunk and line staging** — in a working-tree diff, stage, unstage or discard one hunk at a time, or pick single lines by clicking their line numbers (shift-click or drag for a range) and act on just those. Discards ask first and can be undone; hunks discarded together undo in one step. Untracked, renamed and conflicted files are staged as a whole; new and deleted files by whole hunk.
@@ -61,7 +64,7 @@ repository's `.git` directory, never committed) and reverses them:
 | Checkout | checks out what you were on (and removes a branch the checkout created) |
 | Create / delete branch or tag | deletes / restores it at the same commit |
 | Stash (all or selected files) / drop stash | pops it / restores the dropped stash |
-| Discard files, hunks or lines | puts back exactly what was discarded (bytes, file mode, links) |
+| Discard files, hunks or lines; restore a file from a commit | puts back exactly what was there (bytes, file mode, links) |
 | Discard all, hard reset over uncommitted work | brings back the staged, unstaged and untracked changes (`stash apply --index`) |
 
 Two rules keep this safe:

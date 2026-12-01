@@ -3,6 +3,7 @@
 // graph; clicking a commit selects it there.
 import { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
+import { restoreFile } from './actions.ts';
 import { core } from './api.ts';
 import { DiffView } from './DiffView.tsx';
 import { languageOf, lineHtml, loadHighlighter } from './highlight.ts';
@@ -94,6 +95,13 @@ function HistoryPane({
                   disabled: c.status === 'D' && !c.parents[0],
                   onClick: () => blameAt(i),
                 },
+                c.status === 'D'
+                  ? {
+                      label: 'Restore the version before this commit',
+                      disabled: !c.parents[0],
+                      onClick: () => void restoreFile(ctx, c.path, c.parents[0]),
+                    }
+                  : { label: 'Restore this version', onClick: () => void restoreFile(ctx, c.path, c.sha) },
                 { separator: true },
                 { label: 'Copy commit hash', onClick: () => ctx.copy(c.sha, 'Commit hash') },
               ])

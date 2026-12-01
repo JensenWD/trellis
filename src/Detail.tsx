@@ -1,11 +1,27 @@
 // Right panel: details of the selected commit or stash, or the working-tree
 // changes with staging and the commit form.
 import { useEffect, useRef, useState } from 'react';
-import { ArchiveRestore, Copy, Minus, Plus, Undo2, X } from 'lucide-react';
-import { applyStashFile, conflictMenu, discardAll, discardFiles, dropStash, filePaths, stashChanges } from './actions.ts';
+import { ArchiveRestore, ChevronDown, Copy, Minus, Plus, Undo2, Users, X } from 'lucide-react';
+import {
+  applyStashFile,
+  chooseCoAuthors,
+  conflictMenu,
+  discardAll,
+  discardFiles,
+  dropStash,
+  filePaths,
+  ignoreFiles,
+  loadTemplates,
+  push,
+  removeTemplates,
+  restoreFile,
+  saveTemplate,
+  stashChanges,
+  untrackFiles,
+} from './actions.ts';
 import { core } from './api.ts';
 import { Avatar, avatarsEnabled } from './Avatar.tsx';
-import type { CommitDetail, FileStatus } from './types.ts';
+import type { CommitDetail, CommitInfo, FileStatus } from './types.ts';
 import { FilePath, StatusBadge, formatDate, shortSha, useApp } from './ui.tsx';
 import type { Ctx, MenuItem } from './ui.tsx';
 
@@ -74,6 +90,11 @@ function WipFile({
   );
 }
 
+/** Files git tracks and still has on disk: newly added or deleted files
+ *  are unstaged or restored instead. */
+const untrackable = (f: FileStatus) =>
+  !f.untracked && !f.conflicted && f.x !== 'A' && f.x !== 'D' && f.y !== 'D';
+
 /** The context menu of one working-tree file. */
 function fileMenu(ctx: Ctx, file: FileStatus, staged: boolean): MenuItem[] {
   if (file.conflicted) return conflictMenu(ctx, file);
@@ -84,6 +105,9 @@ function fileMenu(ctx: Ctx, file: FileStatus, staged: boolean): MenuItem[] {
       : { label: 'Stage file', onClick: () => ctx.op('stage', { paths }) },
     ...(staged ? [] : [{ label: 'Discard changes…', danger: true, onClick: () => discardFiles(ctx, [file]) }]),
     { label: 'Stash this file…', onClick: () => stashChanges(ctx, [file]) },
+    file.untracked
+      ? { label: 'Ignore…', onClick: () => ignoreFiles(ctx, [file]) }
+      : { label: 'Stop tracking…', disabled: !untrackable(file), onClick: () => untrackFiles(ctx, [file]) },
     { separator: true },
     // A staged rename has no history under its new name yet.
     {
@@ -114,6 +138,11 @@ function filesMenu(ctx: Ctx, files: FileStatus[], staged: boolean): MenuItem[] {
       ? []
       : [{ label: `Discard changes to ${n} files…`, danger: true, disabled: !usable.length, onClick: () => discardFiles(ctx, usable) }]),
     { label: `Stash ${n} files…`, disabled: !usable.length, onClick: () => stashChanges(ctx, usable) },
+    ...(files.every((f) => f.untracked)
+      ? [{ label: `Ignore ${n} files…`, onClick: () => ignoreFiles(ctx, files) }]
+      : files.every(untrackable)
+        ? [{ label: `Stop tracking ${n} files…`, onClick: () => untrackFiles(ctx, files) }]
+        : []),
     { separator: true },
     { label: 'Copy paths', onClick: () => ctx.copy(files.map((f) => f.path).join('\n'), 'Paths') },
   ];
@@ -201,14 +230,71 @@ function WipPanel() {
     !ctx.busy && conflicts === 0 && (draft.amend || snap.files.length > 0) && (draft.amend || draft.message.trim() !== '');
   const stageAllFirst = staged.length === 0 && !draft.amend;
 
-  const commit = async () => {
-    if (!canCommit) return;
+  const coAuthors = draft.coAuthors ?? [];
+  const canPush = !!snap.branch && snap.remotes.length > 0;
+  // The configured identity (left out of co-author suggestions) and the
+  // repository's commit template.
+  const [info, setInfo] = useState<CommitInfo | null>(null);
+  useEffect(() => {
+    let live = true;
+    core<CommitInfo>('commitInfo', { root: snap.repo.root })
+      .then((i) => live && setInfo(i))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [snap.repo.root]);
+
+  const commit = async (andPush = false) => {
+    if (!canCommit || (andPush && !canPush)) return;
     const res = await ctx.op('commit', {
       message: draft.message.trim(),
       amend: draft.amend,
       stageAll: stageAllFirst,
+      noVerify: !!draft.noVerify,
+      coAuthors,
     });
-    if (res.ok) setDraft({ message: '', amend: false });
+    if (!res.ok) return;
+    // Co-authors stay for the next commit (pairing); skipping hooks does not.
+    setDraft({ message: '', amend: false, coAuthors });
+    if (andPush) await push(ctx);
+  };
+
+  const insert = async (text: string) => {
+    const current = draft.message.trim();
+    if (current && current !== text.trim()) {
+      const ok = await ctx.ask({
+        title: 'Replace the message?',
+        message: 'The commit message you have written is replaced by the template.',
+        confirmLabel: 'Replace',
+      });
+      if (!ok) return;
+    }
+    setDraft({ ...draft, message: text, loaded: undefined });
+    document.querySelector<HTMLTextAreaElement>('.commit-form textarea')?.focus();
+  };
+
+  const commitMenu = (e: React.MouseEvent) => {
+    const templates = loadTemplates();
+    ctx.menu(e, [
+      { label: 'Commit and push', hint: '⌘⇧↩', disabled: !canCommit || !canPush, onClick: () => void commit(true) },
+      { separator: true },
+      {
+        label: 'Skip hooks (--no-verify)',
+        checked: !!draft.noVerify,
+        onClick: () => setDraft({ ...draft, noVerify: !draft.noVerify }),
+      },
+      {
+        label: coAuthors.length ? `Co-authors (${coAuthors.length})…` : 'Add co-authors…',
+        onClick: () =>
+          void chooseCoAuthors(ctx, coAuthors, info?.email).then((list) => list && setDraft({ ...draft, coAuthors: list })),
+      },
+      { separator: true },
+      ...(info?.template ? [{ label: 'Insert repository template', onClick: () => void insert(info.template!) }] : []),
+      ...templates.map((t) => ({ label: `Insert template: ${t.name}`, onClick: () => void insert(t.text) })),
+      { label: 'Save message as template…', disabled: !draft.message.trim(), onClick: () => void saveTemplate(ctx, draft.message) },
+      ...(templates.length ? [{ label: 'Remove templates…', onClick: () => void removeTemplates(ctx) }] : []),
+    ]);
   };
 
   // Ticking Amend fills an empty box with the previous commit's message;
@@ -327,9 +413,36 @@ function WipPanel() {
           spellCheck
           onChange={(e) => setDraft({ ...draft, message: e.target.value })}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void commit();
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              void commit(e.shiftKey);
+            }
           }}
         />
+        {(coAuthors.length > 0 || draft.noVerify) && (
+          <div className="commit-chips">
+            {coAuthors.map((c) => (
+              <span key={c.email} className="chip removable" data-tip={`Co-authored-by: ${c.name} <${c.email}>`}>
+                <Users size={11} />
+                {c.name}
+                <button
+                  aria-label={`Remove co-author ${c.name}`}
+                  onClick={() => setDraft({ ...draft, coAuthors: coAuthors.filter((x) => x.email !== c.email) })}
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+            {draft.noVerify && (
+              <span className="chip removable warn" data-tip="The pre-commit and commit-msg hooks will not run">
+                Skipping hooks
+                <button aria-label="Run hooks" onClick={() => setDraft({ ...draft, noVerify: false })}>
+                  <X size={11} />
+                </button>
+              </span>
+            )}
+          </div>
+        )}
         <label className="check">
           <input
             type="checkbox"
@@ -339,15 +452,20 @@ function WipPanel() {
           />
           Amend previous commit
         </label>
-        <button className="btn primary wide" disabled={!canCommit} onClick={() => void commit()}>
-          {conflicts > 0
-            ? 'Resolve conflicts to commit'
-            : draft.amend
-              ? 'Amend commit'
-              : stageAllFirst
-                ? `Stage all and commit (${snap.files.length})`
-                : `Commit ${staged.length} staged file${staged.length === 1 ? '' : 's'}`}
-        </button>
+        <div className="split-btn">
+          <button className="btn primary wide" disabled={!canCommit} onClick={() => void commit()} data-tip="⌘↩ commits, ⌘⇧↩ commits and pushes">
+            {conflicts > 0
+              ? 'Resolve conflicts to commit'
+              : draft.amend
+                ? 'Amend commit'
+                : stageAllFirst
+                  ? `Stage all and commit (${snap.files.length})`
+                  : `Commit ${staged.length} staged file${staged.length === 1 ? '' : 's'}`}
+          </button>
+          <button className="btn split-more" aria-label="More commit options" data-tip="Commit and push, hooks, co-authors, templates" onClick={commitMenu}>
+            <ChevronDown size={14} />
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -471,7 +589,16 @@ function CommitPanel({ sha }: { sha: string }) {
                           { label: 'Apply this file', onClick: () => void applyStashFile(ctx, stash, f.path) },
                           { separator: true },
                         ]
-                      : []),
+                      : [
+                          f.status === 'D'
+                            ? {
+                                label: 'Restore the version before this commit',
+                                disabled: !detail.parents[0],
+                                onClick: () => void restoreFile(ctx, f.path, detail.parents[0]),
+                              }
+                            : { label: 'Restore this version', onClick: () => void restoreFile(ctx, f.path, sha) },
+                          { separator: true },
+                        ]),
                     { label: 'File history', disabled: !inHistory, onClick: () => ctx.openFile(f.path, 'history', sha) },
                     f.status === 'D'
                       ? {

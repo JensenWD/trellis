@@ -12,6 +12,7 @@
 use crate::conflict;
 use crate::files;
 use crate::git;
+use crate::ignore;
 use crate::patch;
 use crate::read::{self, RepoInfo};
 use serde::{Deserialize, Serialize};
@@ -482,15 +483,89 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             if amend {
                 args.push("--amend");
             }
+            // Skip the pre-commit and commit-msg hooks.
+            if flag(p, "noVerify") {
+                args.push("--no-verify");
+            }
             match msg {
                 Some(m) => args.extend(["-m", m]),
                 None if amend => args.push("--no-edit"),
                 None => return Err("Enter a commit message first".into()),
             }
+            let trailers = co_author_trailers(p)?;
+            for t in &trailers {
+                args.extend(["--trailer", t]);
+            }
             git::write(root, &args)?;
             let subject = msg.and_then(|m| m.lines().next()).unwrap_or("");
             let label = if amend { "Amend commit".to_string() } else { format!("Commit \"{subject}\"") };
             moved(root, &before, label, "--soft")
+        }
+
+        // Restores one file's content from a commit into the working tree
+        // (not the index), as an undoable change.
+        "restoreFile" => {
+            let path = file_arg(p, "path")?;
+            let sha = safe(text(p, "sha")?)?;
+            let commit = commit_sha(root, sha).ok_or_else(|| format!("Unknown commit {sha}"))?;
+            let label = format!("Restore {path} from {}", short(&commit));
+            let source = format!("--source={commit}");
+            let entry = file_entry(root, &[path], label, None, || {
+                git::write(root, &with_paths(&["restore", &source, "--worktree"], &[path])).map(drop)
+            })?;
+            message = Some(match entry {
+                Some(_) => format!("Restored {path} from {}. Undo with ⌘Z.", short(&commit)),
+                None => format!("{path} already matches {}", short(&commit)),
+            });
+            entry
+        }
+        // Adds an ignore rule for an untracked file, its extension or its folder.
+        "ignore" => {
+            let place = text(p, "place")?;
+            let scope = text(p, "scope")?;
+            let rules =
+                list(p, "paths").iter().map(|path| ignore::rule(path, scope)).collect::<Result<Vec<_>, _>>()?;
+            if rules.is_empty() {
+                return Err("No files to ignore".into());
+            }
+            let file = ignore::target(root, place)?;
+            ignore::append(&file, &rules)?;
+            let name = if place == "gitignore" { ".gitignore" } else { "info/exclude" };
+            message = Some(match rules.as_slice() {
+                [one] => format!("Added {one} to {name}"),
+                many => format!("Added {} rules to {name}", many.len()),
+            });
+            None
+        }
+        // Removes files from the index but keeps them on disk; optionally
+        // ignores them so they don't come back as untracked.
+        "untrack" => {
+            let paths = list(p, "paths");
+            if paths.is_empty() {
+                return Err("No files to stop tracking".into());
+            }
+            for path in &paths {
+                if !read::is_inside(path) {
+                    return Err(format!("Invalid path {path}"));
+                }
+            }
+            let rules = if flag(p, "ignore") {
+                paths.iter().map(|path| ignore::rule(path, "file")).collect::<Result<Vec<_>, _>>()?
+            } else {
+                Vec::new()
+            };
+            git::write(root, &with_paths(&["rm", "--cached", "-q"], &paths))?;
+            if !rules.is_empty() {
+                ignore::append(&root.join(".gitignore"), &rules)?;
+            }
+            message = Some(format!(
+                "Stopped tracking {}. Commit to record it.",
+                match paths.as_slice() {
+                    [one] => one.to_string(),
+                    many => format!("{} files", many.len()),
+                }
+            ));
+            None
         }
 
         // -- branches ---------------------------------------------------------
@@ -900,6 +975,22 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
 
 fn is_merge(root: &Path, sha: &str) -> bool {
     rev(root, &format!("{sha}^2")).is_some()
+}
+
+/// `Co-authored-by` trailers from `coAuthors: [{ name, email }]`.
+fn co_author_trailers(p: &Value) -> Result<Vec<String>, String> {
+    let Some(list) = p.get("coAuthors").and_then(Value::as_array) else { return Ok(Vec::new()) };
+    list.iter()
+        .map(|a| {
+            let name = a.get("name").and_then(Value::as_str).unwrap_or("").trim();
+            let email = a.get("email").and_then(Value::as_str).unwrap_or("").trim();
+            let bad = |s: &str| s.is_empty() || s.chars().any(|c| c.is_control() || c == '<' || c == '>');
+            if bad(name) || bad(email) || !email.contains('@') {
+                return Err(format!("\"{name} <{email}>\" is not a valid co-author"));
+            }
+            Ok(format!("Co-authored-by: {name} <{email}>"))
+        })
+        .collect()
 }
 
 /// `git stash push -u`, of everything or only `paths` (taken literally).

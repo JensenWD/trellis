@@ -19,10 +19,11 @@ export const laneColor = (n: number) => LANE_COLORS[n % LANE_COLORS.length];
 export interface Field {
   name: string;
   label: string;
-  type?: 'text' | 'checkbox' | 'select';
-  value?: string | boolean;
+  /** `checklist`: pick any number of `options`; its answer is the picked values. */
+  type?: 'text' | 'textarea' | 'checkbox' | 'select' | 'checklist';
+  value?: string | boolean | string[];
   placeholder?: string;
-  options?: { value: string; label: string }[];
+  options?: { value: string; label: string; detail?: string }[];
   optional?: boolean;
 }
 
@@ -34,7 +35,7 @@ export interface AskConfig {
   danger?: boolean;
 }
 
-export type Answers = Record<string, string | boolean>;
+export type Answers = Record<string, string | boolean | string[]>;
 
 export interface MenuItem {
   label?: string;
@@ -42,6 +43,10 @@ export interface MenuItem {
   danger?: boolean;
   disabled?: boolean;
   separator?: boolean;
+  /** A toggle: shows a check mark when true. */
+  checked?: boolean;
+  /** A keyboard shortcut, shown dimmed on the right. */
+  hint?: string;
 }
 
 export interface OpResult {
@@ -55,6 +60,15 @@ export interface Draft {
   message: string;
   amend: boolean;
   loaded?: string;
+  /** Credited with `Co-authored-by` trailers. */
+  coAuthors?: CoAuthor[];
+  /** Commit with `--no-verify`. */
+  noVerify?: boolean;
+}
+
+export interface CoAuthor {
+  name: string;
+  email: string;
 }
 
 export interface Ctx {
@@ -123,9 +137,11 @@ export function Dialog({
 }) {
   const fields = config.fields ?? [];
   const [values, setValues] = useState<Answers>(() =>
-    Object.fromEntries(fields.map((f) => [f.name, f.value ?? (f.type === 'checkbox' ? false : '')])),
+    Object.fromEntries(
+      fields.map((f) => [f.name, f.value ?? (f.type === 'checkbox' ? false : f.type === 'checklist' ? [] : '')]),
+    ),
   );
-  const first = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
+  const first = useRef<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null>(null);
   const confirm = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (first.current) {
@@ -135,7 +151,7 @@ export function Dialog({
   }, []);
 
   const missing = fields.some(
-    (f) => !f.optional && f.type !== 'checkbox' && !String(values[f.name] ?? '').trim(),
+    (f) => !f.optional && f.type !== 'checkbox' && f.type !== 'checklist' && !String(values[f.name] ?? '').trim(),
   );
   const submit = () => !missing && onClose(values);
 
@@ -149,12 +165,42 @@ export function Dialog({
           e.preventDefault();
           submit();
         }}
-        onKeyDown={(e) => e.key === 'Escape' && onClose(null)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') onClose(null);
+          // In a multi-line field Enter is a new line; ⌘/Ctrl+Enter submits.
+          else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            submit();
+          }
+        }}
       >
         <h2>{config.title}</h2>
         {config.message && <div className="dialog-message">{config.message}</div>}
         {fields.map((f, i) => {
           const ref = i === 0 ? first : undefined;
+          if (f.type === 'checklist')
+            return (
+              <Checklist
+                key={f.name}
+                field={f}
+                picked={(values[f.name] as string[]) ?? []}
+                onChange={(picked) => setValues({ ...values, [f.name]: picked })}
+              />
+            );
+          if (f.type === 'textarea')
+            return (
+              <label key={f.name} className="field">
+                <span>{f.label}</span>
+                <textarea
+                  ref={ref as React.RefObject<HTMLTextAreaElement>}
+                  rows={6}
+                  spellCheck
+                  placeholder={f.placeholder}
+                  value={String(values[f.name])}
+                  onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
+                />
+              </label>
+            );
           if (f.type === 'checkbox')
             return (
               <label key={f.name} className="check">
@@ -213,6 +259,43 @@ export function Dialog({
   );
 }
 
+/** Pick any number of options; a filter appears for long lists. */
+function Checklist({ field, picked, onChange }: { field: Field; picked: string[]; onChange: (picked: string[]) => void }) {
+  const [q, setQ] = useState('');
+  const options = field.options ?? [];
+  const query = q.trim().toLowerCase();
+  const shown = query
+    ? options.filter((o) => `${o.label} ${o.detail ?? ''}`.toLowerCase().includes(query))
+    : options;
+  const toggle = (value: string) =>
+    onChange(picked.includes(value) ? picked.filter((v) => v !== value) : [...picked, value]);
+  return (
+    <div className="field checklist">
+      <span>{field.label}</span>
+      {options.length > 8 && (
+        <input
+          type="search"
+          placeholder="Filter…"
+          aria-label={`Filter ${field.label}`}
+          spellCheck={false}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+        />
+      )}
+      <div className="checklist-items" role="group" aria-label={field.label}>
+        {shown.map((o) => (
+          <label key={o.value} className="check checklist-item">
+            <input type="checkbox" checked={picked.includes(o.value)} onChange={() => toggle(o.value)} />
+            <span className="checklist-label">{o.label}</span>
+            {o.detail && <span className="checklist-detail">{o.detail}</span>}
+          </label>
+        ))}
+        {shown.length === 0 && <div className="side-empty">{options.length ? 'No matches' : 'Nothing to choose from'}</div>}
+      </div>
+    </div>
+  );
+}
+
 export function ContextMenu({
   x,
   y,
@@ -250,22 +333,38 @@ export function ContextMenu({
     };
   }, [onClose]);
   return (
-    <div ref={ref} className="menu" role="menu" style={pos} onMouseDown={(e) => e.stopPropagation()}>
+    <div
+      ref={ref}
+      // A menu with toggles leaves room for their check marks on every item.
+      className={`menu ${items.some((i) => i.checked !== undefined) ? 'with-checks' : ''}`}
+      role="menu"
+      style={pos}
+      onMouseDown={(e) => e.stopPropagation()}
+    >
       {items.map((item, i) =>
         item.separator ? (
           <div key={i} className="menu-sep" />
         ) : (
           <button
             key={i}
-            role="menuitem"
-            className={`menu-item ${item.danger ? 'danger' : ''}`}
+            role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+            aria-checked={item.checked}
+            className={`menu-item ${item.danger ? 'danger' : ''} ${item.checked !== undefined || item.hint ? 'rich' : ''}`}
             disabled={item.disabled}
             onClick={() => {
               onClose();
               item.onClick?.();
             }}
           >
-            {item.label}
+            {item.checked === undefined && !item.hint ? (
+              item.label
+            ) : (
+              <>
+                {item.checked !== undefined && <span className="menu-check">{item.checked ? '✓' : ''}</span>}
+                <span className="menu-label">{item.label}</span>
+                {item.hint && <span className="menu-hint">{item.hint}</span>}
+              </>
+            )}
           </button>
         ),
       )}

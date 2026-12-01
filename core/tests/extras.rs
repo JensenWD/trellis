@@ -283,3 +283,86 @@ fn a_single_file_is_applied_from_a_stash() {
     let err = f.op("stashApplyFile", json!({ "sha": sha, "path": "src/app.txt" })).unwrap_err();
     assert!(err.contains("no changes to src/app.txt"), "{err}");
 }
+
+#[test]
+fn commits_can_skip_hooks_and_credit_co_authors() {
+    let f = Fixture::new();
+    let hook = f.work.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let err = f.op("commit", json!({ "message": "Blocked" })).unwrap_err();
+    assert!(err.contains("refused"), "{err}");
+    f.ok(
+        "commit",
+        json!({
+            "message": "Pair work",
+            "noVerify": true,
+            "coAuthors": [{ "name": "Grace Remote", "email": "grace@example.com" }, { "name": "Lin", "email": "lin@example.com" }],
+        }),
+    );
+    let body = git::try_read(&f.work, &["log", "-1", "--format=%B"]).unwrap();
+    assert_eq!(body, "Pair work\n\nCo-authored-by: Grace Remote <grace@example.com>\nCo-authored-by: Lin <lin@example.com>");
+    assert_eq!(f.undo_label().as_deref(), Some("Commit \"Pair work\""));
+
+    let err = f.op("commit", json!({ "message": "x", "amend": true, "coAuthors": [{ "name": "Bad>", "email": "e@x" }] })).unwrap_err();
+    assert!(err.contains("not a valid co-author"), "{err}");
+}
+
+#[test]
+fn the_commit_template_is_read_without_comments() {
+    let f = Fixture::new();
+    let info: Value = dispatch("commitInfo", &json!({ "root": f.work })).unwrap();
+    assert_eq!(info["email"], "fixture@example.com");
+    assert!(info["template"].is_null());
+
+    f.write(".gitmessage", b"Summary\n\n# Explain why.\nWhy:\n\n");
+    f.git(&["config", "commit.template", ".gitmessage"]);
+    let info: Value = dispatch("commitInfo", &json!({ "root": f.work })).unwrap();
+    assert_eq!(info["template"], "Summary\n\nWhy:");
+}
+
+#[test]
+fn files_are_ignored_and_untracked_literally() {
+    let f = Fixture::new();
+    f.write("app/[id]/page.tsx", b"x\n");
+    f.write("app/i/page.tsx", b"y\n");
+    std::fs::write(f.work.join(".gitignore"), b"node_modules").unwrap(); // no final newline
+
+    f.ok("ignore", json!({ "paths": ["app/[id]/page.tsx"], "scope": "file", "place": "gitignore" }));
+    assert_eq!(f.read(".gitignore").unwrap(), b"node_modules\n/app/\\[id]/page.tsx\n");
+    let ignored = |path: &str| git::read(&f.work, &["check-ignore", "-q", "--no-index", path]).is_ok();
+    assert!(ignored("app/[id]/page.tsx"));
+    assert!(!ignored("app/i/page.tsx"), "the brackets are not a pattern");
+    // Adding the same rule twice changes nothing.
+    f.ok("ignore", json!({ "paths": ["app/[id]/page.tsx"], "scope": "file", "place": "gitignore" }));
+    assert_eq!(f.read(".gitignore").unwrap(), b"node_modules\n/app/\\[id]/page.tsx\n");
+
+    f.ok("ignore", json!({ "paths": ["notes.txt"], "scope": "extension", "place": "exclude" }));
+    assert!(std::fs::read_to_string(f.work.join(".git/info/exclude")).unwrap().ends_with("*.txt\n"));
+    assert!(!f.status().iter().any(|s| s.starts_with("notes.txt")));
+
+    // Stop tracking keeps the file and, when asked, ignores it.
+    f.ok("untrack", json!({ "paths": ["local.txt"], "ignore": true }));
+    assert!(f.read("local.txt").is_some());
+    assert!(f.status().contains(&"local.txt D.".to_string()), "{:?}", f.status());
+    assert!(ignored("local.txt"));
+}
+
+#[test]
+fn a_file_is_restored_from_a_commit_as_an_undoable_change() {
+    let f = Fixture::new();
+    let first = git::try_read(&f.work, &["rev-list", "--max-parents=0", "HEAD"]).unwrap();
+    let readme = f.read("README.md").unwrap();
+
+    let res = f.ok("restoreFile", json!({ "path": "README.md", "sha": first }));
+    assert!(res["message"].as_str().unwrap().starts_with("Restored README.md"));
+    assert_eq!(f.read("README.md").unwrap(), b"# Fixture\n");
+    assert!(f.status().contains(&"src/app.txt M.".to_string()), "the index is untouched");
+    f.ok("undo", json!({}));
+    assert_eq!(f.read("README.md").unwrap(), readme);
+
+    let err = f.op("restoreFile", json!({ "path": "src/search.txt", "sha": first })).unwrap_err();
+    assert!(err.contains("src/search.txt"), "{err}");
+}

@@ -1243,3 +1243,38 @@ pub fn remote_info(root: &Path) -> Result<Vec<RemoteInfo>, String> {
     }
     Ok(list)
 }
+
+// ---- committing ------------------------------------------------------------
+
+/// The largest commit template that is read.
+const MAX_TEMPLATE: u64 = 64 * 1024;
+
+#[derive(Serialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitInfo {
+    /// The configured identity, so it can be left out of co-author suggestions.
+    pub name: Option<String>,
+    pub email: Option<String>,
+    /// `commit.template`, with its `#` comment lines removed (a message given
+    /// with `-m` would keep them).
+    pub template: Option<String>,
+}
+
+pub fn commit_info(root: &Path) -> CommitInfo {
+    let template = git::try_read(root, &["config", "--type=path", "commit.template"]).and_then(|path| {
+        let path = Path::new(&path);
+        let path = if path.is_absolute() { path.to_path_buf() } else { root.join(path) };
+        if std::fs::metadata(&path).ok()?.len() > MAX_TEMPLATE {
+            return None;
+        }
+        let text = std::fs::read_to_string(path).ok()?;
+        let kept: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        let text = kept.join("\n").trim_end().to_string();
+        (!text.trim().is_empty()).then_some(text)
+    });
+    CommitInfo {
+        name: git::try_read(root, &["config", "user.name"]),
+        email: git::try_read(root, &["config", "user.email"]),
+        template,
+    }
+}
