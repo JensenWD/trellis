@@ -36,7 +36,8 @@ function startServer(port, fixture) {
       cwd: root,
       stdio: ['ignore', 'pipe', 'pipe'],
       // GitHub lookups go to a stand-in, never to github.com.
-      env: { ...process.env, TRELLIS_GH: path.join(here, 'fake-gh.mjs') },
+      // Its pull requests come from a file the test writes (see fake-gh.mjs).
+      env: { ...process.env, TRELLIS_GH: path.join(here, 'fake-gh.mjs'), TRELLIS_GH_STATE: path.join(fixture, 'gh-state.json') },
     });
     let out = '';
     const onData = (d) => {
@@ -57,6 +58,7 @@ for (const file of tests) {
   console.log(`\n${file}`);
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'trellis-e2e-'));
   const { child, work } = await startServer(++port, fixture);
+  const ghState = path.join(fixture, 'gh-state.json');
   const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
   // Tests never reach the internet (author pictures, for one); a test that
   // needs a remote host stubs it with page.route.
@@ -75,7 +77,7 @@ for (const file of tests) {
   const { check, failures } = checker();
   try {
     const test = await import(path.join(here, file));
-    await test.default({ page, port, work, check });
+    await test.default({ page, port, work, check, ghState });
   } catch (e) {
     check(false, `threw: ${e.stack ?? e}`);
   }

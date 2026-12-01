@@ -2,7 +2,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import type { GraphFilter } from './filter.ts';
-import type { DiffSpec, FileTab, Snapshot } from './types.ts';
+import type { DiffSpec, FileTab, PullRequests, Snapshot } from './types.ts';
 
 export const LANE_COLORS = [
   '#5eead4',
@@ -92,6 +92,11 @@ export interface Ctx {
   filter: GraphFilter;
   setFilter(filter: GraphFilter): void;
   toast(text: string, kind?: 'info' | 'error'): void;
+  /** Open pull requests on GitHub, once loaded (`repo` null: not on GitHub). */
+  prs: PullRequests | null;
+  /** Reads them again; without `force`, at most once a minute. */
+  loadPrs(force?: boolean): Promise<void>;
+  openPr(number: number): void;
   openRepo(path: string): Promise<void>;
   copy(text: string, what?: string): void;
 }

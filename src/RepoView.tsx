@@ -23,11 +23,16 @@ import { Graph } from './Graph.tsx';
 import { loadFilter, normalize, prune, same, saveFilter } from './filter.ts';
 import type { GraphFilter } from './filter.ts';
 import { Sidebar } from './Sidebar.tsx';
-import type { DiffSpec, FileTab, Overlay, RepoInfo, Snapshot } from './types.ts';
+import type { DiffSpec, FileTab, Overlay, PullRequests, RepoInfo, Snapshot } from './types.ts';
+import { PrView } from './PrView.tsx';
+import { CiIcon } from './CiIcon.tsx';
+import { checksSummary, ciLabel, createPullRequest, prForRef } from './pulls.ts';
 import { AppContext } from './ui.tsx';
 import type { Answers, AskConfig, Ctx, Draft, MenuItem, OpResult } from './ui.tsx';
 
 const PAGE = 3000;
+/** Operations after which pull requests are read again. */
+const REMOTE_OPS = new Set(['push', 'fetch', 'fetchRemote', 'pull']);
 /** Rows requested for the first paint of a repository with no cache. */
 const FIRST_PAGE = 400;
 
@@ -217,12 +222,39 @@ export function RepoView({
     };
   }, [active, refresh]);
 
+  // Open pull requests on GitHub. Read in the background once the repository
+  // is loaded, at most once a minute while it is in use, and right after
+  // anything that talks to a remote. Repositories without a GitHub remote are
+  // only asked again when their remotes change; nothing at all goes out for them.
+  const [prs, setPrs] = useState<PullRequests | null>(null);
+  const prsAt = useRef<{ at: number; remotes: string } | null>(null);
+  const prsLoading = useRef<Promise<void> | null>(null);
+  const loadPrs = useCallback(async (force = false) => {
+    if (!infoRef.current) return;
+    if (prsLoading.current) return prsLoading.current;
+    const remotes = (snapRef.current?.remotes ?? []).join('\n');
+    const last = prsAt.current;
+    if (!force && last && (last.remotes === remotes ? !prsRef.current?.repo || Date.now() - last.at < 60_000 : false)) return;
+    prsAt.current = { at: Date.now(), remotes };
+    prsLoading.current = core<PullRequests>('pullRequests', { root: rootRef.current })
+      .then((list) => setPrs(list))
+      .catch(() => undefined)
+      .finally(() => (prsLoading.current = null));
+    return prsLoading.current;
+  }, []);
+  const prsRef = useRef<PullRequests | null>(null);
+  prsRef.current = prs;
+  useEffect(() => {
+    if (active && snap && !snap.partial) void loadPrs();
+  }, [active, snap, loadPrs]);
+
   const op = useCallback(
     async (name: string, params: Record<string, unknown> = {}, opts: { quiet?: boolean } = {}): Promise<OpResult> => {
       setBusy((n) => n + 1);
       try {
         const res = await core<{ message: string | null }>('op', { root: rootRef.current, op: name, params });
         if (res.message) toast(res.message);
+        if (REMOTE_OPS.has(name) && prsRef.current?.repo) void loadPrs(true);
         return { ok: true };
       } catch (e) {
         const error = (e as Error).message;
@@ -233,7 +265,7 @@ export function RepoView({
         setBusy((n) => n - 1);
       }
     },
-    [refresh, toast],
+    [refresh, toast, loadPrs],
   );
 
   const select = useCallback((id: string | null, reveal = false) => {
@@ -244,6 +276,7 @@ export function RepoView({
 
   const openDiff = useCallback((spec: DiffSpec | null) => setOverlay(spec && { kind: 'diff', spec }), []);
   const openConflict = useCallback((path: string) => setOverlay({ kind: 'conflict', path }), []);
+  const openPr = useCallback((number: number) => setOverlay({ kind: 'pr', number }), []);
   const openFile = useCallback(
     (path: string, tab: FileTab, rev: string | null = null) => setOverlay({ kind: 'file', path, rev, tab }),
     [],
@@ -321,6 +354,9 @@ export function RepoView({
         openConflict,
         openFile,
         showCommit,
+        prs,
+        loadPrs,
+        openPr,
         filter,
         setFilter,
         toast,
@@ -340,6 +376,9 @@ export function RepoView({
       openConflict,
       openFile,
       showCommit,
+      prs,
+      loadPrs,
+      openPr,
       filter,
       setFilter,
       toast,
@@ -365,6 +404,7 @@ export function RepoView({
   if (!snap || !ctx) return <div className="app" hidden={!active} />;
 
   const isBusy = busy > 0 || snap.partial;
+  const currentPr = prForRef(ctx, snap.refs.find((r) => r.current));
   const noBranch = !snap.branch;
   const opNames: Record<string, string> = {
     merge: 'Merge',
@@ -391,6 +431,16 @@ export function RepoView({
               {snap.branch ?? `detached at ${snap.head?.slice(0, 7) ?? '—'}`}
               {snap.behind > 0 && <span className="chip">↓{snap.behind}</span>}
               {snap.ahead > 0 && <span className="chip">↑{snap.ahead}</span>}
+              {currentPr && (
+                <button
+                  className={`chip pr-chip ci-${currentPr.ci}`}
+                  data-tip={`#${currentPr.number} ${currentPr.title}\n${checksSummary(currentPr)}`}
+                  aria-label={`Pull request #${currentPr.number}: ${ciLabel[currentPr.ci]}`}
+                  onClick={() => openPr(currentPr.number)}
+                >
+                  <CiIcon state={currentPr.ci} size={12} />#{currentPr.number}
+                </button>
+              )}
             </span>
           </div>
           <div className="tool-group">
@@ -445,6 +495,14 @@ export function RepoView({
                 menu(e, [
                   { label: 'Push', onClick: () => void push(ctx) },
                   { label: 'Force push (with lease)…', danger: true, onClick: () => void push(ctx, true) },
+                  ...(prs?.repo
+                    ? [
+                        { separator: true },
+                        currentPr
+                          ? { label: `Show pull request #${currentPr.number}`, onClick: () => openPr(currentPr.number) }
+                          : { label: 'Create pull request…', onClick: () => void createPullRequest(ctx) },
+                      ]
+                    : []),
                 ])
               }
             />
@@ -513,6 +571,7 @@ export function RepoView({
             />
             {overlay?.kind === 'diff' && <DiffView spec={overlay.spec} />}
             {overlay?.kind === 'conflict' && <ConflictView key={overlay.path} path={overlay.path} />}
+            {overlay?.kind === 'pr' && <PrView key={overlay.number} number={overlay.number} />}
             {overlay?.kind === 'file' && (
               <FileView key={`${overlay.path}@${overlay.rev}`} path={overlay.path} rev={overlay.rev} tab={overlay.tab} />
             )}

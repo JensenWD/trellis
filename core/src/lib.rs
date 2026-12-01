@@ -8,6 +8,7 @@ pub mod conflict;
 pub mod files;
 pub mod fixture;
 pub mod git;
+pub mod github;
 pub mod graph;
 pub mod ignore;
 pub mod ops;
@@ -73,6 +74,15 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             to_value(avatars::github_avatars(&repo, &authors))
         }
         "remotes" => to_value(read::remote_info(Path::new(text(args, "root")?))?),
+        "pullRequests" => {
+            let repo = read::resolve(Path::new(text(args, "root")?))?;
+            to_value(github::pull_requests(Path::new(&repo.root)))
+        }
+        "createPullRequest" => {
+            let repo = read::resolve(Path::new(text(args, "root")?))?;
+            to_value(github::create(Path::new(&repo.root), args)?)
+        }
+        "openUrl" => github::open_url(text(args, "url")?).map(|_| Value::Null),
         "commitInfo" => to_value(read::commit_info(Path::new(text(args, "root")?))),
         "blame" => to_value(read::blame(Path::new(text(args, "root")?), text(args, "path")?, opt(args, "rev"))?),
         "conflict" => {

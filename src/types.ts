@@ -199,11 +199,49 @@ export type FileTab = 'history' | 'blame';
 export type Overlay =
   | { kind: 'diff'; spec: DiffSpec }
   | { kind: 'conflict'; path: string }
-  | { kind: 'file'; path: string; rev: string | null; tab: FileTab };
+  | { kind: 'file'; path: string; rev: string | null; tab: FileTab }
+  | { kind: 'pr'; number: number };
 
 /** The committer's identity and the repository's commit template. */
 export interface CommitInfo {
   name: string | null;
   email: string | null;
   template: string | null;
+}
+
+export type CiState = 'pass' | 'fail' | 'pending' | 'none';
+
+export interface PrCheck {
+  name: string;
+  state: 'pass' | 'fail' | 'pending' | 'skipped';
+  url: string | null;
+}
+
+export interface PullRequest {
+  number: number;
+  title: string;
+  body: string;
+  author: string;
+  url: string;
+  draft: boolean;
+  /** Branch name on the head repository. */
+  head: string;
+  headOwner: string;
+  crossRepository: boolean;
+  headSha: string;
+  base: string;
+  updatedAt: string;
+  /** `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` or empty. */
+  review: string;
+  checks: PrCheck[];
+  ci: CiState;
+}
+
+/** Open pull requests of the repository's GitHub remote (`repo` null: none). */
+export interface PullRequests {
+  repo: string | null;
+  remote: string | null;
+  defaultBranch: string | null;
+  prs: PullRequest[];
+  error: string | null;
 }

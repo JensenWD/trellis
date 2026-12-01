@@ -1,6 +1,7 @@
 // User-facing actions: prompts and confirmations in front of core operations.
 import { pickDirectory, core } from './api.ts';
 import { isHidden, isSoloed, toggleHidden, toggleSolo } from './filter.ts';
+import { createPullRequest, prForRef } from './pulls.ts';
 import type { FileStatus, RefInfo, Row, Stash, Worktree } from './types.ts';
 import type { CoAuthor, Ctx, MenuItem } from './ui.tsx';
 import { baseName, shortSha } from './ui.tsx';
@@ -141,7 +142,9 @@ export async function dropStash(ctx: Ctx, stash: Stash) {
   if (ok) await ctx.op('stashDrop', { sha: stash.sha });
 }
 
-export async function push(ctx: Ctx, force = false) {
+/** Pushes the checked-out branch. Returns the remote it went to, or null
+ *  when it was cancelled or failed. */
+export async function push(ctx: Ctx, force = false): Promise<string | null> {
   if (force) {
     const ok = await ctx.ask({
       title: `Force push ${ctx.snap.branch}?`,
@@ -149,7 +152,7 @@ export async function push(ctx: Ctx, force = false) {
       confirmLabel: 'Force push',
       danger: true,
     });
-    if (!ok) return;
+    if (!ok) return null;
   }
   let remote: string | undefined;
   if (!ctx.snap.upstream && ctx.snap.remotes.length > 1) {
@@ -166,10 +169,14 @@ export async function push(ctx: Ctx, force = false) {
       ],
       confirmLabel: 'Push',
     });
-    if (!a) return;
+    if (!a) return null;
     remote = String(a.remote);
   }
-  await ctx.op('push', { force, remote });
+  const res = await ctx.op('push', { force, remote });
+  if (!res.ok) return null;
+  const { upstream, remotes } = ctx.snap;
+  const tracked = upstream && remotes.filter((r) => upstream.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
+  return tracked || remote || (remotes.includes('origin') ? 'origin' : remotes[0]) || null;
 }
 
 export async function addWorktree(ctx: Ctx) {
@@ -499,6 +506,15 @@ export function branchMenu(ctx: Ctx, ref: RefInfo): MenuItem[] {
         disabled: !ctx.snap.remotes.length,
         onClick: () => deleteRemoteTag(ctx, ref),
       },
+    );
+  }
+  if (ctx.prs?.repo && ref.kind !== 'tag') {
+    const pr = prForRef(ctx, ref);
+    items.push(
+      sep,
+      pr
+        ? { label: `Show pull request #${pr.number}`, onClick: () => ctx.openPr(pr.number) }
+        : { label: 'Create pull request…', onClick: () => createPullRequest(ctx, ref) },
     );
   }
   items.push(sep, ...graphFilterItems(ctx, ref), sep, { label: 'Copy name', onClick: () => ctx.copy(ref.short, 'Name') });

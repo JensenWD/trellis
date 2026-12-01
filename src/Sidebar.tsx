@@ -17,6 +17,7 @@ import {
   FolderTree,
   GitBranch,
   Plus,
+  RefreshCw,
   Server,
   Tag,
 } from 'lucide-react';
@@ -32,6 +33,8 @@ import {
   worktreeMenu,
 } from './actions.ts';
 import type { RefInfo } from './types.ts';
+import { CiIcon } from './CiIcon.tsx';
+import { checkoutPr, checksSummary, ciLabel, createPullRequest, openLink, prForRef } from './pulls.ts';
 import { isHidden, isShown, isSoloed, toggleHidden } from './filter.ts';
 import { baseName, useApp } from './ui.tsx';
 
@@ -290,6 +293,7 @@ function RefItem({ r, label, depth = 0 }: { r: RefInfo; label?: string; depth?: 
   const Icon = r.kind === 'tag' ? Tag : r.kind === 'remote' ? Cloud : r.current ? Check : GitBranch;
   const hidden = !r.current && isHidden(ctx.filter, r.name);
   const soloed = isSoloed(ctx.filter, r.name);
+  const pr = r.kind === 'head' ? prForRef(ctx, r) : undefined;
   return (
     <button
       className={`side-item ${r.current ? 'current' : ''} ${ctx.selected === r.sha ? 'active' : ''} ${isShown(ctx.filter, r) ? '' : 'filtered'}`}
@@ -306,6 +310,20 @@ function RefItem({ r, label, depth = 0 }: { r: RefInfo; label?: string; depth?: 
       {r.gone && <span className="chip warn">gone</span>}
       {r.behind > 0 && <span className="chip">↓{r.behind}</span>}
       {r.ahead > 0 && <span className="chip">↑{r.ahead}</span>}
+      {pr && (
+        <span
+          className="side-pr"
+          aria-hidden="true"
+          data-tip={`Pull request #${pr.number}: ${ciLabel[pr.ci]}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            ctx.openPr(pr.number);
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
+          <CiIcon state={pr.ci} size={12} />
+        </span>
+      )}
       {soloed && <Crosshair size={12} className="solo-mark" aria-label="Soloed" />}
       {!r.current && (
         // Quick toggle; the context menu offers the same (and solo) by keyboard.
@@ -393,6 +411,7 @@ export function Sidebar() {
             ))}
             {snap.remotes.length === 0 && <div className="side-empty">No remotes</div>}
           </Section>
+          {ctx.prs?.repo && <PullRequestSection match={match} />}
           <Section id="tags" title="Tags" count={tags.length} extra={<GroupEye prefix="refs/tags/" what="tags" />}>
             <Refs refs={tags} nameOf={shortName} scope="tag" refPrefix="refs/tags/" />
           </Section>
@@ -480,5 +499,59 @@ function RemoteGroup({ remote, refs, hideIfEmpty }: { remote: string; refs: RefI
       </button>
       {open && <Refs refs={refs} nameOf={nameOf} scope={key} refPrefix={prefix} depth={1} />}
     </div>
+  );
+}
+
+/** Open pull requests on GitHub, with their checks. Shown only for
+ *  repositories with a GitHub remote. */
+function PullRequestSection({ match }: { match: (text: string) => boolean }) {
+  const ctx = useApp();
+  const info = ctx.prs!;
+  const list = info.prs.filter((p) => match(`#${p.number} ${p.title} ${p.head} ${p.author}`));
+  const [loading, setLoading] = useState(false);
+  const reload = () => {
+    setLoading(true);
+    void ctx.loadPrs(true).finally(() => setLoading(false));
+  };
+  return (
+    <Section
+      id="prs"
+      title="Pull requests"
+      count={list.length}
+      onAdd={() => void createPullRequest(ctx)}
+      addLabel="Create pull request for the current branch"
+      extra={
+        <button className={`icon-btn ${loading ? 'spinning' : ''}`} aria-label="Refresh pull requests" data-tip={`Refresh (${info.repo})`} onClick={reload}>
+          <RefreshCw size={13} />
+        </button>
+      }
+    >
+      {info.error && <div className="side-empty side-error">{info.error}</div>}
+      {!info.error && info.prs.length === 0 && <div className="side-empty">No open pull requests</div>}
+      {list.map((p) => (
+        <button
+          key={p.number}
+          className="side-item side-pr-item"
+          data-pr={p.number}
+          data-tip={`#${p.number} ${p.title}\n${p.head} → ${p.base} · ${p.author}\n${checksSummary(p)}`}
+          onClick={() => ctx.openPr(p.number)}
+          onContextMenu={(e) =>
+            ctx.menu(e, [
+              { label: 'Show pull request', onClick: () => ctx.openPr(p.number) },
+              { label: 'Open on GitHub', onClick: () => openLink(ctx, p.url) },
+              { label: 'Check out branch', disabled: p.crossRepository, onClick: () => void checkoutPr(ctx, p) },
+              { separator: true },
+              { label: 'Copy link', onClick: () => ctx.copy(p.url, 'Link') },
+            ])
+          }
+        >
+          <CiIcon state={p.ci} />
+          <span className="side-label">
+            <span className="pr-number">#{p.number}</span> {p.title}
+          </span>
+          {p.draft && <span className="chip">draft</span>}
+        </button>
+      ))}
+    </Section>
   );
 }

@@ -57,7 +57,7 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn gh() -> String {
+pub(crate) fn gh() -> String {
     // Overridable so tests can stand in for GitHub.
     std::env::var("TRELLIS_GH").unwrap_or_else(|_| "gh".into())
 }
