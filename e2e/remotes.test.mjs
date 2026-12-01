@@ -1,18 +1,18 @@
 // Remote management from the sidebar and ref menus. Every remote operation
 // targets the fixture's own bare repository.
 import path from 'node:path';
-import { git, idle, open } from './lib.mjs';
+import { expandSidebar, git, idle, open } from './lib.mjs';
 
 export default async function ({ page, port, work, check }) {
   const origin = path.join(path.dirname(work), 'origin.git');
   const other = path.join(path.dirname(work), 'other');
   const remoteRefs = () => git(origin, 'for-each-ref', '--format=%(refname)').split('\n').filter(Boolean);
   await open(page, port, work);
+  await expandSidebar(page);
 
   const remoteSection = page.locator('.side-section:has(button.side-toggle span:text-is("Remote"))');
-  const group = (name) => remoteSection.locator(`button.side-group:text-is("${name}")`);
-  const remoteItem = (remote, label) =>
-    remoteSection.locator(`div:has(> button.side-group:text-is("${remote}")) .side-item:has(.side-label:text-is("${label}"))`);
+  const group = (name) => remoteSection.locator(`[data-remote="${name}"]`);
+  const remoteItem = (remote, label) => remoteSection.locator(`[data-ref="refs/remotes/${remote}/${label}"]`);
   const menu = async (locator, item) => {
     await locator.click({ button: 'right' });
     await page.click(`.menu-item:text-is("${item}")`);
@@ -35,12 +35,14 @@ export default async function ({ page, port, work, check }) {
   await remoteSection.locator('button[aria-label="Add remote"]').click();
   await dialog({ Name: 'team/one', URL: origin });
   check(git(work, 'remote').split('\n').includes('team/one'), 'remote added');
+  await expandSidebar(page);
   check((await remoteItem('team/one', 'feature/login').count()) === 1, 'its branches are listed under it after the fetch');
 
   // Rename and edit its URL.
   await menu(group('team/one'), 'Rename…');
   await dialog({ 'New name': 'mirror' });
   check(git(work, 'remote').split('\n').includes('mirror'), 'remote renamed');
+  await expandSidebar(page);
   await menu(group('mirror'), 'Edit URL…');
   check((await page.locator('.dialog input').inputValue()) === origin, 'URL dialog shows the current URL');
   await dialog({ URL: other });
@@ -60,7 +62,7 @@ export default async function ({ page, port, work, check }) {
   check(git(work, 'branch', '--list', 'feature/login').trim() !== '', 'local branch kept');
 
   // Tags: push to a chosen remote, then delete it there.
-  const tag = page.locator('.side-item:has(.side-label:text-is("v0.1.0"))');
+  const tag = page.locator('.sidebar [data-ref="refs/tags/v0.1.0"]');
   await menu(tag, 'Push tag…');
   await dialog({ Remote: 'origin' });
   check(remoteRefs().includes('refs/tags/v0.1.0'), 'tag pushed to origin');
@@ -72,7 +74,7 @@ export default async function ({ page, port, work, check }) {
   check(git(work, 'tag', '--list', 'v0.1.0').trim() === 'v0.1.0', 'local tag kept');
 
   // Upstream of a local branch.
-  const local = page.locator('.side-section:has(button.side-toggle span:text-is("Local")) .side-item:has(.side-label:text-is("feature/search"))');
+  const local = page.locator('.sidebar [data-ref="refs/heads/feature/search"]');
   await menu(local, 'Set upstream…');
   await dialog({ 'Upstream branch': 'refs/remotes/origin/main' });
   check(git(work, 'rev-parse', '--abbrev-ref', 'feature/search@{upstream}').trim() === 'origin/main', 'upstream set');

@@ -3,7 +3,7 @@
 // remote) and tabs.
 import fs from 'node:fs';
 import path from 'node:path';
-import { git, idle, open, refresh } from './lib.mjs';
+import { expandSidebar, git, idle, open, refresh } from './lib.mjs';
 
 export default async function ({ page, port, work, check }) {
   const origin = path.join(path.dirname(work), 'origin.git');
@@ -67,6 +67,7 @@ export default async function ({ page, port, work, check }) {
   check((await page.locator('.repo-btn.static .chip').count()) === 0, 'in sync: no ahead/behind');
 
   // Tabs: open the other worktree, switch, close.
+  await expandSidebar(page);
   await page.locator('.side-item.worktree:has-text("work-hotfix")').dblclick();
   await page.waitForFunction(() => document.querySelectorAll('.tab').length === 2);
   await page.waitForSelector('.app:not([hidden]) .row');

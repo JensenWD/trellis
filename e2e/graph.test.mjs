@@ -1,6 +1,6 @@
 // Graph controls: hide and solo refs (remembered, never flipping on first
 // paint), author filter, and column hide / resize / reorder.
-import { git, idle, open } from './lib.mjs';
+import { expandSidebar, git, idle, open } from './lib.mjs';
 
 export default async function ({ page, port, work, check }) {
   // Record whether a commit ever appears, from before the app's first paint.
@@ -11,9 +11,9 @@ export default async function ({ page, port, work, check }) {
     }).observe(document, { subtree: true, childList: true, characterData: true });
   });
   await open(page, port, work);
+  await expandSidebar(page);
   const subjects = () => page.locator('.row .cell.subject').allTextContents();
-  const local = (name) =>
-    page.locator(`.side-section:has(button.side-toggle span:text-is("Local")) .side-item:has(.side-label:text-is("${name}"))`);
+  const local = (name) => page.locator(`.sidebar [data-ref="refs/heads/${name}"]`);
   const menu = async (locator, item) => {
     await locator.click({ button: 'right' });
     await page.click(`.menu-item:text-is("${item}")`);
@@ -42,6 +42,7 @@ export default async function ({ page, port, work, check }) {
   await page.reload();
   await page.waitForSelector('.row');
   await idle(page);
+  await expandSidebar(page);
   let appeared = await page.evaluate(() => [...window.__appeared]);
   check(!appeared.includes('Add search box'), 'reload never shows the hidden commits, not even briefly');
 
@@ -52,6 +53,7 @@ export default async function ({ page, port, work, check }) {
   await page.reload();
   await page.waitForSelector('.row');
   await idle(page);
+  await expandSidebar(page);
   appeared = await page.evaluate(() => [...window.__appeared]);
   const ancestry = git(work, 'log', '--format=%s', 'hotfix').trim().split('\n');
   check(!appeared.includes('Tune startup performance') && !appeared.includes('Add search box'), 'first paint already soloed (stale cache skipped)', appeared);

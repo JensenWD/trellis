@@ -1,5 +1,7 @@
-// Left panel: branches, remotes, tags, stashes and worktrees.
-import { useState } from 'react';
+// Left panel: branches, remotes, tags, stashes and worktrees. Sections start
+// collapsed; names with slashes are grouped into folders (`astra/feature-101`
+// sits in an `astra` folder). What is open is remembered per repository.
+import { createContext, useContext, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Archive,
@@ -10,9 +12,12 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  Folder,
+  FolderOpen,
   FolderTree,
   GitBranch,
   Plus,
+  Server,
   Tag,
 } from 'lucide-react';
 import {
@@ -30,7 +35,34 @@ import type { RefInfo } from './types.ts';
 import { isHidden, isShown, isSoloed, toggleHidden } from './filter.ts';
 import { baseName, useApp } from './ui.tsx';
 
+// ---- open / closed state ---------------------------------------------------------
+
+const OPEN_KEY = (root: string) => `trellis.sidebar.${root}`;
+
+function readOpen(root: string): Record<string, boolean> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(OPEN_KEY(root)) ?? 'null');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+interface Openness {
+  isOpen(key: string, fallback: boolean): boolean;
+  set(changes: Record<string, boolean>): void;
+  /** While filtering, everything holding a match is open. */
+  forced: boolean;
+}
+
+const OpenContext = createContext<Openness | null>(null);
+const useOpen = () => useContext(OpenContext)!;
+
+/** Each level of a tree indents by this much. */
+const INDENT = 14;
+
 function Section({
+  id,
   title,
   count,
   onAdd,
@@ -38,6 +70,8 @@ function Section({
   extra,
   children,
 }: {
+  /** Key for remembering whether it is open. */
+  id: string;
   title: string;
   count: number;
   onAdd?: () => void;
@@ -46,11 +80,19 @@ function Section({
   extra?: ReactNode;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(true);
+  const state = useOpen();
+  const key = `section:${id}`;
+  // Sections start collapsed; a filter opens the ones with matches.
+  const open = (state.forced && count > 0) || state.isOpen(key, false);
   return (
     <section className="side-section">
       <header>
-        <button className="side-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button
+          className="side-toggle"
+          aria-expanded={open}
+          data-section={id}
+          onClick={() => state.set({ [key]: !open })}
+        >
           {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           <span>{title}</span>
           <span className="count">{count}</span>
@@ -86,6 +128,147 @@ function Limited<T>({ items, children }: { items: T[]; children: (item: T) => Re
   );
 }
 
+// ---- folders ----------------------------------------------------------------------
+
+interface FolderNode {
+  kind: 'folder';
+  name: string;
+  /** Path below the section, without a trailing slash: `astra/deep`. */
+  path: string;
+  children: TreeNode[];
+  count: number;
+  /** Holds the checked-out branch. */
+  current: boolean;
+}
+
+interface LeafNode {
+  kind: 'ref';
+  ref: RefInfo;
+  label: string;
+}
+
+type TreeNode = FolderNode | LeafNode;
+
+/** Groups refs into folders by the slashes in `nameOf(ref)`. Folders come
+ *  first (by name); refs keep their order. */
+function buildTree(refs: RefInfo[], nameOf: (r: RefInfo) => string): TreeNode[] {
+  const root: FolderNode = { kind: 'folder', name: '', path: '', children: [], count: 0, current: false };
+  for (const ref of refs) {
+    const parts = nameOf(ref).split('/');
+    let at = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const path = parts.slice(0, i + 1).join('/');
+      let next = at.children.find((c): c is FolderNode => c.kind === 'folder' && c.path === path);
+      if (!next) {
+        next = { kind: 'folder', name: parts[i], path, children: [], count: 0, current: false };
+        at.children.push(next);
+      }
+      next.count++;
+      next.current ||= ref.current;
+      at = next;
+    }
+    at.children.push({ kind: 'ref', ref, label: parts[parts.length - 1] });
+  }
+  const sort = (folder: FolderNode) => {
+    folder.children.sort((a, b) =>
+      a.kind === b.kind ? (a.kind === 'folder' ? a.name.localeCompare((b as FolderNode).name) : 0) : a.kind === 'folder' ? -1 : 1,
+    );
+    for (const c of folder.children) if (c.kind === 'folder') sort(c);
+  };
+  sort(root);
+  return root.children;
+}
+
+function folderKeys(nodes: TreeNode[], scope: string): string[] {
+  return nodes.flatMap((n) => (n.kind === 'folder' ? [`${scope}:${n.path}/`, ...folderKeys(n.children, scope)] : []));
+}
+
+interface TreeProps {
+  nodes: TreeNode[];
+  depth: number;
+  /** Key prefix for remembering folders: `local`, `remote:origin`, `tag`. */
+  scope: string;
+  /** Full ref prefix of this tree, for hiding a folder in the graph. */
+  refPrefix: string;
+  /** Every folder key of the whole tree, for "expand / collapse all". */
+  allKeys: string[];
+}
+
+function RefTree(props: TreeProps) {
+  return (
+    <Limited items={props.nodes}>
+      {(node) =>
+        node.kind === 'ref' ? (
+          <RefItem key={node.ref.name} r={node.ref} label={node.label} depth={props.depth} />
+        ) : (
+          <FolderItem key={node.path} folder={node} {...props} />
+        )
+      }
+    </Limited>
+  );
+}
+
+function FolderItem({ folder, depth, scope, refPrefix, allKeys }: TreeProps & { folder: FolderNode }) {
+  const ctx = useApp();
+  const state = useOpen();
+  const key = `${scope}:${folder.path}/`;
+  // Folders start collapsed, except the one holding the checked-out branch.
+  const open = state.forced || state.isOpen(key, folder.current);
+  const prefix = `${refPrefix}${folder.path}/`;
+  const hidden = isHidden(ctx.filter, prefix);
+  const toggleHide = () => ctx.setFilter(toggleHidden(ctx.filter, prefix));
+  return (
+    <>
+      <button
+        className={`side-item side-folder ${hidden ? 'filtered' : ''}`}
+        style={{ paddingLeft: 10 + depth * INDENT }}
+        aria-expanded={open}
+        data-folder={key}
+        title={`${folder.path}/ — ${folder.count} ${folder.count === 1 ? 'item' : 'items'}${hidden ? ' (hidden from the graph)' : ''}`}
+        onClick={() => state.set({ [key]: !open })}
+        onContextMenu={(e) =>
+          ctx.menu(e, [
+            { label: open ? 'Collapse' : 'Expand', onClick: () => state.set({ [key]: !open }) },
+            { label: 'Expand all folders', onClick: () => state.set(Object.fromEntries(allKeys.map((k) => [k, true]))) },
+            { label: 'Collapse all folders', onClick: () => state.set(Object.fromEntries(allKeys.map((k) => [k, false]))) },
+            { separator: true },
+            { label: hidden ? `Show ${folder.path}/ in graph` : `Hide ${folder.path}/ in graph`, onClick: toggleHide },
+          ])
+        }
+      >
+        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {open ? <FolderOpen size={13} /> : <Folder size={13} />}
+        <span className="side-label">{folder.name}</span>
+        {folder.current && !open && <Check size={11} className="folder-current" aria-label="Holds the checked-out branch" />}
+        <span className="count">{folder.count}</span>
+        <span
+          className={`side-eye ${hidden ? 'on' : ''}`}
+          aria-hidden="true"
+          title={hidden ? 'Show in graph' : 'Hide in graph'}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleHide();
+          }}
+        >
+          {hidden ? <EyeOff size={12} /> : <Eye size={12} />}
+        </span>
+      </button>
+      {open && (
+        <RefTree nodes={folder.children} depth={depth + 1} scope={scope} refPrefix={refPrefix} allKeys={allKeys} />
+      )}
+    </>
+  );
+}
+
+/** A section's refs as a folder tree. */
+function Refs({ refs, nameOf, scope, refPrefix, depth = 0 }: { refs: RefInfo[]; nameOf: (r: RefInfo) => string; scope: string; refPrefix: string; depth?: number }) {
+  const nodes = useMemo(() => buildTree(refs, nameOf), [refs, nameOf]);
+  const allKeys = useMemo(() => folderKeys(nodes, scope), [nodes, scope]);
+  return <RefTree nodes={nodes} depth={depth} scope={scope} refPrefix={refPrefix} allKeys={allKeys} />;
+}
+
+const shortName = (r: RefInfo) => r.short;
+
 /** Shows or hides a whole group of refs (all tags, all remote branches). */
 function GroupEye({ prefix, what }: { prefix: string; what: string }) {
   const ctx = useApp();
@@ -102,7 +285,7 @@ function GroupEye({ prefix, what }: { prefix: string; what: string }) {
   );
 }
 
-function RefItem({ r, label }: { r: RefInfo; label?: string }) {
+function RefItem({ r, label, depth = 0 }: { r: RefInfo; label?: string; depth?: number }) {
   const ctx = useApp();
   const Icon = r.kind === 'tag' ? Tag : r.kind === 'remote' ? Cloud : r.current ? Check : GitBranch;
   const hidden = !r.current && isHidden(ctx.filter, r.name);
@@ -110,6 +293,8 @@ function RefItem({ r, label }: { r: RefInfo; label?: string }) {
   return (
     <button
       className={`side-item ${r.current ? 'current' : ''} ${ctx.selected === r.sha ? 'active' : ''} ${isShown(ctx.filter, r) ? '' : 'filtered'}`}
+      style={depth ? { paddingLeft: 28 + depth * INDENT } : undefined}
+      data-ref={r.name}
       title={`${r.worktree ? `${r.short} — checked out in ${r.worktree}` : r.short}${hidden ? ' (hidden from the graph)' : ''}${soloed ? ' (soloed)' : ''}`}
       onClick={() => ctx.select(r.sha, true)}
       onDoubleClick={() => void checkoutRef(ctx, r)}
@@ -148,6 +333,26 @@ export function Sidebar() {
   const q = filter.trim().toLowerCase();
   const match = (text: string) => !q || text.toLowerCase().includes(q);
 
+  const root = snap.repo.root;
+  const [opened, setOpened] = useState<{ root: string; map: Record<string, boolean> }>(() => ({
+    root,
+    map: readOpen(root),
+  }));
+  const map = opened.root === root ? opened.map : readOpen(root);
+  const openness: Openness = {
+    isOpen: (key, fallback) => map[key] ?? fallback,
+    set: (changes) => {
+      const next = { ...map, ...changes };
+      setOpened({ root, map: next });
+      try {
+        localStorage.setItem(OPEN_KEY(root), JSON.stringify(next));
+      } catch {
+        /* not remembered */
+      }
+    },
+    forced: q !== '',
+  };
+
   const heads = snap.refs.filter((r) => r.kind === 'head' && match(r.short));
   const remoteRefs = snap.refs.filter((r) => r.kind === 'remote' && match(r.short));
   const tags = snap.refs.filter((r) => r.kind === 'tag' && match(r.short)).reverse();
@@ -155,86 +360,125 @@ export function Sidebar() {
   const worktrees = snap.worktrees.filter((w) => match(w.path) || match(w.branch ?? ''));
 
   return (
-    <aside className="sidebar">
-      <input
-        className="side-filter"
-        type="search"
-        aria-label="Filter branches, tags, stashes and worktrees"
-        placeholder="Filter…"
-        value={filter}
-        spellCheck={false}
-        onChange={(e) => setFilter(e.target.value)}
-      />
-      <div className="side-scroll">
-        <Section title="Local" count={heads.length} onAdd={() => void createBranch(ctx)} addLabel="Create branch">
-          <Limited items={heads}>{(r) => <RefItem key={r.name} r={r} />}</Limited>
-        </Section>
-        <Section
-          title="Remote"
-          count={remoteRefs.length}
-          onAdd={() => void addRemote(ctx)}
-          addLabel="Add remote"
-          extra={<GroupEye prefix="refs/remotes/" what="remote branches" />}
+    <OpenContext.Provider value={openness}>
+      <aside className="sidebar">
+        <input
+          className="side-filter"
+          type="search"
+          aria-label="Filter branches, tags, stashes and worktrees"
+          placeholder="Filter…"
+          value={filter}
+          spellCheck={false}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+        <div className="side-scroll">
+          <Section id="local" title="Local" count={heads.length} onAdd={() => void createBranch(ctx)} addLabel="Create branch">
+            <Refs refs={heads} nameOf={shortName} scope="local" refPrefix="refs/heads/" />
+          </Section>
+          <Section
+            id="remote"
+            title="Remote"
+            count={remoteRefs.length}
+            onAdd={() => void addRemote(ctx)}
+            addLabel="Add remote"
+            extra={<GroupEye prefix="refs/remotes/" what="remote branches" />}
+          >
+            {snap.remotes.map((remote) => (
+              <RemoteGroup
+                key={remote}
+                remote={remote}
+                refs={remoteRefs.filter((r) => r.remote === remote)}
+                hideIfEmpty={!!q && !match(remote)}
+              />
+            ))}
+            {snap.remotes.length === 0 && <div className="side-empty">No remotes</div>}
+          </Section>
+          <Section id="tags" title="Tags" count={tags.length} extra={<GroupEye prefix="refs/tags/" what="tags" />}>
+            <Refs refs={tags} nameOf={shortName} scope="tag" refPrefix="refs/tags/" />
+          </Section>
+          <Section
+            id="stashes"
+            title="Stashes" count={stashes.length} onAdd={() => void stashChanges(ctx)} addLabel="Stash changes">
+            {stashes.map((s) => (
+              <button
+                key={s.sha}
+                className={`side-item ${ctx.selected === s.sha ? 'active' : ''}`}
+                title={`${s.name}: ${s.message}`}
+                onClick={() => ctx.select(s.sha, true)}
+                onContextMenu={(e) => ctx.menu(e, stashMenu(ctx, s))}
+              >
+                <Archive size={13} />
+                <span className="side-label">{s.message}</span>
+              </button>
+            ))}
+          </Section>
+          <Section
+            id="worktrees"
+            title="Worktrees" count={worktrees.length} onAdd={() => void addWorktree(ctx)} addLabel="Add worktree">
+            {worktrees.map((w) => (
+              <button
+                key={w.path}
+                className={`side-item worktree ${w.current ? 'current' : ''}`}
+                title={`${w.path}${w.current ? ' (open)' : ' — double-click to open'}`}
+                onClick={() => w.head && ctx.select(w.head, true)}
+                onDoubleClick={() => !w.current && !w.prunable && void ctx.openRepo(w.path)}
+                onContextMenu={(e) => ctx.menu(e, worktreeMenu(ctx, w))}
+              >
+                {w.current ? <Check size={13} /> : <FolderTree size={13} />}
+                <span className="side-label">
+                  {baseName(w.path)}
+                  <span className="side-sub">{w.branch ?? (w.head ? `detached ${w.head.slice(0, 7)}` : 'bare')}</span>
+                </span>
+                {w.prunable && <span className="chip warn">missing</span>}
+                {w.locked && <span className="chip">locked</span>}
+              </button>
+            ))}
+          </Section>
+        </div>
+      </aside>
+    </OpenContext.Provider>
+  );
+}
+
+/** One remote: a collapsible group (open by default) with its branches as a
+ *  folder tree. Right-click for fetch, edit, rename, remove. */
+function RemoteGroup({ remote, refs, hideIfEmpty }: { remote: string; refs: RefInfo[]; hideIfEmpty: boolean }) {
+  const ctx = useApp();
+  const state = useOpen();
+  const nameOf = useMemo(() => (r: RefInfo) => r.short.slice(remote.length + 1), [remote]);
+  if (!refs.length && hideIfEmpty) return null;
+  const key = `remote:${remote}`;
+  const open = state.forced || state.isOpen(key, true);
+  const prefix = `refs/remotes/${remote}/`;
+  const hidden = isHidden(ctx.filter, prefix);
+  return (
+    <div>
+      <button
+        className={`side-item side-folder side-remote ${hidden ? 'filtered' : ''}`}
+        style={{ paddingLeft: 10 }}
+        aria-expanded={open}
+        data-remote={remote}
+        title={`${remote}: right-click to fetch, edit, rename, remove or hide`}
+        onClick={() => state.set({ [key]: !open })}
+        onContextMenu={(e) => ctx.menu(e, remoteMenu(ctx, remote))}
+      >
+        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <Server size={13} />
+        <span className="side-label">{remote}</span>
+        <span className="count">{refs.length}</span>
+        <span
+          className={`side-eye ${hidden ? 'on' : ''}`}
+          aria-hidden="true"
+          title={hidden ? 'Show in graph' : 'Hide in graph'}
+          onClick={(e) => {
+            e.stopPropagation();
+            ctx.setFilter(toggleHidden(ctx.filter, prefix));
+          }}
         >
-          {snap.remotes.map((remote) => {
-            const items = remoteRefs.filter((r) => r.remote === remote);
-            if (!items.length && q && !match(remote)) return null;
-            return (
-              <div key={remote}>
-                <button
-                  className={`side-group ${isHidden(ctx.filter, `refs/remotes/${remote}/`) ? 'filtered' : ''}`}
-                  title={`${remote}: click for fetch, edit, rename, remove and hide`}
-                  onContextMenu={(e) => ctx.menu(e, remoteMenu(ctx, remote))}
-                  onClick={(e) => ctx.menu(e, remoteMenu(ctx, remote))}
-                >
-                  {remote}
-                </button>
-                <Limited items={items}>
-                  {(r) => <RefItem key={r.name} r={r} label={r.short.slice(remote.length + 1)} />}
-                </Limited>
-              </div>
-            );
-          })}
-          {snap.remotes.length === 0 && <div className="side-empty">No remotes</div>}
-        </Section>
-        <Section title="Tags" count={tags.length} extra={<GroupEye prefix="refs/tags/" what="tags" />}>
-          <Limited items={tags}>{(r) => <RefItem key={r.name} r={r} />}</Limited>
-        </Section>
-        <Section title="Stashes" count={stashes.length} onAdd={() => void stashChanges(ctx)} addLabel="Stash changes">
-          {stashes.map((s) => (
-            <button
-              key={s.sha}
-              className={`side-item ${ctx.selected === s.sha ? 'active' : ''}`}
-              title={`${s.name}: ${s.message}`}
-              onClick={() => ctx.select(s.sha, true)}
-              onContextMenu={(e) => ctx.menu(e, stashMenu(ctx, s))}
-            >
-              <Archive size={13} />
-              <span className="side-label">{s.message}</span>
-            </button>
-          ))}
-        </Section>
-        <Section title="Worktrees" count={worktrees.length} onAdd={() => void addWorktree(ctx)} addLabel="Add worktree">
-          {worktrees.map((w) => (
-            <button
-              key={w.path}
-              className={`side-item worktree ${w.current ? 'current' : ''}`}
-              title={`${w.path}${w.current ? ' (open)' : ' — double-click to open'}`}
-              onClick={() => w.head && ctx.select(w.head, true)}
-              onDoubleClick={() => !w.current && !w.prunable && void ctx.openRepo(w.path)}
-              onContextMenu={(e) => ctx.menu(e, worktreeMenu(ctx, w))}
-            >
-              {w.current ? <Check size={13} /> : <FolderTree size={13} />}
-              <span className="side-label">
-                {baseName(w.path)}
-                <span className="side-sub">{w.branch ?? (w.head ? `detached ${w.head.slice(0, 7)}` : 'bare')}</span>
-              </span>
-              {w.prunable && <span className="chip warn">missing</span>}
-              {w.locked && <span className="chip">locked</span>}
-            </button>
-          ))}
-        </Section>
-      </div>
-    </aside>
+          {hidden ? <EyeOff size={12} /> : <Eye size={12} />}
+        </span>
+      </button>
+      {open && <Refs refs={refs} nameOf={nameOf} scope={key} refPrefix={prefix} depth={1} />}
+    </div>
   );
 }

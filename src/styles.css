@@ -607,6 +607,22 @@ button.side-group:hover {
   color: var(--accent);
 }
 
+.side-folder > .side-label {
+  color: var(--text);
+}
+
+.side-folder > .count {
+  flex: none;
+}
+
+.side-folder .folder-current {
+  color: var(--accent);
+}
+
+.side-remote > .side-label {
+  font-weight: 600;
+}
+
 .side-empty {
   padding: 4px 10px 6px 26px;
   color: var(--dim);

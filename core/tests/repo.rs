@@ -1068,6 +1068,14 @@ fn graph_filters_hide_and_solo_refs_in_fast_and_complete_snapshots() {
     assert_eq!(commits(&s).len(), commits(&all).len() - 1);
     assert!(!s.refs.iter().any(|r| r.short == "origin/HEAD"), "the symref is not listed");
 
+    // A folder of local branches (the sidebar's "Hide astra/ in graph").
+    git::write(&f.work, &["branch", "astra/feature-101", "feature/search"]).unwrap();
+    let s = both(filter(&["refs/heads/astra/", "refs/heads/feature/search"], &[]));
+    assert!(!subjects(&s).iter().any(|t| t == "Rank search results"));
+    let s = both(filter(&["refs/heads/feature/search"], &[]));
+    assert!(subjects(&s).iter().any(|t| t == "Rank search results"), "astra/feature-101 still reaches it");
+    git::write(&f.work, &["branch", "-D", "astra/feature-101"]).unwrap();
+
     // A whole remote.
     let s = both(filter(&["refs/remotes/origin/"], &[]));
     assert!(!subjects(&s).iter().any(|t| t == "Document the release process"));

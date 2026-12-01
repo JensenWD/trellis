@@ -41,3 +41,13 @@ export function checker() {
   };
   return { check, failures: () => failures };
 }
+
+/** Opens every collapsed section, remote and folder in the visible sidebar. */
+export async function expandSidebar(page) {
+  for (let i = 0; i < 200; i++) {
+    const closed = page.locator('.app:not([hidden]) .sidebar [aria-expanded="false"]');
+    if (!(await closed.count())) return;
+    await closed.first().click();
+  }
+  throw new Error('sidebar did not finish expanding');
+}
