@@ -615,36 +615,57 @@ pub struct Queued {
     pub reason: String,
 }
 
+/// How long a finished workspace's "did it leave work?" answer is trusted
+/// while nothing in its git directory changes (edits to files alone don't
+/// show there).
+const FINISHED_RECHECK: i64 = 60;
+
+/// Finished workspaces' last full readings, by worktree path: `(when, git
+/// files' times, the reading)`.
+fn finished_cache() -> &'static Mutex<HashMap<String, (i64, Vec<Option<i64>>, Workspace)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (i64, Vec<Option<i64>>, Workspace)>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
 /// The agents in every worktree of the repositories at `roots`, for the
 /// attention queue (the dock badge, notifications, tab badges). Cheap enough
 /// to run every few seconds: records, process ids and file times only, no
 /// git status, except for agents that finished and weren't reviewed, whose
-/// worktrees are read to tell whether they left work. Worktrees without an
-/// agent are left out; a worktree shared by several roots comes once.
+/// worktrees are read to tell whether they left work (again only when their
+/// record, index or HEAD changed, or a minute has passed). Worktrees without
+/// an agent are left out. A worktree shared by several roots (two tabs on one
+/// repository) is listed under each; count it once by its path.
 ///
 /// Without a process id to check, "recent activity" here only counts git's
 /// own files (not changed files' times), so such an agent may read as stale
 /// a little sooner than in the full listing.
 pub fn attention(roots: &[String]) -> Vec<Queued> {
     let now = now();
-    let mut seen = HashSet::new();
     let mut out = Vec::new();
     for root in roots {
         let Ok(repo) = read::resolve(Path::new(root)) else { continue };
         let (jobs, _) = jobs(&repo, GIT_TIMEOUT);
         for job in jobs {
-            if !seen.insert(read::canonical(&job.wt.path)) {
-                continue;
-            }
-            let mut activity = job.commit_time;
-            for file in ["index", "logs/HEAD", "HEAD"] {
-                activity = activity.max(job.admin.as_deref().and_then(|a| modified(&a.join(file))));
-            }
+            let times: Vec<Option<i64>> = ["index", "logs/HEAD", "HEAD", RECORD_FILE]
+                .iter()
+                .map(|f| job.admin.as_deref().and_then(|a| modified(&a.join(f))))
+                .collect();
+            let activity = times[..3].iter().copied().fold(job.commit_time, Option::max);
             let Some(mut agent) = agent(job.admin.as_deref(), activity, now) else { continue };
             let mut attention = bucket(Some(&agent), None);
             if attention == "review" {
-                // Finished: did it leave anything? Read the worktree for real.
-                let ws = inspect(&job, now);
+                // Finished: did it leave anything? Read the worktree for real,
+                // unless a recent reading still holds.
+                let key = job.wt.path.clone();
+                let cached = {
+                    let cache = finished_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    cache.get(&key).filter(|(at, t, _)| *t == times && now - at < FINISHED_RECHECK).map(|(_, _, ws)| ws.clone())
+                };
+                let ws = cached.unwrap_or_else(|| {
+                    let ws = inspect(&job, now);
+                    finished_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key, (now, times.clone(), ws.clone()));
+                    ws
+                });
                 if let Some(full) = ws.agent {
                     agent = full;
                     attention = ws.attention;

@@ -66,6 +66,21 @@ export default async function ({ page, port, work, check, ghState }) {
           statusCheckRollup: [],
         },
       ],
+      conversation: {
+        7: {
+          comments: [{ author: { login: 'ann' }, body: 'Nice, **ship it**. <img src=x onerror="window.__cXss=1">', createdAt: '2026-11-30T12:00:00Z', url: 'https://github.com/acme/widgets/pull/7#issuecomment-1' }],
+          reviews: [
+            { author: { login: 'bob' }, body: 'One thing to fix.', state: 'CHANGES_REQUESTED', submittedAt: '2026-11-30T11:00:00Z' },
+            { author: { login: 'bob' }, body: '', state: 'COMMENTED', submittedAt: '2026-11-30T11:00:01Z' },
+          ],
+        },
+      },
+      inline: {
+        7: [
+          { id: 41, user: { login: 'bob' }, body: 'Use `trim()` here', created_at: '2026-11-30T10:59:00Z', html_url: 'https://github.com/acme/widgets/pull/7#discussion_r41', path: 'src/login.ts', line: 12, diff_hunk: '@@ -1,2 +1,3 @@\n const a = 1;\n+const name = input;' },
+          { id: 42, in_reply_to_id: 41, user: { login: 'grace' }, body: 'Done.', created_at: '2026-11-30T11:30:00Z', html_url: 'https://github.com/acme/widgets/pull/7#discussion_r42', path: 'src/login.ts', line: 12 },
+        ],
+      },
     }),
   );
   const origin = git(work, 'remote', 'get-url', 'origin').trim();
@@ -139,7 +154,22 @@ export default async function ({ page, port, work, check, ghState }) {
   check((await pr.locator('img').count()) === 0, 'no image element');
   check((await pr.textContent()).includes('<a href="javascript:alert(1)" onclick="window.__prXss=1">click</a>'), 'raw links shown as text');
   check(!(await page.evaluate(() => window.__prXss)), 'and never run');
+  // The pull request takes the detail panel's room.
+  check((await page.locator(`.app:not([hidden]) .main.wide`).count()) === 1 && (await page.locator('.app:not([hidden]) .main > .detail').count()) === 0, 'no detail panel while a pull request is shown');
+  // Its conversation: comments, reviews and threads on the diff, oldest first.
+  await page.waitForSelector('.pr-conversation h3:has-text("4 comments")');
+  const kinds = await page.locator('.pr-conversation > .pr-comment, .pr-conversation > .pr-thread').evaluateAll((els) => els.map((e) => e.className.split(' ')[0]));
+  check(JSON.stringify(kinds) === JSON.stringify(['pr-thread', 'pr-comment', 'pr-comment']), 'a thread, a review, a comment, oldest first', kinds);
+  const thread = page.locator('.pr-thread');
+  check((await thread.locator('.pr-thread-where').textContent()).includes('src/login.ts:12'), 'the thread says where');
+  check((await thread.locator('.pr-thread-hunk .add').textContent()) === '+const name = input;', 'with the diff it is on');
+  check(JSON.stringify(await thread.locator('.pr-comment-head strong').allTextContents()) === JSON.stringify(['bob', 'grace']), 'and its reply');
+  check((await thread.locator('.pr-comment-body code').textContent()) === 'trim()', 'comments are rich text');
+  check((await page.locator('.pr-comment.review-changes_requested .pr-comment-verdict').textContent()) === 'requested changes', 'a review says what it decided');
+  check((await page.locator('.pr-comment-comment strong:has-text("ship it")').count()) === 1, 'a comment');
+  check(!(await page.evaluate(() => window.__cXss)) && (await page.locator('.pr-conversation img').count()) === 0, 'markup in comments never runs');
   await page.click('button[aria-label="Close pull request"]');
+  check((await page.locator('.app:not([hidden]) .main > .detail').count()) === 1, 'the detail panel comes back');
 
   // ---- panes, resized by dragging ---------------------------------------------------------
   const width = (sel) => page.locator(sel).first().evaluate((el) => Math.round(el.getBoundingClientRect().width));
@@ -170,6 +200,11 @@ export default async function ({ page, port, work, check, ghState }) {
   await page.reload();
   await page.waitForSelector('.row');
   check((await width(`${app} .sidebar`)) === 280 && (await width(`${app} .main > :last-child`)) === 504, 'sizes are remembered');
+  // A narrower window shrinks the side panels before the graph.
+  await page.setViewportSize({ width: 1000, height: 950 });
+  check((await width(`${app} .center`)) >= 360, 'a narrow window leaves the graph its room', await width(`${app} .center`));
+  await page.setViewportSize({ width: 1500, height: 950 });
+  check((await width(`${app} .sidebar`)) === 280, 'and the panels come back as wide as they were');
   // Inside the uncommitted-changes panel: unstaged above, staged below.
   await page.click('.row.wip');
   await page.waitForSelector('.wip-panel .wip-staged');
@@ -198,5 +233,22 @@ export default async function ({ page, port, work, check, ghState }) {
   const failed = page.locator('.toast.error:has-text("Couldn\'t create branch bad..name")');
   await failed.waitFor();
   check(((await failed.locator('.toast-detail').textContent()) ?? '').length > 0, "a failure names what failed, with git's reason under it");
+
+  // A merge that stops on conflicts says so, and what to do next.
+  const clash = `${work}-clash`;
+  git(work, 'worktree', 'add', '-q', '-b', 'clash', clash, 'HEAD');
+  fs.writeFileSync(path.join(clash, 'rich.txt'), 'theirs\n');
+  git(clash, 'commit', '-qam', 'Theirs');
+  git(work, 'worktree', 'remove', clash);
+  fs.writeFileSync(path.join(work, 'rich.txt'), 'ours\n');
+  git(work, 'commit', '-qm', 'Ours', '--', 'rich.txt');
+  git(work, 'reset', '-q'); // git won't merge over staged changes
   await refresh(page);
+  await page.locator('.row .ref-badge[data-ref="refs/heads/clash"]').click({ button: 'right' });
+  await page.click('.menu-item:text-is("Merge clash into notes/today")');
+  await idle(page);
+  const stopped = page.locator('.toast.error:has-text("Merging clash into notes/today stopped on conflicts")');
+  await stopped.waitFor();
+  check((await stopped.locator('.toast-detail').textContent()).startsWith('Resolve the conflicted files, then continue or abort.'), 'a merge stopped on conflicts says so, and what next');
+  check((await page.locator('.banner:has-text("Merge in progress")').count()) === 1, 'with the banner to continue or abort');
 }

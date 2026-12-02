@@ -241,6 +241,11 @@ type Link = (url: string, label: ReactNode, key: string, image?: boolean) => Rea
 const SAFE_URL = /^https?:\/\/[^\s<>"]+$/i;
 const PUNCT = /[!-/:-@[-`{-~]/;
 const WORD = /[\p{L}\p{N}]/u;
+/** Emphasis opens only after these (or at the start) and closes only before
+ *  these (or at the end), so `src/*.ts and e2e/*.mjs`, `snake_case_names`
+ *  and `2 * 3` stay as written. */
+const OPENS_AFTER = /[\s([{"'*_~>-]/;
+const CLOSES_BEFORE = /[\s.,;:!?)\]}"'*_~-]/;
 /** Layout tags dropped without a trace (their text stays); `<br>` becomes a line break. */
 const DROPPED_TAG = /^<\/?(?:details|summary|p|div|span|sub|sup|kbd|ins|small|center|picture|source)(?:\s[^<>]*)?\/?>/i;
 const BREAK_TAG = /^<br\s*\/?>/i;
@@ -271,8 +276,9 @@ function inline(text: string, flavour: Flavour, link: Link, key = 'i', depth = 0
       if (j < 0) return null;
       if (/\s/.test(text[j - 1])) continue;
       if (text[j - 1] === '\\') continue;
-      // `_` and `__` don't close inside a word, so `snake_case_name` stays.
-      if (marker[0] === '_' && WORD.test(text[j + marker.length] ?? '')) continue;
+      // Not inside a word or a path: `snake_case_name`, `e2e/*.mjs`.
+      const next = text[j + marker.length] ?? '';
+      if (next && !CLOSES_BEFORE.test(next)) continue;
       // `*a**b*`: a closing `*` must not be part of a longer run.
       if (marker.length === 1 && text[j + 1] === marker) {
         j++;
@@ -353,7 +359,7 @@ function inline(text: string, flavour: Flavour, link: Link, key = 'i', depth = 0
     }
     if (c === '*' || c === '_' || c === '~') {
       const before = text[i - 1] ?? '';
-      const opensWord = c !== '_' || !WORD.test(before);
+      const opensWord = before === '' || OPENS_AFTER.test(before);
       const runLength = new RegExp(`^\\${c}+`).exec(rest)![0].length;
       const triple = c !== '~' && opensWord && runLength >= 3 ? span(c.repeat(3), i) : null;
       if (triple) {

@@ -379,7 +379,7 @@ export function RepoView({
           const conflicts = stoppedOnConflicts(error);
           toast(
             {
-              title: conflicts ? `${words.failed.replace(/^Couldn't /, 'Stopped to ')}: there are conflicts` : `${words.failed}${where}`,
+              title: conflicts ? `${words.conflict ?? `${words.failed}: it stopped on conflicts`}${where}` : `${words.failed}${where}`,
               detail: conflicts ? `Resolve the conflicted files, then continue or abort.\n\n${error}` : error,
             },
             'error',
@@ -700,7 +700,8 @@ export function RepoView({
             </button>
           </div>
         )}
-        <div className="main">
+        {/* A pull request takes the detail panel's room too. */}
+        <div className={`main ${overlay?.kind === 'pr' ? 'wide' : ''}`}>
           <Sidebar />
           <div className="center">
             <Splitter
@@ -717,7 +718,7 @@ export function RepoView({
               dir={-1}
               className="edge-right"
               label="Detail panel width"
-              size={(el) => el.closest('.main')?.lastElementChild?.getBoundingClientRect().width ?? 0}
+              size={(el) => el.closest('.main')?.querySelector(':scope > .detail')?.getBoundingClientRect().width ?? 0}
               room={(el) => sideRoom(el, 'side')}
             />
             <Graph
@@ -735,7 +736,7 @@ export function RepoView({
               <FileView key={`${overlay.path}@${overlay.rev}`} path={overlay.path} rev={overlay.rev} tab={overlay.tab} />
             )}
           </div>
-          <Detail />
+          {overlay?.kind !== 'pr' && <Detail />}
         </div>
       </div>
     </AppContext.Provider>

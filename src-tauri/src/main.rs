@@ -129,16 +129,24 @@ fn key(q: &Queued) -> String {
 }
 
 /// The workspaces that moved into the first two places since the last
-/// reading. Nothing arrives on the first reading, nor from a repository that
-/// was not open last time: those were already there.
+/// reading, each once (two tabs on one repository list it twice). Nothing
+/// arrives on the first reading, nor from a repository that was not open
+/// last time: those were already there.
 fn arrivals<'a>(before: &HashMap<String, &'static str>, roots_before: &HashSet<String>, now: &'a [Queued]) -> Vec<&'a Queued> {
+    let mut seen = HashSet::new();
     now.iter()
         .filter(|q| urgent(q))
         .filter(|q| match before.get(&key(q)) {
             Some(was) => *was != q.attention,
             None => roots_before.contains(&q.root),
         })
+        .filter(|q| seen.insert(key(q)))
         .collect()
+}
+
+/// How many worktrees need you or are ready to review, each counted once.
+fn urgent_count(items: &[Queued]) -> i64 {
+    items.iter().filter(|q| urgent(q)).map(|q| q.path.as_str()).collect::<HashSet<_>>().len() as i64
 }
 
 /// Reads the queue every [`ATTENTION_EVERY`] (and whenever the open
@@ -157,7 +165,7 @@ fn watch_attention(app: AppHandle, state: Arc<Attention>, wake: mpsc::Receiver<(
                 Some((keys, roots)) => arrivals(keys, roots, &items),
                 None => Vec::new(),
             };
-            let count = items.iter().filter(|q| urgent(q)).count() as i64;
+            let count = urgent_count(&items);
             if let Some(window) = app.get_webview_window("main") {
                 let next = (count > 0).then_some(count);
                 if next != badge {
@@ -223,6 +231,11 @@ mod tests {
         assert!(arrivals(&before, &HashSet::new(), &now[2..3]).is_empty(), "a repository just opened brings nothing new");
         let again = [q("/b", "2", "needs-you")];
         assert_eq!(arrivals(&before, &roots, &again).len(), 1, "a new session waiting is new");
+        let mut twice = q("/c", "1", "review");
+        twice.root = "/r2".into();
+        let both = [q("/c", "1", "review"), twice];
+        assert_eq!(arrivals(&before, &roots, &both).len(), 1, "two tabs on one repository: one arrival");
+        assert_eq!(urgent_count(&both), 1, "and counted once");
     }
 
     #[test]

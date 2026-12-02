@@ -80,6 +80,12 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             let repo = read::resolve(Path::new(text(args, "root")?))?;
             to_value(github::pull_requests(Path::new(&repo.root)))
         }
+        // Everything said on one pull request, read when it is shown.
+        "pullRequestComments" => {
+            let repo = read::resolve(Path::new(text(args, "root")?))?;
+            let number = args.get("number").and_then(Value::as_u64).ok_or("Missing \"number\"")?;
+            to_value(github::conversation(Path::new(&repo.root), number))
+        }
         "createPullRequest" => {
             let repo = read::resolve(Path::new(text(args, "root")?))?;
             to_value(github::create(Path::new(&repo.root), args)?)

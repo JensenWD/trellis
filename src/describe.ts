@@ -12,6 +12,8 @@ export interface OpWords {
   failed: string;
   /** No notification on success: the result is plain to see where it happened. */
   quiet?: boolean;
+  /** For a stop on conflicts: "Merging … stopped on conflicts". */
+  conflict?: string;
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -36,6 +38,7 @@ export function describeOp(op: string, p: Record<string, unknown>, snap: Snapsho
   };
   const running = snap?.opState ? OP_NAME[snap.opState] ?? snap.opState : 'operation';
   const w = (done: string, failed: string, quiet = false): OpWords => ({ done, failed, quiet });
+  const stops = (words: OpWords, doing: string): OpWords => ({ ...words, conflict: `${doing} stopped on conflicts` });
   switch (op) {
     case 'undo':
       return w('Undone', `Couldn't undo ${snap?.journal.undo ? quote(snap.journal.undo) : 'the last action'}`);
@@ -89,18 +92,24 @@ export function describeOp(op: string, p: Record<string, unknown>, snap: Snapsho
       return w(`Renamed branch ${str(p.name)} to ${str(p.to)}`, `Couldn't rename branch ${str(p.name)} to ${str(p.to)}`);
     case 'merge': {
       const what = short(p.ref) || sha7(p.ref);
-      return w(`Merged ${what} into ${branch}`, `Couldn't merge ${what} into ${branch}`);
+      return stops(w(`Merged ${what} into ${branch}`, `Couldn't merge ${what} into ${branch}`), `Merging ${what} into ${branch}`);
     }
     case 'rebase':
-      return w(`Rebased ${branch} onto ${short(p.onto)}`, `Couldn't rebase ${branch} onto ${short(p.onto)}`);
+      return stops(
+        w(`Rebased ${branch} onto ${short(p.onto)}`, `Couldn't rebase ${branch} onto ${short(p.onto)}`),
+        `Rebasing ${branch} onto ${short(p.onto)}`,
+      );
     case 'cherryPick':
-      return w(`Cherry-picked ${sha7(p.sha)} onto ${branch}`, `Couldn't cherry-pick ${sha7(p.sha)} onto ${branch}`);
+      return stops(
+        w(`Cherry-picked ${sha7(p.sha)} onto ${branch}`, `Couldn't cherry-pick ${sha7(p.sha)} onto ${branch}`),
+        `Cherry-picking ${sha7(p.sha)} onto ${branch}`,
+      );
     case 'revert':
-      return w(`Reverted ${sha7(p.sha)} on ${branch}`, `Couldn't revert ${sha7(p.sha)} on ${branch}`);
+      return stops(w(`Reverted ${sha7(p.sha)} on ${branch}`, `Couldn't revert ${sha7(p.sha)} on ${branch}`), `Reverting ${sha7(p.sha)} on ${branch}`);
     case 'reset':
       return w(`Reset ${branch} to ${sha7(p.sha)} (${str(p.mode)})`, `Couldn't reset ${branch} to ${sha7(p.sha)}`);
     case 'continue':
-      return w(`Finished the ${running}`, `Couldn't continue the ${running}`);
+      return stops(w(`Finished the ${running}`, `Couldn't continue the ${running}`), `The ${running}`);
     case 'abort':
       return w(`Aborted the ${running}; ${branch} is back where it was`, `Couldn't abort the ${running}`);
     case 'fetch':
@@ -111,7 +120,7 @@ export function describeOp(op: string, p: Record<string, unknown>, snap: Snapsho
     case 'fetchRemote':
       return w(`Fetched ${str(p.remote)}`, `Couldn't fetch ${str(p.remote)}`);
     case 'pull':
-      return w(`Pulled into ${branch}`, `Couldn't pull into ${branch}`);
+      return stops(w(`Pulled into ${branch}`, `Couldn't pull into ${branch}`), `Pulling into ${branch}`);
     case 'push': {
       const to = p.remote ? ` to ${str(p.remote)}` : snap?.upstream ? ` to ${snap.upstream}` : '';
       return w(`Pushed ${branch}${to}`, `Couldn't ${p.force ? 'force-push' : 'push'} ${branch}${to}`);
@@ -139,9 +148,9 @@ export function describeOp(op: string, p: Record<string, unknown>, snap: Snapsho
       return w(`Stashed ${what}${p.message ? ` as ${quote(str(p.message))}` : ''}`, `Couldn't stash ${what}`);
     }
     case 'stashApply':
-      return w(`Applied ${stash(p.sha)}; it is kept`, `Couldn't apply ${stash(p.sha)}`);
+      return stops(w(`Applied ${stash(p.sha)}; it is kept`, `Couldn't apply ${stash(p.sha)}`), `Applying ${stash(p.sha)}`);
     case 'stashPop':
-      return w(`Applied and removed ${stash(p.sha)}`, `Couldn't pop ${stash(p.sha)}`);
+      return stops(w(`Applied and removed ${stash(p.sha)}`, `Couldn't pop ${stash(p.sha)}`), `Popping ${stash(p.sha)}`);
     case 'stashApplyFile':
       return w(`Applied ${str(p.path)} from ${stash(p.sha)}`, `Couldn't apply ${str(p.path)} from ${stash(p.sha)}`);
     case 'stashDrop':
@@ -177,5 +186,6 @@ export function opFailure(op: string, p: Record<string, unknown>, snap: Snapshot
 
 /** A failure that stopped on conflicts rather than failing outright. */
 export function stoppedOnConflicts(error: string): boolean {
-  return /\bCONFLICT\b|could not apply|after resolving the conflicts|Resolve all conflicts/i.test(error);
+  // git says "CONFLICT (content): …", "Automatic merge failed; fix conflicts…", "could not apply …".
+  return /\bconflicts?\b|could not apply/i.test(error);
 }

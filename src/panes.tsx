@@ -77,7 +77,7 @@ export function applySavedPanes() {
 /** The widest a side pane may be now, leaving the graph its room. */
 export function sideRoom(el: HTMLElement, other: 'side' | 'detail'): number {
   const main = el.closest('.main');
-  const pane = other === 'side' ? main?.querySelector(':scope > .sidebar') : main?.lastElementChild;
+  const pane = main?.querySelector(other === 'side' ? ':scope > .sidebar' : ':scope > .detail');
   const used = pane instanceof HTMLElement ? pane.getBoundingClientRect().width : 0;
   return (main?.getBoundingClientRect().width ?? window.innerWidth) - used - MIN_CENTER;
 }

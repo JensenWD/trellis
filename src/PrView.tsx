@@ -1,8 +1,12 @@
-// One pull request over the graph: what it merges, its description and its
-// checks. Everything shown comes from GitHub: the description is rich text
-// built as React elements (see markdown.tsx), never as HTML; the rest is text.
-import { useEffect } from 'react';
-import { ExternalLink, GitBranch, GitPullRequest, RefreshCw, X } from 'lucide-react';
+// One pull request over the graph (and the detail panel's room): what it
+// merges, its description, its conversation (comments, reviews and comments
+// on its diff, read from GitHub when it is shown) and its checks. Everything
+// shown comes from GitHub: descriptions and comments are rich text built as
+// React elements (see markdown.tsx), never as HTML; the rest is text.
+import { useCallback, useEffect, useState } from 'react';
+import { ExternalLink, FileCode, GitBranch, GitPullRequest, MessageSquare, RefreshCw, X } from 'lucide-react';
+import { core } from './api.ts';
+import type { PrComment, PrConversation } from './types.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { Markdown } from './markdown.tsx';
 import { Splitter } from './panes.tsx';
@@ -15,9 +19,131 @@ const REVIEW: Record<string, string> = {
   REVIEW_REQUIRED: 'Review required',
 };
 
+/** What a review did, after its author's name. */
+const VERDICT: Record<string, string> = {
+  APPROVED: 'approved',
+  CHANGES_REQUESTED: 'requested changes',
+  COMMENTED: 'reviewed',
+  DISMISSED: 'reviewed (dismissed)',
+};
+
+const when = (iso: string) => {
+  const t = Date.parse(iso) / 1000;
+  return Number.isFinite(t) ? formatDate(t) : '';
+};
+
+/** One comment: who, what kind, when, a link to it, and its text. */
+function CommentItem({ c }: { c: PrComment }) {
+  const ctx = useApp();
+  const verdict = c.kind === 'review' ? VERDICT[c.state ?? ''] ?? 'reviewed' : c.kind === 'inline' ? 'commented on the diff' : 'commented';
+  return (
+    <div className={`pr-comment pr-comment-${c.kind} ${c.state ? `review-${c.state.toLowerCase()}` : ''}`} data-kind={c.kind}>
+      <div className="pr-comment-head">
+        <strong>{c.author}</strong>
+        <span className="pr-comment-verdict">{verdict}</span>
+        <span className="dim">{when(c.date)}</span>
+        <span className="spacer" />
+        {c.url && (
+          <button className="icon-btn" aria-label="Open this comment on GitHub" data-tip="Open on GitHub" onClick={() => openLink(ctx, c.url!)}>
+            <ExternalLink size={12} />
+          </button>
+        )}
+      </div>
+      {c.body.trim() ? <Markdown text={c.body} flavour="full" className="pr-comment-body" /> : null}
+    </div>
+  );
+}
+
+/** Review comments on the same spot (a comment and the replies to it). */
+interface Thread {
+  first: PrComment;
+  replies: PrComment[];
+}
+
+/** The pull request's conversation, oldest first. Comments on the diff are
+ *  grouped into threads, placed where their first comment was made. */
+function Conversation({ number, reloads }: { number: number; reloads: number }) {
+  const ctx = useApp();
+  const root = ctx.snap.repo.root;
+  const [data, setData] = useState<PrConversation | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    core<PrConversation>('pullRequestComments', { root, number })
+      .then((d) => {
+        if (!live) return;
+        setData(d);
+        setError(null);
+      })
+      .catch((e) => live && setError((e as Error).message));
+    return () => {
+      live = false;
+    };
+  }, [root, number, reloads]);
+
+  if (!data && !error) return <div className="pr-conversation dim">Reading comments…</div>;
+  const comments = data?.comments ?? [];
+  // Threads of review comments: each reply joins the comment it answers.
+  const threads = new Map<number, Thread>();
+  const items: ({ kind: 'one'; c: PrComment } | { kind: 'thread'; t: Thread })[] = [];
+  for (const c of comments) {
+    if (c.kind === 'inline' && c.replyTo !== null && threads.has(c.replyTo)) {
+      threads.get(c.replyTo)!.replies.push(c);
+      if (c.id !== null) threads.set(c.id, threads.get(c.replyTo)!);
+    } else if (c.kind === 'inline') {
+      const t = { first: c, replies: [] };
+      if (c.id !== null) threads.set(c.id, t);
+      items.push({ kind: 'thread', t });
+    } else items.push({ kind: 'one', c });
+  }
+  const count = comments.length;
+  return (
+    <section className="pr-conversation" aria-label="Conversation">
+      <h3>
+        <MessageSquare size={14} /> {count ? `${count} comment${count === 1 ? '' : 's'}` : 'No comments yet'}
+      </h3>
+      {(error ?? data?.error) && <div className="pr-conversation-error">{error ?? data?.error}</div>}
+      {items.map((item, i) =>
+        item.kind === 'one' ? (
+          <CommentItem key={i} c={item.c} />
+        ) : (
+          <div key={i} className="pr-thread">
+            <div className="pr-thread-where">
+              <FileCode size={13} />
+              <span className="mono">
+                {item.t.first.path ?? 'a file'}
+                {item.t.first.line ? `:${item.t.first.line}` : ''}
+              </span>
+              {item.t.first.line === null && <span className="chip">outdated</span>}
+            </div>
+            {item.t.first.hunk && (
+              <pre className="pr-thread-hunk">
+                {item.t.first.hunk.split('\n').map((l, j) => (
+                  <div key={j} className={l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : undefined}>
+                    {l || ' '}
+                  </div>
+                ))}
+              </pre>
+            )}
+            {[item.t.first, ...item.t.replies].map((c, j) => (
+              <CommentItem key={j} c={c} />
+            ))}
+          </div>
+        ),
+      )}
+    </section>
+  );
+}
+
 export function PrView({ number }: { number: number }) {
   const ctx = useApp();
   const pr = ctx.prs?.prs.find((p) => p.number === number);
+  // Bumped by the refresh button: the conversation is read again too.
+  const [reloads, setReloads] = useState(0);
+  const reload = useCallback(() => {
+    void ctx.loadPrs(true);
+    setReloads((n) => n + 1);
+  }, [ctx]);
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -45,7 +171,7 @@ export function PrView({ number }: { number: number }) {
             <ExternalLink size={13} /> Open on GitHub
           </button>
         )}
-        <button className="icon-btn" aria-label="Refresh pull requests" data-tip="Refresh" onClick={() => void ctx.loadPrs(true)}>
+        <button className="icon-btn" aria-label="Refresh pull requests" data-tip="Read it and its comments again" onClick={reload}>
           <RefreshCw size={15} />
         </button>
         <button className="icon-btn" aria-label="Close pull request" data-tip="Close (Esc)" onClick={() => ctx.openDiff(null)}>
@@ -83,6 +209,7 @@ export function PrView({ number }: { number: number }) {
             ) : (
               <div className="pr-description dim">No description.</div>
             )}
+            <Conversation number={number} reloads={reloads} />
           </section>
           <Splitter
             id="pr-checks"

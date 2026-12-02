@@ -461,12 +461,24 @@ fn sessions_written_by_the_tool_are_what_the_app_reads() {
     std::fs::write(agent.join("limits.txt"), "10/s\n").unwrap();
     assert_eq!(f.get(&agent)["attention"], "review", "done, leaving an uncommitted file");
 
-    // The attention queue across repositories: agents only, each worktree once.
+    // The attention queue across repositories: agents only, under every root
+    // that shows them (two tabs on one repository each get theirs).
     let roots = [f.work.to_str().unwrap().to_string(), agent.to_str().unwrap().to_string()];
     let queue = workspaces::attention(&roots);
     let mine: Vec<_> = queue.iter().filter(|q| q.path == agent.to_str().unwrap()).collect();
-    assert_eq!(mine.len(), 1, "listed once though two roots share it: {queue:?}");
-    assert_eq!((mine[0].attention, mine[0].agent.as_deref()), ("review", Some("claude-code")));
+    assert_eq!(mine.iter().map(|q| q.root.as_str()).collect::<Vec<_>>(), roots, "{queue:?}");
+    assert!(mine.iter().all(|q| q.attention == "review" && q.agent.as_deref() == Some("claude-code")));
+    // Its reading is reused while nothing changes in its git directory…
+    std::fs::write(agent.join("more.txt"), "x\n").unwrap();
+    std::fs::remove_file(agent.join("limits.txt")).unwrap();
+    std::fs::remove_file(agent.join("more.txt")).unwrap();
+    assert_eq!(workspaces::attention(&roots[..1])[0..].iter().find(|q| q.path == agent.to_str().unwrap()).unwrap().attention, "review", "cached");
+    // …and read again when it does (here: the record is rewritten).
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    session::update(&agent, "done", None).unwrap();
+    let again = workspaces::attention(&roots[..1]);
+    assert_eq!(again.iter().find(|q| q.path == agent.to_str().unwrap()).unwrap().attention, "quiet", "nothing left: {again:?}");
+    std::fs::write(agent.join("limits.txt"), "10/s\n").unwrap();
     assert!(queue.iter().all(|q| q.agent.is_some() || q.liveness == "unknown"), "worktrees without an agent are left out");
 
     // Marked reviewed: out of the queue. Back at work: the mark goes.

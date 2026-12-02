@@ -317,6 +317,27 @@ export interface PrCheck {
   url: string | null;
 }
 
+/** One comment on a pull request (see core/src/github.rs). */
+export interface PrComment {
+  kind: 'comment' | 'review' | 'inline';
+  author: string;
+  body: string;
+  /** ISO 8601. */
+  date: string;
+  url: string | null;
+  state: string | null;
+  path: string | null;
+  line: number | null;
+  hunk: string | null;
+  id: number | null;
+  replyTo: number | null;
+}
+
+export interface PrConversation {
+  comments: PrComment[];
+  error: string | null;
+}
+
 export interface PullRequest {
   number: number;
   title: string;

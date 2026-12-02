@@ -27,8 +27,10 @@ const queueKey = (q: Queued) => `${q.path}\n${q.session ?? ''}`;
 /** The workspaces that moved into the first two places since the last
  *  reading (as the app shell judges them, see src-tauri/src/main.rs). */
 function arrivalsSince(before: Map<string, string>, roots: Set<string>, now: Queued[]): Queued[] {
+  const seen = new Set<string>();
   return now.filter((q) => {
-    if (!urgent(q)) return false;
+    if (!urgent(q) || seen.has(queueKey(q))) return false;
+    seen.add(queueKey(q));
     const was = before.get(queueKey(q));
     return was === undefined ? roots.has(q.root) : was !== q.attention;
   });
@@ -341,7 +343,8 @@ export function App() {
         queueText.current = text;
         setQueue(items);
       }
-      const count = items.filter(urgent).length;
+      // Two tabs on one repository list a worktree twice: count it once.
+      const count = new Set(items.filter(urgent).map((q) => q.path)).size;
       document.documentElement.dataset.attention = String(count);
       document.title = count ? `Trellis (${count})` : 'Trellis';
       if (document.hasFocus()) for (const q of arrived.slice(0, 3)) toast(arrivalMessage(q));

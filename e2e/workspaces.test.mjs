@@ -98,6 +98,7 @@ export default async function ({ page, port, work, check }) {
   await page.waitForFunction(() => document.documentElement.dataset.attention === '1');
   check((await page.locator('.sidebar [data-section="worktrees"] .attn-badge.needs-you').textContent()) === '1', 'section header counts it');
   check((await page.locator('.tab.active .tab-attention.needs-you').textContent()) === '1', 'so does the tab');
+  check((await page.locator('.toast:has-text("claude-code is waiting for you in work-agent")').count()) === 1, 'a notice when it starts waiting');
 
   // A session that ends keeps its record: finished, ready to review.
   const ended = trellis(agent, 'session', 'end');
