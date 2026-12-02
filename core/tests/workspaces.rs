@@ -480,3 +480,22 @@ fn sessions_written_by_the_tool_are_what_the_app_reads() {
     assert!(f.work.join(".git/trellis-agent.json").is_file());
     assert_eq!(f.get(&f.work)["agent"]["name"], "aider");
 }
+
+#[test]
+fn a_slow_reading_never_holds_up_the_reply() {
+    let f = Fixture::new();
+    // Nothing is ready within no time at all: every worktree comes back
+    // pending, unknown rather than zero, and the readings carry on.
+    let quick = workspaces::list_within(&f.work, std::time::Duration::ZERO).unwrap();
+    assert!(quick.list.iter().all(|w| w.pending && w.changed.is_none()), "{:?}", quick.list);
+    // A later listing picks up what those readings found.
+    let mut later = Vec::new();
+    for _ in 0..50 {
+        later = workspaces::list_within(&f.work, std::time::Duration::ZERO).unwrap().list;
+        if later.iter().all(|w| !w.pending) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(later.iter().map(|w| w.changed).collect::<Vec<_>>(), [Some(3), Some(0)]);
+}

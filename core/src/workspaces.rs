@@ -270,11 +270,13 @@ struct RefTable {
     time: HashMap<String, i64>,
     /// `(remote, full name of the branch its HEAD points at)`.
     remote_heads: Vec<(String, String)>,
+    /// The configured remotes.
+    remotes: Vec<String>,
 }
 
 impl RefTable {
     fn read(root: &Path) -> RefTable {
-        let mut t = RefTable::default();
+        let mut t = RefTable { remotes: read::remotes(root), ..RefTable::default() };
         let format = "--format=%(refname)%1f%(upstream)%1f%(committerdate:raw)%1f%(symref)";
         let Ok(out) = git::read(root, &["for-each-ref", format, "refs/heads", "refs/remotes"]) else { return t };
         for line in out.lines() {
@@ -337,10 +339,9 @@ impl RefTable {
             let local = format!("refs/heads/{b}");
             let is_default = default == Some(local.as_str());
             if let Some(up) = self.upstream.get(b).filter(|up| self.has(up)) {
-                let own_copy = up
-                    .strip_prefix("refs/remotes/")
-                    .and_then(|rest| rest.strip_suffix(b))
-                    .is_some_and(|remote| remote.len() > 1 && remote.ends_with('/'));
+                // Exactly `refs/remotes/<a remote>/<b>`: `x` tracking
+                // `origin/feature/x` tracks another branch.
+                let own_copy = self.remotes.iter().any(|r| *up == format!("refs/remotes/{r}/{b}"));
                 if !own_copy || is_default {
                     return Some(up.clone());
                 }
@@ -789,7 +790,7 @@ mod tests {
 
     #[test]
     fn base_is_the_upstream_or_the_default_branch() {
-        let mut table = RefTable::default();
+        let mut table = RefTable { remotes: vec!["origin".into()], ..RefTable::default() };
         for n in ["refs/heads/main", "refs/heads/agent/x", "refs/remotes/origin/main", "refs/remotes/origin/agent/x", "refs/heads/dev"] {
             table.names.insert(n.into());
         }
@@ -800,6 +801,10 @@ mod tests {
         assert_eq!(table.base(Some("agent/x"), default).as_deref(), Some("refs/heads/main"));
         table.upstream.insert("agent/x".into(), "refs/remotes/origin/agent/x".into());
         assert_eq!(table.base(Some("agent/x"), default).as_deref(), Some("refs/heads/main"), "its own published copy is no base");
+        table.names.insert("refs/remotes/origin/feature/x".into());
+        table.upstream.insert("agent/x".into(), "refs/remotes/origin/feature/agent/x".into());
+        table.names.insert("refs/remotes/origin/feature/agent/x".into());
+        assert_eq!(table.base(Some("agent/x"), default).as_deref(), Some("refs/remotes/origin/feature/agent/x"), "a branch of the same last name elsewhere is a base");
         table.upstream.insert("agent/x".into(), "refs/remotes/origin/main".into());
         assert_eq!(table.base(Some("agent/x"), default).as_deref(), Some("refs/remotes/origin/main"), "an upstream is");
         table.upstream.insert("main".into(), "refs/remotes/origin/main".into());
