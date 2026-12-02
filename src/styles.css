@@ -54,8 +54,8 @@
   --r-full: 999px;
   /* Motion: colour, surfaces entering, layout. */
   --dur-1: 90ms;
-  --dur-2: 160ms;
-  --dur-3: 220ms;
+  --dur-2: 140ms;
+  --dur-3: 200ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
   color-scheme: dark;
 }
@@ -182,21 +182,21 @@ h2 {
   color: var(--danger);
 }
 
-/* A primary action that cannot run yet looks plainly unavailable, not faded. */
-.btn.primary:disabled {
-  background: var(--hover);
-  border-color: var(--border);
-  color: var(--dim);
-  font-weight: 400;
-  opacity: 0.7;
-}
-
 .btn.primary.danger,
 .dialog .btn.danger {
   background: var(--danger);
   border-color: var(--danger);
   color: var(--danger-ink);
   font-weight: 600;
+}
+
+/* An action that cannot run yet looks plainly unavailable, not faded. */
+.btn.primary:disabled,
+.dialog .btn.danger:disabled {
+  background: var(--hover);
+  border-color: var(--border);
+  color: var(--dim);
+  opacity: 0.7;
 }
 
 .btn.wide {
@@ -244,6 +244,7 @@ h2 {
 }
 
 .views {
+  position: relative;
   flex: 1;
   min-height: 0;
 }
@@ -255,7 +256,15 @@ h2 {
 }
 
 .app[hidden] {
-  display: none;
+  /* Kept in the layout (not display: none), so coming back to a tab does not
+     replay every entrance in it. */
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+}
+
+.app[hidden] * {
+  visibility: hidden !important;
 }
 
 /* ---- tabs ---- */
@@ -943,8 +952,6 @@ button.side-group:hover {
 .author-chip {
   gap: 4px;
   color: var(--text);
-  text-transform: none;
-  letter-spacing: 0;
 }
 
 .author-chip button {
@@ -961,8 +968,6 @@ button.side-group:hover {
   display: flex;
   align-items: center;
   gap: 6px;
-  text-transform: none;
-  letter-spacing: 0;
 }
 
 .graph-head input {
@@ -1166,8 +1171,10 @@ button.side-group:hover {
 
 .load-more {
   position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  width: fit-content;
+  margin: 0 auto;
 }
 
 /* ---- detail panel ---- */
@@ -1518,8 +1525,6 @@ button.side-group:hover {
 }
 
 .file-group > header .btn {
-  text-transform: none;
-  letter-spacing: 0;
   font-weight: 400;
   color: var(--text);
 }
@@ -1549,8 +1554,6 @@ button.side-group:hover {
 
 .selection-count {
   color: var(--text);
-  text-transform: none;
-  letter-spacing: 0;
 }
 
 .row-action {
@@ -3015,7 +3018,7 @@ button.blame-tag:hover {
 .pr-thread-hunk {
   margin: 0 0 8px;
   padding: 6px 0;
-  border-radius: var(--r-3);
+  border-radius: var(--r-2);
   background: var(--bg);
   font-family: var(--mono);
   font-size: var(--fs-2);
@@ -3551,6 +3554,13 @@ button.blame-tag:hover {
   }
 }
 
+@keyframes settle-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
 @keyframes rise-in {
   from {
     opacity: 0;
@@ -3593,7 +3603,7 @@ button.blame-tag:hover {
 
   .menu {
     transform-origin: top left;
-    animation: pop-in 120ms var(--ease) backwards;
+    animation: pop-in var(--dur-2) var(--ease) backwards;
   }
 
   .tooltip {
@@ -3601,16 +3611,21 @@ button.blame-tag:hover {
   }
 
   .overlay {
-    animation: fade-in 140ms linear backwards;
+    animation: fade-in var(--dur-2) linear backwards;
   }
 
   .dialog {
-    animation: rise-in 180ms var(--ease) backwards;
+    animation: rise-in var(--dur-3) var(--ease) backwards;
   }
 
-  /* Panel content arrives when the selection changes; the panel itself stays. */
+  /* Panel content arrives when the selection changes; the panel itself stays.
+     Inside a scrolling panel it settles from above: starting below would
+     overflow the panel and flash its scrollbar. */
   .detail > *,
-  .side-items,
+  .side-items {
+    animation: settle-in var(--dur-2) var(--ease) backwards;
+  }
+
   .diff,
   .pr-view,
   .file-view,
