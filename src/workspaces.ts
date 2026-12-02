@@ -1,6 +1,6 @@
 // Agent workspaces: worktrees an agent works in, with what Trellis knows
 // about each, and the actions to start, review, land or discard one.
-import { createElement, useEffect, useSyncExternalStore } from 'react';
+import { Fragment, createElement, useEffect, useSyncExternalStore } from 'react';
 import { core, wakeAttention } from './api.ts';
 import { reveal } from './actions.ts';
 import { createPullRequest, prForRef } from './pulls.ts';
@@ -59,14 +59,25 @@ export function attentionOf(ctx: Ctx, path: string): AttentionBucket {
   return ctx.queue.find((q) => q.path === path)?.attention ?? ws?.attention ?? 'none';
 }
 
-/** How many of `items` need you or are ready to review: a badge on a tab
- *  and on the Workspaces section's header (nothing when none do). */
+/** The badges on a tab and on the Workspaces section's header, one per group
+ *  with anything in it: agents waiting for you (amber, as their dot), work
+ *  ready to review, agents at work (green). Nothing when no agent is there. */
+const BADGES: [AttentionBucket, string][] = [
+  ['needs-you', 'waiting for you'],
+  ['review', 'ready to review'],
+  ['working', 'working'],
+];
+
 export function AttentionBadge({ items }: { items: Queued[] }) {
-  const needs = items.filter((q) => q.attention === 'needs-you').length;
-  const review = items.filter((q) => q.attention === 'review').length;
-  if (!needs && !review) return null;
-  const tip = [needs && `${needs} waiting for you`, review && `${review} ready to review`].filter(Boolean).join(', ');
-  return createElement('span', { className: `attn-badge ${needs ? 'needs-you' : 'review'}`, 'data-tip': `Workspaces: ${tip}` }, needs + review);
+  const badges = BADGES.map(([bucket, words]) => [bucket, items.filter((q) => q.attention === bucket).length, words] as const).filter(([, n]) => n > 0);
+  if (!badges.length) return null;
+  return createElement(
+    Fragment,
+    null,
+    ...badges.map(([bucket, n, words]) =>
+      createElement('span', { key: bucket, className: `attn-badge ${bucket}`, 'data-tip': `Workspaces: ${n} ${words}`, 'aria-label': `${n} ${words}` }, n),
+    ),
+  );
 }
 
 /** A queue entry in words, for a notification. */

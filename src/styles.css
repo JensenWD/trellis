@@ -3232,6 +3232,15 @@ button.blame-tag:hover {
   background: var(--warn);
 }
 
+/* Agents at work: green, a count beside the louder ones. */
+.attn-badge.working {
+  background: var(--add);
+}
+
+.attn-badge + .attn-badge {
+  margin-left: 3px;
+}
+
 .side-toggle .attn-badge {
   margin-left: 2px;
 }
