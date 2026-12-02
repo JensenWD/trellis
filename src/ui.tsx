@@ -8,6 +8,10 @@ import type { GraphFilter } from './filter.ts';
 import type { DiffSpec, FileTab, PullRequests, Queued, Snapshot, Workspaces } from './types.ts';
 
 /** `1 file`, `3 files`. */
+/** Shortcuts are said with ⌘ on a Mac, Ctrl elsewhere. */
+export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+export const keys = (mac: string, other: string) => (IS_MAC ? mac : other);
+
 export const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 
 /** A remembered value from local storage, or `fallback`. */

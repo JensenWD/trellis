@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { git, idle, open, refresh } from './lib.mjs';
+import { git, idle, open, refresh, undoLabel } from './lib.mjs';
 
 const cli = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'target/debug/trellis');
 const trellis = (cwd, ...args) => JSON.parse(execFileSync(cli, args, { cwd, encoding: 'utf8' }));
@@ -143,7 +143,7 @@ export default async function ({ page, port, work, check }) {
   await page.click('.dialog button[type=submit]');
   await idle(page);
   check(git(work, 'merge-base', '--is-ancestor', 'agent/search', 'main') === '', 'branch merged into main');
-  check((await page.locator('.tool-btn:has-text("Undo")').getAttribute('data-tip')).includes('Merge agent/search'), 'and undoable');
+  check((await undoLabel(page)).includes('Merge agent/search'), 'and undoable');
   await page.waitForSelector('.toast:has-text("Merged agent/search into main")');
   check((await page.locator('.toast:has-text("Merged agent/search into main") .toast-detail').textContent()) === 'Undo with ⌘Z.', 'the notice says what happened and how to undo it');
   await page.waitForSelector(`.sidebar .ws-item[data-worktree="${agent}"][data-attention="quiet"]`);

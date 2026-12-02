@@ -525,26 +525,38 @@ body.pane-dragging-y * {
 
 /* ---- toolbar ---- */
 
+/* One 44px row: where you are as a breadcrumb, then the actions with their
+   labels beside them, and the commit search at the right edge. */
 .toolbar {
   position: relative;
   display: flex;
-  align-items: stretch;
-  gap: 4px;
-  height: 62px;
+  align-items: center;
+  gap: 2px;
+  height: 44px;
   padding: 0 8px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
   flex: none;
 }
 
+.crumbs {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.crumb-sep {
+  flex: none;
+  color: var(--dim);
+  padding: 0 1px;
+}
+
 .repo-btn {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: flex-start;
-  gap: 1px;
-  padding: 0 12px;
-  margin: 6px 0;
+  align-items: center;
+  height: 30px;
+  padding: 0 8px;
   border-radius: var(--r-2);
   max-width: 260px;
   min-width: 0;
@@ -552,11 +564,6 @@ body.pane-dragging-y * {
 
 .repo-btn:not(.static):hover {
   background: var(--hover);
-}
-
-.repo-label {
-  font-size: var(--fs-1);
-  color: var(--dim);
 }
 
 .repo-name {
@@ -568,6 +575,10 @@ body.pane-dragging-y * {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
+}
+
+.repo-btn:not(.static) .repo-name > svg {
+  color: var(--dim);
 }
 
 /* The branch name gives way before its ahead / behind and pull request chips. */
@@ -582,28 +593,44 @@ body.pane-dragging-y * {
   text-overflow: ellipsis;
 }
 
-.tool-group {
-  display: flex;
-  align-items: center;
-  padding: 0 6px;
-  border-left: 1px solid var(--border);
+.tool-rule {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin: 0 6px;
+  background: var(--border);
 }
 
 .tool {
   display: flex;
-  align-items: stretch;
+  align-items: center;
+  flex: none;
 }
 
 .tool-btn {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 2px;
-  min-width: 58px;
-  padding: 8px 10px 5px;
+  gap: 6px;
+  height: 30px;
+  padding: 0 9px;
   border-radius: var(--r-2);
-  font-size: var(--fs-2);
+  font-size: var(--fs-3);
   color: var(--text);
+  white-space: nowrap;
+}
+
+.tool-btn > svg {
+  flex: none;
+  color: var(--dim);
+}
+
+.tool-btn:hover:not(:disabled) > svg {
+  color: var(--text);
+}
+
+.tool-btn.split {
+  padding-right: 5px;
+  border-radius: var(--r-2) 0 0 var(--r-2);
 }
 
 .tool-btn:hover:not(:disabled),
@@ -611,31 +638,87 @@ body.pane-dragging-y * {
   background: var(--hover);
 }
 
-.tool-icon {
-  position: relative;
-  display: flex;
-}
-
 .tool-badge {
-  position: absolute;
-  top: -5px;
-  left: 12px;
-  min-width: 15px;
-  padding: 0 4px;
+  min-width: 17px;
+  padding: 0 5px;
   border-radius: var(--r-full);
   background: var(--accent);
   color: var(--accent-ink);
   font-size: var(--fs-1);
   font-weight: 700;
-  line-height: 14px;
+  line-height: 16px;
   text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-chevron {
+  margin-left: -2px;
 }
 
 .tool-more {
-  width: 16px;
-  margin-left: -4px;
-  border-radius: var(--r-2);
+  display: flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 3px;
+  border-radius: 0 var(--r-2) var(--r-2) 0;
   color: var(--dim);
+}
+
+.icon-btn.tool-icon {
+  width: 30px;
+  height: 30px;
+}
+
+/* Narrow windows: the actions keep their icons and lose their labels (the
+   tooltips still name them). */
+@media (max-width: 1180px) {
+  .tool-label {
+    display: none;
+  }
+}
+
+/* The commit search, put here by the graph. */
+.tool-search {
+  flex: 0 1 300px;
+  min-width: 160px;
+  margin-left: 8px;
+}
+
+.tool-search .search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 4px 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg);
+  color: var(--dim);
+}
+
+.tool-search .search:focus-within {
+  border-color: var(--accent);
+}
+
+.tool-search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  font-size: var(--fs-3);
+  color: var(--text);
+}
+
+.search-keys {
+  flex: none;
+  font-family: inherit;
+  font-size: var(--fs-1);
+  color: var(--dim);
+}
+
+.search:focus-within .search-keys {
+  display: none;
 }
 
 .progress {
@@ -896,37 +979,28 @@ button.side-group:hover {
   align-items: center;
 }
 
+/* No header to read: a strip above the rows to grab, its column borders
+   shown while hovered. The names stay in the markup for assistive tech. */
 .graph-head {
-  height: 34px;
+  position: relative;
+  z-index: 2;
+  height: 6px;
   flex: none;
-  background: var(--panel);
-  border-bottom: 1px solid var(--border);
-  font-size: var(--fs-2);
-  color: var(--dim);
   padding-right: 12px;
 }
 
 .graph-head .cell {
   position: relative;
-  padding: 0 8px;
-  color: var(--dim);
-  font-size: var(--fs-2);
+  height: 100%;
 }
 
 .head-label {
-  cursor: grab;
-}
-
-.graph-head .cell.dragging {
-  opacity: 0.4;
-}
-
-.graph-head .cell.drop-before {
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
-.graph-head .cell.drop-after {
-  box-shadow: inset -2px 0 0 var(--accent);
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .col-resize {
@@ -942,11 +1016,16 @@ button.side-group:hover {
 .col-resize::after {
   content: '';
   position: absolute;
-  top: 9px;
-  bottom: 9px;
-  right: 0;
+  top: 0;
+  bottom: 0;
+  right: 3px;
   width: 1px;
   background: var(--border);
+  opacity: 0;
+}
+
+.graph-head:hover .col-resize::after {
+  opacity: 1;
 }
 
 .col-resize:hover::after {
@@ -985,23 +1064,6 @@ button.side-group:hover {
 
 .icon-btn.on {
   color: var(--accent);
-}
-
-.graph-head .search {
-  height: 100%;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.graph-head input {
-  flex: 1;
-  min-width: 0;
-  background: transparent;
-  border: 0;
-  outline: 0;
-  font-size: var(--fs-3);
-  color: var(--text);
 }
 
 .match-count {

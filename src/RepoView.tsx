@@ -9,6 +9,7 @@ import {
   ArrowUpFromLine,
   ChevronDown,
   GitBranch,
+  MoreHorizontal,
   Redo2,
   RefreshCw,
   Undo2,
@@ -29,7 +30,7 @@ import { Splitter, sideRoom } from './panes.tsx';
 import { describeOp } from './describe.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { checksSummary, ciLabel, createPullRequest, prForRef } from './pulls.ts';
-import { AppContext } from './ui.tsx';
+import { AppContext, keys } from './ui.tsx';
 import type { Answers, AskConfig, Ctx, Draft, MenuItem, OpResult, ToastMessage } from './ui.tsx';
 
 const PAGE = 3000;
@@ -41,6 +42,8 @@ const FIRST_PAGE = 400;
  *  the last read a reload may read them again. */
 const WORKSPACE_POLL = 10_000;
 const WORKSPACE_GAP = 2_000;
+const UNDO_KEYS = keys('⌘Z', 'Ctrl+Z');
+const REDO_KEYS = keys('⇧⌘Z', 'Ctrl+Shift+Z');
 
 /** App-level services shared by every tab. */
 export interface Shell {
@@ -52,12 +55,16 @@ export interface Shell {
   repoMenu(e: MouseEvent, current: string | null): void;
 }
 
+/** A toolbar button: its icon with its label beside it, a count after the
+ *  label, and optionally a second button with its options (`onMore`). With
+ *  `menu`, the button itself opens a menu and says so with a chevron. */
 function ToolButton({
   icon,
   label,
   title,
   badge,
   disabled,
+  menu,
   onClick,
   onMore,
   moreLabel,
@@ -67,18 +74,24 @@ function ToolButton({
   title?: string;
   badge?: number;
   disabled?: boolean;
-  onClick: () => void;
+  menu?: boolean;
+  onClick: (e: MouseEvent) => void;
   onMore?: (e: MouseEvent) => void;
   moreLabel?: string;
 }) {
   return (
     <div className="tool">
-      <button className="tool-btn" data-tip={title ?? label} disabled={disabled} onClick={onClick}>
-        <span className="tool-icon">
-          {icon}
-          {badge ? <span className="tool-badge">{badge}</span> : null}
-        </span>
-        <span>{label}</span>
+      <button
+        className={`tool-btn ${onMore ? 'split' : ''}`}
+        data-tip={title ?? label}
+        aria-haspopup={menu ? 'menu' : undefined}
+        disabled={disabled}
+        onClick={onClick}
+      >
+        {icon}
+        <span className="tool-label">{label}</span>
+        {badge ? <span className="tool-badge">{badge}</span> : null}
+        {menu && <ChevronDown size={12} className="tool-chevron" />}
       </button>
       {onMore && (
         <button className="tool-more" aria-label={moreLabel} data-tip={moreLabel} disabled={disabled} onClick={onMore}>
@@ -554,11 +567,26 @@ export function RepoView({
     ],
   );
 
-  // Undo / redo shortcuts for the visible tab, except while typing.
+  // The toolbar's search box, filled by the graph (which owns the search).
+  // Each tab has its own.
+  const [searchSlot, setSearchSlot] = useState<HTMLDivElement | null>(null);
+
+  // Shortcuts for the visible tab: undo and redo, except while typing, and
+  // the commit search.
   useEffect(() => {
     if (!active) return;
     const key = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'z') return;
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const letter = (e.key ?? '').toLowerCase();
+      if (letter === 'f' && !e.shiftKey) {
+        const input = searchSlot?.querySelector('input');
+        if (!input || document.querySelector('.overlay')) return;
+        e.preventDefault();
+        input.focus();
+        input.select();
+        return;
+      }
+      if (letter !== 'z') return;
       const el = e.target as HTMLElement;
       if (el.closest('input, textarea, select') || document.querySelector('.overlay')) return;
       e.preventDefault();
@@ -566,7 +594,7 @@ export function RepoView({
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [active, op]);
+  }, [active, op, searchSlot]);
 
   if (!snap || !ctx) return <div className="app" hidden={!active} />;
 
@@ -585,119 +613,136 @@ export function RepoView({
     <AppContext.Provider value={ctx}>
       <div className="app" hidden={!active}>
         <div className="toolbar">
-          <button className="repo-btn" data-tip={snap.repo.root} onClick={(e) => shell.repoMenu(e, snap.repo.root)}>
-            <span className="repo-label">Repository</span>
-            <span className="repo-name">
-              {alias ?? snap.repo.name} <ChevronDown size={13} />
+          <nav className="crumbs" aria-label="Repository and branch">
+            <button className="repo-btn" data-tip={snap.repo.root} onClick={(e) => shell.repoMenu(e, snap.repo.root)}>
+              <span className="repo-name">
+                {alias ?? snap.repo.name} <ChevronDown size={13} />
+              </span>
+            </button>
+            <span className="crumb-sep" aria-hidden="true">
+              /
             </span>
+            <div className="repo-btn static" data-tip={snap.upstream ? `Tracking ${snap.upstream}` : 'No upstream branch'}>
+              <span className="repo-name">
+                <GitBranch size={13} />
+                <span className="repo-name-text">{snap.branch ?? `detached at ${snap.head?.slice(0, 7) ?? '—'}`}</span>
+                {snap.behind > 0 && <span className="chip">↓{snap.behind}</span>}
+                {snap.ahead > 0 && <span className="chip">↑{snap.ahead}</span>}
+                {currentPr && (
+                  <button
+                    className={`chip pr-chip ci-${currentPr.ci}`}
+                    data-tip={`#${currentPr.number} ${currentPr.title}\n${checksSummary(currentPr)}`}
+                    aria-label={`Pull request #${currentPr.number}: ${ciLabel[currentPr.ci]}`}
+                    onClick={() => openPr(currentPr.number)}
+                  >
+                    <CiIcon state={currentPr.ci} size={12} />#{currentPr.number}
+                  </button>
+                )}
+              </span>
+            </div>
+          </nav>
+          <span className="tool-rule" />
+          <ToolButton
+            icon={<RefreshCw size={15} />}
+            label="Fetch"
+            title="Fetch all remotes"
+            disabled={isBusy || snap.remotes.length === 0}
+            onClick={() => void op('fetch')}
+          />
+          <ToolButton
+            icon={<ArrowDownToLine size={15} />}
+            label="Pull"
+            title="Pull (fast-forward if possible, otherwise merge)"
+            badge={snap.behind}
+            disabled={isBusy || noBranch || snap.remotes.length === 0}
+            onClick={() => void op('pull', { mode: 'ff' })}
+            moreLabel="Pull options"
+            onMore={(e) =>
+              menu(e, [
+                { label: 'Pull (fast-forward if possible)', onClick: () => void op('pull', { mode: 'ff' }) },
+                { label: 'Pull (fast-forward only)', onClick: () => void op('pull', { mode: 'ff-only' }) },
+                { label: 'Pull (rebase)', onClick: () => void op('pull', { mode: 'rebase' }) },
+              ])
+            }
+          />
+          <ToolButton
+            icon={<ArrowUpFromLine size={15} />}
+            label="Push"
+            title={snap.upstream ? `Push to ${snap.upstream}` : 'Publish this branch'}
+            badge={snap.ahead}
+            disabled={isBusy || noBranch || snap.remotes.length === 0}
+            onClick={() => void push(ctx)}
+            moreLabel="Push options"
+            onMore={(e) =>
+              menu(e, [
+                { label: 'Push', onClick: () => void push(ctx) },
+                { label: 'Force push (with lease)…', danger: true, onClick: () => void push(ctx, true) },
+                ...(prs?.repo
+                  ? [
+                      { separator: true },
+                      currentPr
+                        ? { label: `Show pull request #${currentPr.number}`, onClick: () => openPr(currentPr.number) }
+                        : { label: 'Create pull request…', onClick: () => void createPullRequest(ctx) },
+                    ]
+                  : []),
+              ])
+            }
+          />
+          <span className="tool-rule" />
+          <ToolButton
+            icon={<GitBranch size={15} />}
+            label="Branch"
+            title="Create a branch at HEAD"
+            disabled={isBusy || !snap.head}
+            onClick={() => void createBranch(ctx)}
+          />
+          <ToolButton
+            icon={<Archive size={15} />}
+            label="Stash"
+            title="Stash changes, or pop the latest stash"
+            menu
+            disabled={isBusy || (snap.files.length === 0 && snap.stashes.length === 0)}
+            onClick={(e) =>
+              menu(e, [
+                { label: 'Stash changes…', icon: Archive, disabled: snap.files.length === 0, onClick: () => void stashChanges(ctx) },
+                {
+                  label: 'Pop latest stash',
+                  icon: ArchiveRestore,
+                  detail: snap.stashes[0]?.message,
+                  disabled: snap.stashes.length === 0,
+                  onClick: () => void op('stashPop'),
+                },
+              ])
+            }
+          />
+          {/* Undo and redo: ⌘Z and ⇧⌘Z, and here, where the next one is named. */}
+          <button
+            className="icon-btn tool-icon"
+            aria-label="More actions"
+            data-tip={snap.journal.undo ? `Undo: ${snap.journal.undo} (${UNDO_KEYS})` : 'Undo and redo'}
+            onClick={(e) =>
+              menu(e, [
+                {
+                  label: snap.journal.undo ? `Undo: ${snap.journal.undo}` : 'Nothing to undo',
+                  icon: Undo2,
+                  hint: UNDO_KEYS,
+                  disabled: isBusy || !snap.journal.undo,
+                  onClick: () => void op('undo'),
+                },
+                {
+                  label: snap.journal.redo ? `Redo: ${snap.journal.redo}` : 'Nothing to redo',
+                  icon: Redo2,
+                  hint: REDO_KEYS,
+                  disabled: isBusy || !snap.journal.redo,
+                  onClick: () => void op('redo'),
+                },
+              ])
+            }
+          >
+            <MoreHorizontal size={16} />
           </button>
-          <div className="repo-btn static" data-tip={snap.upstream ? `Tracking ${snap.upstream}` : 'No upstream branch'}>
-            <span className="repo-label">Branch</span>
-            <span className="repo-name">
-              <GitBranch size={13} />
-              <span className="repo-name-text">{snap.branch ?? `detached at ${snap.head?.slice(0, 7) ?? '—'}`}</span>
-              {snap.behind > 0 && <span className="chip">↓{snap.behind}</span>}
-              {snap.ahead > 0 && <span className="chip">↑{snap.ahead}</span>}
-              {currentPr && (
-                <button
-                  className={`chip pr-chip ci-${currentPr.ci}`}
-                  data-tip={`#${currentPr.number} ${currentPr.title}\n${checksSummary(currentPr)}`}
-                  aria-label={`Pull request #${currentPr.number}: ${ciLabel[currentPr.ci]}`}
-                  onClick={() => openPr(currentPr.number)}
-                >
-                  <CiIcon state={currentPr.ci} size={12} />#{currentPr.number}
-                </button>
-              )}
-            </span>
-          </div>
-          <div className="tool-group">
-            <ToolButton
-              icon={<Undo2 size={18} />}
-              label="Undo"
-              title={snap.journal.undo ? `Undo: ${snap.journal.undo}` : 'Nothing to undo'}
-              disabled={isBusy || !snap.journal.undo}
-              onClick={() => void op('undo')}
-            />
-            <ToolButton
-              icon={<Redo2 size={18} />}
-              label="Redo"
-              title={snap.journal.redo ? `Redo: ${snap.journal.redo}` : 'Nothing to redo'}
-              disabled={isBusy || !snap.journal.redo}
-              onClick={() => void op('redo')}
-            />
-          </div>
-          <div className="tool-group">
-            <ToolButton
-              icon={<RefreshCw size={18} />}
-              label="Fetch"
-              title="Fetch all remotes"
-              disabled={isBusy || snap.remotes.length === 0}
-              onClick={() => void op('fetch')}
-            />
-            <ToolButton
-              icon={<ArrowDownToLine size={18} />}
-              label="Pull"
-              title="Pull (fast-forward if possible, otherwise merge)"
-              badge={snap.behind}
-              disabled={isBusy || noBranch || snap.remotes.length === 0}
-              onClick={() => void op('pull', { mode: 'ff' })}
-              moreLabel="Pull options"
-              onMore={(e) =>
-                menu(e, [
-                  { label: 'Pull (fast-forward if possible)', onClick: () => void op('pull', { mode: 'ff' }) },
-                  { label: 'Pull (fast-forward only)', onClick: () => void op('pull', { mode: 'ff-only' }) },
-                  { label: 'Pull (rebase)', onClick: () => void op('pull', { mode: 'rebase' }) },
-                ])
-              }
-            />
-            <ToolButton
-              icon={<ArrowUpFromLine size={18} />}
-              label="Push"
-              title={snap.upstream ? `Push to ${snap.upstream}` : 'Publish this branch'}
-              badge={snap.ahead}
-              disabled={isBusy || noBranch || snap.remotes.length === 0}
-              onClick={() => void push(ctx)}
-              moreLabel="Push options"
-              onMore={(e) =>
-                menu(e, [
-                  { label: 'Push', onClick: () => void push(ctx) },
-                  { label: 'Force push (with lease)…', danger: true, onClick: () => void push(ctx, true) },
-                  ...(prs?.repo
-                    ? [
-                        { separator: true },
-                        currentPr
-                          ? { label: `Show pull request #${currentPr.number}`, onClick: () => openPr(currentPr.number) }
-                          : { label: 'Create pull request…', onClick: () => void createPullRequest(ctx) },
-                      ]
-                    : []),
-                ])
-              }
-            />
-          </div>
-          <div className="tool-group">
-            <ToolButton
-              icon={<GitBranch size={18} />}
-              label="Branch"
-              title="Create a branch at HEAD"
-              disabled={isBusy || !snap.head}
-              onClick={() => void createBranch(ctx)}
-            />
-            <ToolButton
-              icon={<Archive size={18} />}
-              label="Stash"
-              title="Stash uncommitted changes"
-              disabled={isBusy || snap.files.length === 0}
-              onClick={() => void stashChanges(ctx)}
-            />
-            <ToolButton
-              icon={<ArchiveRestore size={18} />}
-              label="Pop"
-              title="Pop the latest stash"
-              disabled={isBusy || snap.stashes.length === 0}
-              onClick={() => void op('stashPop')}
-            />
-          </div>
           <span className="spacer" />
+          <div className="tool-search" ref={setSearchSlot} />
           <div className={`progress ${isBusy ? 'on' : ''}`} aria-hidden="true" />
         </div>
         {snap.opState && (
@@ -748,6 +793,7 @@ export function RepoView({
             )}
             <Graph
               snap={snap}
+              searchSlot={searchSlot}
               revealRequest={revealRequest}
               onLoadMore={() => {
                 limitRef.current += PAGE;

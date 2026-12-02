@@ -133,9 +133,17 @@ export default async function ({ page, port, work, check }) {
   // next to the graph, so it is only drawn while they are adjacent.
   const connectors = () => page.locator('.row .graph-cell path[opacity="0.45"]').count();
   check((await connectors()) > 0, 'badge lines drawn with refs next to the graph');
-  await page.locator('.graph-head .head-label:text-is("Hash")').dragTo(page.locator('.graph-head .head-refs'), { targetPosition: { x: 4, y: 10 } });
+  // Moved from the strip above the rows: right-click over the column.
+  const moveColumn = async (head, label, dir) => {
+    await page.locator(`.graph-head .head-${head}`).click({ button: 'right' });
+    await page.click(`.menu-item:text-is("Move ${label} column ${dir}")`);
+  };
+  for (let i = 0; i < 6 && (await heads())[0] !== 'Hash'; i++) await moveColumn('sha', 'Hash', 'left');
   check((await heads())[0] === 'Hash', 'Hash moved to the front', await heads());
-  await page.locator('.graph-head .head-label:text-is("Branch / Tag")').dragTo(page.locator('.graph-head .head-date'), { targetPosition: { x: 100, y: 10 } });
+  await page.locator('.graph-head .head-sha').click({ button: 'right' });
+  check(await page.locator('.menu-item:text-is("Move Hash column left")').isDisabled(), 'the first column moves no further left');
+  await page.keyboard.press('Escape');
+  await moveColumn('refs', 'Branch / Tag', 'right');
   const order = await heads();
   check(order.indexOf('Branch / Tag') > order.indexOf('Graph'), 'refs moved right of the graph', order);
   check((await connectors()) === 0, 'badge lines not drawn when refs are not next to the graph');

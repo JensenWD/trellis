@@ -3,7 +3,7 @@
 // remote) and tabs.
 import fs from 'node:fs';
 import path from 'node:path';
-import { expandSidebar, git, idle, open, refresh } from './lib.mjs';
+import { expandSidebar, git, idle, open, redo, refresh, stashMenu, undo } from './lib.mjs';
 
 export default async function ({ page, port, work, check }) {
   const origin = path.join(path.dirname(work), 'origin.git');
@@ -44,21 +44,21 @@ export default async function ({ page, port, work, check }) {
   check((await page.locator('.row.wip').count()) === 0, 'working tree clean');
 
   // Undo / redo.
-  await tool('Undo').click();
+  await undo(page);
   await idle(page);
   check(subject() !== 'Smoke commit' && git(work, 'diff', '--cached', '--name-only').trim().split('\n').length === 3, 'undo puts the changes back in the index');
-  await tool('Redo').click();
+  await redo(page);
   await idle(page);
   check(head() === committed, 'redo restores the commit');
 
   // Stash and pop.
   fs.writeFileSync(`${work}/scratch.md`, 'temporary\n');
   await refresh(page);
-  await tool('Stash').click();
+  await stashMenu(page, 'Stash changes…');
   await page.click('.dialog button[type=submit]');
   await idle(page);
   check(!fs.existsSync(`${work}/scratch.md`) && git(work, 'stash', 'list').trim().split('\n').length === 2, 'stash');
-  await tool('Pop').click();
+  await stashMenu(page, 'Pop latest stash');
   await idle(page);
   check(fs.existsSync(`${work}/scratch.md`) && git(work, 'stash', 'list').trim().split('\n').length === 1, 'pop');
   fs.rmSync(`${work}/scratch.md`);
@@ -70,7 +70,7 @@ export default async function ({ page, port, work, check }) {
   await page.click('.dialog button[type=submit]');
   await idle(page);
   check(git(work, 'branch', '--show-current').trim() === 'smoke/branch', 'branch created and checked out');
-  await tool('Undo').click();
+  await undo(page);
   await idle(page);
   check(git(work, 'branch', '--show-current').trim() === 'main' && !git(work, 'branch', '--list', 'smoke/branch').trim(), 'branch undone');
 
@@ -83,7 +83,7 @@ export default async function ({ page, port, work, check }) {
   await page.click('.menu-item:text-is("Merge feature/search into main")');
   await idle(page);
   check(git(work, 'branch', '--merged', 'HEAD', '--list', 'feature/search').trim() !== '', 'the branch is merged, not the tag');
-  await tool('Undo').click();
+  await undo(page);
   await idle(page);
   check(head() === committed, 'merge undone');
   git(work, 'tag', '-d', 'feature/search');

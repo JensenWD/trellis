@@ -3,11 +3,10 @@
 // restoring a file from a commit.
 import fs from 'node:fs';
 import path from 'node:path';
-import { git, idle, open, refresh } from './lib.mjs';
+import { git, idle, open, refresh, undo } from './lib.mjs';
 
 export default async function ({ page, port, work, check }) {
   const origin = path.join(path.dirname(work), 'origin.git');
-  const tool = (label) => page.locator(`.app:not([hidden]) .tool-btn:has-text("${label}")`);
   const message = page.locator('textarea[aria-label="Commit message"]');
   const caret = page.locator('.commit-form button[aria-label="More commit options"]');
   const menuItem = (label) => page.locator(`.menu-item:text-is("${label}"), .menu-item:has(.menu-label:text-is("${label}"))`);
@@ -119,7 +118,7 @@ export default async function ({ page, port, work, check }) {
   await idle(page);
   check(fs.readFileSync(`${work}/src/app.txt`, 'utf8') === 'app v2\n', 'file restored from the commit');
   check(git(work, 'diff', '--cached', '--name-only').trim() === '', 'as an unstaged change');
-  await tool('Undo').click();
+  await undo(page);
   await idle(page);
   check(fs.readFileSync(`${work}/src/app.txt`, 'utf8') === current, 'undo brings the newer content back');
 }
