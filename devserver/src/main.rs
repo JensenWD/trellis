@@ -59,7 +59,7 @@ fn main() {
         }
     }
 
-    // What "Connect Claude Code" makes the hooks run: the `trellis` tool
+    // What connecting an agent makes its hooks run: the `trellis` tool
     // built next to this server (TRELLIS_HOOK_PROGRAM names another).
     let tool = std::env::var_os("TRELLIS_HOOK_PROGRAM").map(PathBuf::from).or_else(|| {
         let exe = std::env::current_exe().ok()?;

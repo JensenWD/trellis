@@ -128,10 +128,10 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             let repo = read::resolve(Path::new(text(args, "root")?))?;
             to_value(workspaces::loss(&repo, text(args, "path")?)?)
         }
-        // Claude Code's hooks, which sign its sessions in to their worktrees.
+        // Coding agents' hooks, which sign their sessions in to their worktrees.
         "agentSetup" => to_value(connect::status()),
-        "agentConnect" => to_value(connect::connect()?),
-        "agentDisconnect" => to_value(connect::disconnect()?),
+        "agentConnect" => to_value(connect::connect(text(args, "agent")?)?),
+        "agentDisconnect" => to_value(connect::disconnect(text(args, "agent")?)?),
         // The attention queue across open repositories: agents only, cheap.
         // `since` is the `seen` of the previous reading: what arrived since.
         "attention" => {

@@ -191,6 +191,37 @@ fn process_start(_pid: u32) -> Option<i64> {
     None
 }
 
+/// A process's parent and command name (`zsh`, `codex`, `node`).
+#[cfg(target_os = "macos")]
+pub fn parent(pid: u32) -> Option<(u32, String)> {
+    // SAFETY: proc_pidinfo writes at most `size` bytes into `info`.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let n = unsafe {
+        libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut libc::c_void, size)
+    };
+    if n != size {
+        return None;
+    }
+    let name: Vec<u8> = info.pbi_comm.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+    Some((info.pbi_ppid, String::from_utf8_lossy(&name).into_owned()))
+}
+
+#[cfg(target_os = "linux")]
+pub fn parent(pid: u32) -> Option<(u32, String)> {
+    // `<pid> (<name>) <state> <ppid> …`: the name may hold spaces and parentheses.
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (head, rest) = stat.rsplit_once(')')?;
+    let name = head.split_once('(')?.1.to_string();
+    let ppid = rest.split_whitespace().nth(1)?.parse().ok()?;
+    Some((ppid, name))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn parent(_pid: u32) -> Option<(u32, String)> {
+    None
+}
+
 /// Trellis's verdict on an agent: `(liveness, reason)`. `activity` is the
 /// latest sign of work in the worktree (or of the record being written).
 /// `asked`: something has been asked in the session; a new one waiting for

@@ -112,8 +112,8 @@ and the one open in the window can't be discarded.
 **New agent workspace** (**+**): a new branch from the start point you pick, in a new worktree next
 to the main one (`<repository>-<branch>`, numbered if taken) or a folder you name. The branch tracks
 nothing, so an agent's push can never land on the branch it started from. Trellis shows the folder
-with a copy button; it never starts or messages agents. To have Claude Code sessions show up by
-themselves, [connect it](#connecting-claude-code) once.
+with a copy button; it never starts or messages agents. To have Claude Code, Codex, Gemini CLI or
+Copilot CLI sessions show up by themselves, [connect the agent](#connecting-claude-code) once.
 
 **Staying fresh, cheaply.** Workspaces are read apart from the snapshot, so they never slow the first
 paint: one git status and one ahead/behind count per worktree, all worktrees in parallel, each git
@@ -180,8 +180,8 @@ Rules of the contract:
 the session record. Build it with `cargo build --release -p trellis-cli` (or
 `cargo install --path cli`) and run it anywhere inside a worktree. It changes nothing but the
 session record. Output is JSON on stdout; an error is `{"error": "…"}` on stderr (plus `"usage"`
-for a mistake in the command line) with exit code 1, never 2, which Claude Code treats as "don't
-stop" from a Stop hook.
+for a mistake in the command line) with exit code 1, never 2, which agents' hooks treat as "block"
+(Claude Code's Stop hook: "don't stop"). `run` exits as the command it ran did.
 
 ```sh
 trellis status --json         # this worktree
@@ -190,7 +190,8 @@ trellis session start --agent <name> --task <text> [--session <id>] [--pid <n>]
 trellis session update --status <working|waiting|done|failed> [--task <text>]
 trellis session end           # keeps the record: done (unless failed), ended now; ready to review
 trellis session clear         # removes the record
-trellis hook claude-code      # what the Claude Code hooks run (see Connecting Claude Code)
+trellis run [--agent <name>] [--task <text>] -- <command> [<args>…]
+trellis hook <agent> [<event>] # what the hooks Trellis connects run (see Connecting agents)
 ```
 
 `status --json`:
@@ -231,56 +232,101 @@ and `ended` now) and prints `{ "path": …, "record": { … } }`, so its work sh
 until it is merged, discarded or marked reviewed (an unreadable record is removed instead, and
 `"removed": true` printed); `session clear` removes the record and prints `{ "path": …, "removed": true }`.
 
-### Connecting Claude Code
+`run` is for an agent Trellis can't connect (aider, a script of your own): it runs the command in
+this terminal, signed in to the worktree while it runs: the agent is the command's name (or
+`--agent`), and so is the task (or `--task`; never the rest of the command line, which may hold a
+key), the process is the command's, the status
+*working*. When the command exits, the session ends: *done* when it exited with 0 or you stopped it
+(Ctrl-C, or closing the terminal), *failed* otherwise. `run` prints nothing of its own and exits
+as the command did. It can say when the agent is working, finished or gone, but not when it waits
+for you: that takes hooks.
 
-Until Claude Code is connected, the *Workspaces* section shows **Connect Claude Code…** at the top
-of its list (afterwards, *Disconnect* is in the section's **⋯** menu). One click, after a dialog
-that says exactly what it does: Trellis adds six hooks to your Claude Code settings
-(`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`), and from then on every session
-signs in to the worktree it works in, in any repository:
+<a id="connecting-claude-code"></a>
+### Connecting agents
 
-| Hook | The session's record |
-| --- | --- |
-| `SessionStart` | written: the session id, the `claude` process, status *waiting* with nothing asked yet (`prompted: false`), shown as idle: a session you just opened doesn't need you |
-| `UserPromptSubmit` | *working*, and the first line of the prompt becomes the task (a command or a reply under 16 characters, a "yes" or "go on", leaves the task as it was) |
-| `Notification` | *waiting* (for you): Claude Code asks for a permission, or has sat idle (after an interrupt, say). A "login worked" notice changes nothing |
-| `PostToolUse` | *working* again, if it was waiting (a permission was granted); after any other tool, nothing is written |
-| `Stop` | *waiting* (for you) |
-| `SessionEnd` | finished, if it is this session's: *done* and ended now, as `trellis session end` does |
+Trellis connects four agents with one click: **Claude Code**, **Codex**, **Gemini CLI** and
+**Copilot CLI**. Until one is connected, the *Workspaces* section shows **Connect agents…** at the
+top of its list, which lists them (the ones used on this computer first); the section's **⋯** menu
+always has a *Connect*, *Reconnect* or *Disconnect* item for each. A dialog says exactly what
+connecting does: Trellis adds its hooks to the agent's settings, and from then on every session of
+that agent signs in to the worktree it works in, in any repository.
+
+| Agent | Where the hooks go | Timeout written |
+| --- | --- | --- |
+| Claude Code | `~/.claude/settings.json` (or in `$CLAUDE_CONFIG_DIR`), among your own | 5 s |
+| Codex | `~/.codex/hooks.json` (or in `$CODEX_HOME`), among your own | 3 s (Codex's limit for `SessionEnd`) |
+| Gemini CLI | `~/.gemini/settings.json` (or under `$GEMINI_CLI_HOME`), among your own | 5000 ms |
+| Copilot CLI | `~/.copilot/hooks/trellis.json` (or in `$COPILOT_HOME`): a file of Trellis's own | 5 s |
+
+Each agent's events mean the same few things to the session's record:
+
+| Meaning | Claude Code | Codex | Gemini CLI | Copilot CLI | The session's record |
+| --- | --- | --- | --- | --- | --- |
+| starts | `SessionStart` | `SessionStart` | `SessionStart` | `sessionStart` | written: the session id, the agent's process, status *waiting* with nothing asked yet (`prompted: false`), shown as idle: a session you just opened doesn't need you. After compacting, the status stands |
+| a prompt | `UserPromptSubmit` | `UserPromptSubmit` | `BeforeAgent` | `userPromptSubmitted` | *working*, and the first line of the prompt becomes the task (a command or a reply under 16 characters, a "yes" or "go on", leaves the task as it was) |
+| waits for you | `Notification`, `Stop` | `PermissionRequest`, `Stop`, `Interrupt` | `Notification`, `AfterAgent` | `notification`, `agentStop` | *waiting* (for you): its turn ended, it asks for a permission, or it sat idle. A notice that asks nothing (Claude Code's "login worked", Copilot's "a background shell or agent finished") changes nothing |
+| a tool ran | `PostToolUse` | `PostToolUse` | `AfterTool` | `postToolUse` | *working* again, if it was waiting (a permission was granted); after any other tool, nothing is written |
+| ends | `SessionEnd` | `SessionEnd` | `SessionEnd` | `sessionEnd` | finished, if it is this session's: *done* and ended now, as `trellis session end` does |
 
 Any of them signs the session in when the record is missing (another session's hook removed it,
 or it was deleted by hand). Two sessions in one worktree share one record: the one that last did
 something has it.
 
-Each hook is the same command, `'<trellis>' hook claude-code --pid "$PPID" >/dev/null 2>&1 || true`,
-where `<trellis>` is the app's own binary (so the hooks always match the app; the `trellis` tool
-answers the same command). It reads the JSON Claude Code hands a hook, prints nothing and never
-fails, so it can't add to a conversation or hold a session up; outside a git repository it does
-nothing. Nothing leaves your computer: the record is a file in the repository's `.git` folder.
+Claude Code's hooks are all the same command, `'<trellis>' hook claude-code --pid "$PPID" >/dev/null 2>&1 || true`;
+the others name their event, as in `'<trellis>' hook codex Stop >/dev/null 2>&1 || true`, and find
+the agent's process themselves (the first process up from the hook that is not a shell). `<trellis>`
+is the app's own binary, so the hooks always match the app; the `trellis` tool answers the same
+command. The hook reads the JSON the agent hands it, prints nothing and never fails, so it can't
+add to a conversation, answer a permission request or hold a session up; outside a git repository
+it does nothing. Nothing leaves your computer: the record is a file in the repository's `.git` folder.
 
 **Your settings file is yours.** Only Trellis's own hooks are added or removed (a hook counts as
-Trellis's when its program is named `trellis` or `trellis-app` and what follows is `hook claude-code`
-or the older `session start`, `update` or `end`); every other key stays, in the order it was in. The previous file is kept next to it as
-`settings.json.trellis-backup` (next to the file a link points to), the new one is renamed into
-place, and a link is followed, not replaced. A file that is not valid JSON, or whose `hooks` are not in the shape Claude Code
+Trellis's when its program is named `trellis` or `trellis-app` and what follows is `hook <agent>`
+for an agent Trellis knows, or the older `session start`, `update` or `end`); every other key
+stays, in the order it was in. The previous file is kept next to it as `<file>.trellis-backup`
+(next to the file a link points to), the new one is renamed into place, and a link is followed,
+not replaced. A file that is not valid JSON, or whose `hooks` are not in the shape the agent
 documents, is refused and left as it is, and so is a link to a file that isn't there. Connecting
 twice changes nothing. A hook that runs a bare `trellis` counts when `trellis` is on your `PATH`.
+Copilot CLI reads every file in its hooks folder, so its hooks get a file of their own, which
+disconnecting removes.
 
-**Repairing.** The row reads **Reconnect Claude Code…** when Trellis's hooks are there but not
-right: the app has moved (its hooks run a program that is gone), one was removed, or they are the
-`trellis session …` hooks earlier versions of this README had you write by hand. Reconnecting
-replaces them.
+**Codex.** Codex runs a hook only once you trust it: after connecting, type `/hooks` in Codex and
+trust Trellis's. A changed hook needs trusting again, and reconnecting (say, after moving the app)
+changes them. If your own Codex hooks are under `[hooks]` in `config.toml`, Codex loads those and
+Trellis's `hooks.json` both, and warns at startup that a folder should use one format; moving
+yours to `hooks.json` quiets it. Codex ends a session (`SessionEnd`) when it closes, and also once
+a conversation has sat idle for 30 minutes without being open anywhere. Codex's older `notify`
+setting is not used: it holds a single program, often someone else's.
 
-Checked with Claude Code 2.1.334 on macOS, headless (`claude -p`) with only these hooks loaded: the
-record carried the real session id, the `claude` process and the prompt as its task, read *waiting*
-after the reply, and once the session ended it was handled as the `SessionEnd` row says (at the time of that check, removed; it is now kept as finished). Interactive sessions and Windows were not
-checked (connecting is refused on Windows: the command is a POSIX shell line). New sessions pick the
-hooks up; one that is already running may need a restart. Other agents sign in with
-`trellis session start` and friends, above. An agent can still name its own task with
-`trellis session update --status working --task "…"`; the next long enough prompt replaces it.
-Claude Code's own transcripts are not read: their format is internal to Claude Code.
+**Repairing.** The row reads **Reconnect *agent*…** when Trellis's hooks are there but not right:
+the app has moved (its hooks run a program that is gone), one was removed, they are another
+agent's, or they are the `trellis session …` hooks earlier versions of this README had you write
+by hand. Reconnecting replaces them.
 
-With these hooks, every turn Claude Code finishes puts its workspace under *Needs you* until you
+**What has been checked.** Claude Code 2.1.334 on macOS, headless (`claude -p`) with only these
+hooks loaded: the record carried the real session id, the `claude` process and the prompt as its
+task, read *waiting* after the reply, and once the session ended it was handled as the *ends* row
+says (at the time of that check, removed; it is now kept as finished). Interactive sessions were
+not checked. Codex, Gemini CLI and Copilot CLI are connected as their hook documentation describes
+(event names, settings files, input fields, timeout units; Gemini CLI's `GEMINI_CLI_HOME` as its
+source reads it), and the test suite runs the hooks Trellis writes the way those documents say
+the agents run them; they have not yet been checked against the agents themselves. Two things
+rest on that: Copilot CLI's documentation doesn't say its hooks read their input on standard
+input (Codex's and Gemini CLI's do), and none of the three says how a hook command is started.
+Which process is the agent's rests on the agent running hooks through a shell it starts itself:
+if a session reads as *stale* while it is still running, that is the place to look. Gemini CLI's `SessionEnd` is best effort: when it doesn't
+arrive, a session that ended normally shows as stale rather than ready to review. Connecting is
+refused on Windows: the commands are POSIX shell lines. New sessions pick the hooks up; one that
+is already running may need a restart. The agents' own transcripts are not read: their formats
+are internal to them.
+
+**Other agents** sign in with `trellis session start` and friends, above, or run under
+`trellis run`, which signs them in for as long as they run (see [For agents](#for-agents)). Any
+agent can still name its own task with `trellis session update --status working --task "…"`; with
+hooks connected, the next long enough prompt replaces it.
+
+With hooks connected, every turn an agent finishes puts its workspace under *Needs you* until you
 reply, and a session that ends with changes or commits left puts it under *Ready to review*.
 
 ## Running

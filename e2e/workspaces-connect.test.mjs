@@ -1,6 +1,6 @@
-// Connecting Claude Code from the workspace list: the hooks it writes to the
-// settings (in the fixture, see run.mjs), those very hook commands run the
-// way Claude Code runs them, and disconnecting and repairing.
+// Connecting agents from the workspace list: the hooks Trellis writes to each
+// agent's settings (in the fixture, see run.mjs), those very hook commands
+// run the way the agents run them, and disconnecting and repairing.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,10 +25,19 @@ export default async function ({ page, port, work, check }) {
   await page.click('.sidebar [data-section="worktrees"]');
   const row = page.locator('.sidebar .ws-connect');
   await row.waitFor();
-  check((await row.textContent()) === 'Connect Claude Code…', 'the list offers to connect while nothing is', await row.textContent());
+  check((await row.textContent()) === 'Connect agents…', 'the list offers to connect while nothing is', await row.textContent());
+  // It offers every agent Trellis knows.
+  await row.click();
+  const offered = await page.locator('.menu-item').allTextContents();
+  check(['Claude Code', 'Codex', 'Gemini CLI', 'Copilot CLI'].every((n) => offered.some((t) => t.startsWith(`Connect ${n}…`))), 'every agent is offered', offered);
+  await page.keyboard.press('Escape');
+  const pick = async (label) => {
+    await row.click();
+    await page.click(`.menu-item:has-text("${label}")`);
+  };
 
   // Cancelling changes nothing.
-  await row.click();
+  await pick('Connect Claude Code…');
   await page.waitForSelector('.dialog h2:text-is("Connect Claude Code")');
   const text = await page.locator('.dialog').textContent();
   check(text.includes('/claude-config/settings.json and keeps') && text.includes('settings.json.trellis-backup'), 'the dialog names the file it changes and the backup', text);
@@ -36,7 +45,7 @@ export default async function ({ page, port, work, check }) {
   await page.click('.dialog button:text-is("Cancel")');
   check(JSON.stringify(read()) === JSON.stringify(theirs), 'cancelling leaves the settings alone');
 
-  await row.click();
+  await pick('Connect Claude Code…');
   await page.click('.dialog button[type=submit]');
   await page.waitForSelector('.toast:has-text("Claude Code is connected")');
   await row.waitFor({ state: 'detached' });
@@ -119,10 +128,63 @@ export default async function ({ page, port, work, check }) {
   fs.writeFileSync(settings, '{ "hooks": ');
   await page.click('.sidebar [data-section="worktrees"]');
   await page.click('.sidebar [data-section="worktrees"]');
-  await page.waitForSelector('.sidebar .ws-connect .side-label:text-is("Connect Claude Code…")');
-  await row.click();
-  await page.waitForSelector('.dialog h2:has-text("can’t be connected")');
+  await page.waitForSelector('.sidebar .ws-connect .side-label:text-is("Connect agents…")');
+  await pick('Connect Claude Code…');
+  await page.waitForSelector('.dialog h2:has-text("Claude Code can’t be connected")');
   check((await page.locator('.dialog').textContent()).includes('not valid JSON'), 'a broken settings file is explained');
   await page.click('.dialog button[type=submit]');
   check(fs.readFileSync(settings, 'utf8') === '{ "hooks": ', 'and left as it is');
+  fs.rmSync(settings);
+
+  // The other agents: each through the menu, into its own file, in its own
+  // shape, and its hooks run as it runs them (each names its event).
+  const others = [
+    { id: 'codex', name: 'Codex', file: path.join(dir, 'codex-home', 'hooks.json'), events: ['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'PostToolUse', 'Stop', 'Interrupt', 'SessionEnd'], timeout: ['timeout', 3], wait: 'Stop' },
+    { id: 'gemini-cli', name: 'Gemini CLI', file: path.join(dir, 'gemini-home', '.gemini', 'settings.json'), events: ['SessionStart', 'BeforeAgent', 'Notification', 'AfterTool', 'AfterAgent', 'SessionEnd'], timeout: ['timeout', 5000], wait: 'AfterAgent' },
+    { id: 'copilot-cli', name: 'Copilot CLI', file: path.join(dir, 'copilot-home', 'hooks', 'trellis.json'), events: ['sessionStart', 'userPromptSubmitted', 'notification', 'postToolUse', 'agentStop', 'sessionEnd'], timeout: ['timeoutSec', 5], wait: 'agentStop', own: true },
+  ];
+  for (const a of others) {
+    await page.click('button[aria-label="More worktree actions"]');
+    await page.click(`.menu-item:has-text("Connect ${a.name}…")`);
+    await page.waitForSelector(`.dialog h2:text-is("Connect ${a.name}")`);
+    const said = await page.locator('.dialog').textContent();
+    // The fixture folder, named the way the dialog names it (/var is /private/var).
+    check(said.includes(path.relative(path.dirname(dir), a.file)), `${a.name}: the dialog names its file`, said);
+    if (a.id === 'codex') check(said.includes('/hooks'), 'Codex: the dialog says to trust the hooks', said);
+    if (a.own) check(said.includes('a file of their own'), `${a.name}: a file of Trellis's own`, said);
+    await page.click('.dialog button[type=submit]');
+    await page.waitForSelector(`.toast:has-text("${a.name} is connected")`);
+    const made = JSON.parse(fs.readFileSync(a.file, 'utf8'));
+    const hooks = (event) => (a.own ? made.hooks[event] ?? [] : (made.hooks[event] ?? []).flatMap((g) => g.hooks));
+    const command = (h) => (a.own ? h.bash : h.command);
+    check(!a.own || made.version === 1, `${a.name}: a versioned file`, made);
+    check(
+      a.events.every((e) => hooks(e).length === 1 && command(hooks(e)[0]).endsWith(`' hook ${a.id} ${e} >/dev/null 2>&1 || true`) && hooks(e)[0][a.timeout[0]] === a.timeout[1]),
+      `${a.name}: one hook per event, naming it, with its timeout`,
+      made,
+    );
+    const run = (event, extra = {}) => {
+      const id = a.id === 'copilot-cli' ? { sessionId: `${a.id}-e2e` } : { session_id: `${a.id}-e2e` };
+      const out = execFileSync('/bin/sh', ['-c', command(hooks(event)[0])], { cwd: hotfix, input: JSON.stringify({ ...id, cwd: hotfix, ...extra }), encoding: 'utf8' });
+      if (out !== '') throw new Error(`${a.name} ${event} printed ${JSON.stringify(out)}`);
+    };
+    run(a.events[0], { source: 'startup' });
+    run(a.events[1], { prompt: `Teach ${a.name} to land the migration` });
+    await reload();
+    check((await item.getAttribute('data-liveness')) === 'live', `${a.name}: working after a prompt`, await item.getAttribute('data-liveness'));
+    check((await item.locator('.ws-sub').textContent()).startsWith(a.id), `${a.name}: named`, await item.textContent());
+    check((await item.locator('.ws-title').textContent()) === `Teach ${a.name} to land the migration`, `${a.name}: its task`);
+    run(a.wait);
+    await reload();
+    check((await item.getAttribute('data-attention')) === 'needs-you', `${a.name}: waiting for you once its turn ends`, await item.getAttribute('data-attention'));
+    run(a.events.at(-1));
+    await reload();
+    check((await item.getAttribute('data-liveness')) === 'done', `${a.name}: finished when its session ends`);
+
+    await page.click('button[aria-label="More worktree actions"]');
+    await page.click(`.menu-item:has-text("Disconnect ${a.name}…")`);
+    await page.click('.dialog button[type=submit]');
+    await page.waitForSelector(`.toast:has-text("${a.name} is disconnected")`);
+    check(a.own ? !fs.existsSync(a.file) : JSON.stringify(JSON.parse(fs.readFileSync(a.file, 'utf8'))) === '{}', `${a.name}: nothing of Trellis's is left`);
+  }
 }

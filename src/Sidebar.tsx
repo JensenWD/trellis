@@ -43,12 +43,11 @@ import {
   age,
   ago,
   attentionOf,
-  connectAgents,
-  connectVerb,
-  disconnectAgents,
+  agentItems,
+  connectAgent,
   newWorkspace,
   stateOf,
-  useAgentSetup,
+  useAgentSetups,
   workspaceItems,
   workspacePr,
   wsKey,
@@ -582,7 +581,7 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
     void ctx.loadWorkspaces(true).finally(() => setLoading(false));
   };
   // Known while the section is closed too: its menu offers to connect or disconnect.
-  const setup = useAgentSetup();
+  const setups = useAgentSetups();
   return (
     <Section
       id="worktrees"
@@ -605,9 +604,7 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
                 { label: 'New agent workspace…', onClick: () => void newWorkspace(ctx) },
                 { label: 'Add worktree for a branch…', onClick: () => void addWorktree(ctx) },
                 { separator: true },
-                setup?.state === 'connected'
-                  ? { label: 'Disconnect Claude Code…', onClick: () => void disconnectAgents(ctx) }
-                  : { label: `${connectVerb(setup)} Claude Code…`, onClick: () => void connectAgents(ctx) },
+                ...agentItems(ctx, setups),
                 { separator: true },
                 { label: 'Prune missing worktrees', onClick: () => void ctx.op('worktreePrune') },
               ])
@@ -629,20 +626,23 @@ function WorkspaceList({ items }: { items: { wt: Worktree; bucket: AttentionBuck
   const { watchWorkspaces } = ctx;
   useEffect(() => watchWorkspaces(), [watchWorkspaces]);
   // Read again each time the section opens.
-  const setup = useAgentSetup();
-  // Until Claude Code is connected, the list has no agents to show: say how to get them.
-  const connect = setup && setup.state !== 'connected' && (
+  const setups = useAgentSetups();
+  // Until an agent is connected, the list has no agents to show: say how to
+  // get them. Hooks that need repairing are said too.
+  const outdated = setups?.filter((s) => s.state === 'outdated') ?? [];
+  const one = outdated.length === 1 ? outdated[0] : null;
+  const connect = setups && (outdated.length > 0 || !setups.some((s) => s.state === 'connected')) && (
     <button
       className="side-item ws-connect"
       data-tip={
-        setup.state === 'outdated'
-          ? 'The Trellis hooks in your Claude Code settings need repairing: sessions may not show up here'
-          : 'Have every Claude Code session show up here with what it is doing'
+        outdated.length
+          ? `The Trellis hooks in the ${outdated.map((s) => s.name).join(' and ')} settings need repairing: sessions may not show up here`
+          : 'Have every coding agent session show up here with what it is doing'
       }
-      onClick={() => void connectAgents(ctx)}
+      onClick={(e) => (one ? void connectAgent(ctx, one) : ctx.menu(e, agentItems(ctx, outdated.length ? outdated : setups)))}
     >
       <Plug size={13} />
-      <span className="side-label">{connectVerb(setup)} Claude Code…</span>
+      <span className="side-label">{one ? `Reconnect ${one.name}…` : outdated.length ? 'Reconnect agents…' : 'Connect agents…'}</span>
     </button>
   );
   if (!items.length) return <>{connect}<div className="side-empty">No worktrees</div></>;

@@ -37,12 +37,15 @@ function startServer(port, fixture) {
       stdio: ['ignore', 'pipe', 'pipe'],
       // GitHub lookups go to a stand-in, never to github.com.
       // Its pull requests come from a file the test writes (see fake-gh.mjs).
-      // "Connect Claude Code" edits settings in the fixture, never your own.
+      // Connecting agents edits settings in the fixture, never your own.
       env: {
         ...process.env,
         TRELLIS_GH: path.join(here, 'fake-gh.mjs'),
         TRELLIS_GH_STATE: path.join(fixture, 'gh-state.json'),
         CLAUDE_CONFIG_DIR: path.join(fixture, 'claude-config'),
+        CODEX_HOME: path.join(fixture, 'codex-home'),
+        GEMINI_CLI_HOME: path.join(fixture, 'gemini-home'),
+        COPILOT_HOME: path.join(fixture, 'copilot-home'),
       },
     });
     let out = '';

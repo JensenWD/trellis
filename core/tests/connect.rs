@@ -1,10 +1,10 @@
-//! Connecting Claude Code: what its hooks do to a worktree's session record,
+//! Connecting agents: what their hooks do to a worktree's session record,
 //! and what connecting and disconnecting do to a settings file.
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use trellis_core::connect::{claude_hook, connect_at, disconnect_at, status_at, BACKUP_SUFFIX, EVENTS};
+use trellis_core::connect::{agent, agent_hook, connect_at, disconnect_at, status_at, Agent, Meaning, AGENTS, BACKUP_SUFFIX};
 use trellis_core::{dispatch, fixture};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -20,6 +20,20 @@ fn temp(name: &str) -> PathBuf {
 fn record(work: &Path) -> Option<Value> {
     let text = std::fs::read_to_string(work.join(".git/trellis-agent.json")).ok()?;
     Some(serde_json::from_str(&text).expect("the record is JSON"))
+}
+
+fn claude() -> &'static Agent {
+    agent("claude-code").unwrap()
+}
+
+fn events() -> Vec<&'static str> {
+    claude().events.iter().map(|(e, _)| *e).collect()
+}
+
+/// What Claude Code's hooks run: the event is named in the hook's input.
+fn claude_hook(work: &Path, payload: &Value, pid: Option<u64>) -> Result<(), String> {
+    let event = payload["hook_event_name"].as_str().ok_or("No hook_event_name")?;
+    agent_hook(claude(), event, work, payload, pid)
 }
 
 fn event(name: &str, session: &str) -> Value {
@@ -139,6 +153,67 @@ fn a_session_signs_in_works_waits_and_leaves() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The event of `agent` that means `meaning` (the first, if several do).
+fn named(agent: &Agent, meaning: Meaning) -> &'static str {
+    agent.events.iter().find(|(_, m)| *m == meaning).map(|(e, _)| *e).unwrap()
+}
+
+#[test]
+fn every_agent_signs_in_works_waits_and_finishes_through_its_own_events() {
+    let dir = temp("agents");
+    let work = fixture::build(&dir).unwrap();
+    let me = std::process::id() as u64;
+    for agent in AGENTS.iter().filter(|a| a.id != "claude-code") {
+        // Copilot CLI's camelCase events carry `sessionId`; the others `session_id`.
+        let id_key = if agent.id == "copilot-cli" { "sessionId" } else { "session_id" };
+        let input = |extra: Value| {
+            let mut v = json!({ id_key: format!("{}-1", agent.id), "cwd": work });
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v
+        };
+        let fire = |meaning: Meaning, extra: Value| agent_hook(agent, named(agent, meaning), &work, &input(extra), Some(me)).unwrap();
+        let status = || record(&work).unwrap()["status"].as_str().unwrap().to_string();
+
+        fire(Meaning::Start, json!({ "source": "startup" }));
+        let r = record(&work).unwrap();
+        assert_eq!((r["agent"].as_str(), r["prompted"].as_bool(), r["pid"].as_u64()), (Some(agent.id), Some(false), Some(me)), "{}", agent.id);
+        fire(Meaning::Prompt, json!({ "prompt": "Make the importer resumable after a crash" }));
+        assert_eq!(record(&work).unwrap()["task"], "Make the importer resumable after a crash", "{}", agent.id);
+        assert_eq!(status(), "working", "{}", agent.id);
+        fire(Meaning::Resumed, json!({}));
+        assert_eq!(status(), "working", "{}: a tool ran mid-turn", agent.id);
+        // Every event meaning waiting does so.
+        for (event, _) in agent.events.iter().filter(|(_, m)| *m == Meaning::Waiting) {
+            fire(Meaning::Prompt, json!({ "prompt": "yes" }));
+            agent_hook(agent, event, &work, &input(json!({})), Some(me)).unwrap();
+            assert_eq!(status(), "waiting", "{} {event}", agent.id);
+            fire(Meaning::Resumed, json!({}));
+            assert_eq!(status(), "working", "{} {event}: working again", agent.id);
+        }
+        fire(Meaning::End, json!({ "reason": "exit" }));
+        let r = record(&work).unwrap();
+        assert_eq!((r["status"].as_str(), r["task"].as_str()), (Some("done"), Some("Make the importer resumable after a crash")), "{}", agent.id);
+        assert!(r["ended"].as_i64().is_some());
+        // Another agent's events, or events not listed, are nothing to it.
+        let before = record(&work);
+        agent_hook(agent, "PreToolUse", &work, &input(json!({})), Some(me)).unwrap();
+        assert_eq!(record(&work), before);
+    }
+    // Copilot CLI's notice that a shell finished asks nothing of you.
+    let copilot = agent("copilot-cli").unwrap();
+    let input = |extra: Value| {
+        let mut v = json!({ "sessionId": "c-2" });
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    };
+    agent_hook(copilot, "userPromptSubmitted", &work, &input(json!({ "prompt": "Bump the version and tag it" })), Some(me)).unwrap();
+    agent_hook(copilot, "notification", &work, &input(json!({ "notification_type": "shell_completed" })), Some(me)).unwrap();
+    assert_eq!(record(&work).unwrap()["status"], "working");
+    agent_hook(copilot, "notification", &work, &input(json!({ "notification_type": "permission_prompt" })), Some(me)).unwrap();
+    assert_eq!(record(&work).unwrap()["status"], "waiting");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const THEIRS: &str = r#"{
   "model": "opus",
   "hooks": {
@@ -178,16 +253,16 @@ fn connecting_adds_its_hooks_and_touches_nothing_else() {
     let backup = dir.join("claude").join(format!("settings.json{BACKUP_SUFFIX}"));
 
     // No settings yet: the file and its folder are made.
-    assert_eq!(status_at(&path).state, "none");
-    let s = connect_at(&path, &program).unwrap();
+    assert_eq!(status_at(claude(), &path).state, "none");
+    let s = connect_at(claude(), &path, &program).unwrap();
     assert_eq!((s.state, s.problem.as_deref()), ("connected", None));
     assert!(!backup.exists(), "nothing to back up");
     let expected = format!("'{}' hook claude-code --pid \"$PPID\" >/dev/null 2>&1 || true", program.display());
     let made = read(&path);
-    for event in EVENTS {
+    for event in events() {
         assert_eq!(commands(&made, event), [expected.clone()], "{event}");
     }
-    assert_eq!(disconnect_at(&path).unwrap().state, "none");
+    assert_eq!(disconnect_at(claude(), &path).unwrap().state, "none");
     assert_eq!(read(&path), json!({}));
 
     // Their settings: everything stays, in the order it was in.
@@ -197,7 +272,7 @@ fn connecting_adds_its_hooks_and_touches_nothing_else() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    assert_eq!(connect_at(&path, &program).unwrap().state, "connected");
+    assert_eq!(connect_at(claude(), &path, &program).unwrap().state, "connected");
     assert_eq!(std::fs::read_to_string(&backup).unwrap(), THEIRS, "the previous file is kept");
     let text = std::fs::read_to_string(&path).unwrap();
     let made = read(&path);
@@ -216,12 +291,12 @@ fn connecting_adds_its_hooks_and_touches_nothing_else() {
 
     // Connecting again changes nothing: not the file, not the backup.
     std::fs::remove_file(&backup).unwrap();
-    assert_eq!(connect_at(&path, &program).unwrap().state, "connected");
+    assert_eq!(connect_at(claude(), &path, &program).unwrap().state, "connected");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     assert!(!backup.exists());
 
     // Disconnecting leaves exactly what was theirs, the empty list included.
-    assert_eq!(disconnect_at(&path).unwrap().state, "none");
+    assert_eq!(disconnect_at(claude(), &path).unwrap().state, "none");
     assert_eq!(read(&path), serde_json::from_str::<Value>(THEIRS).unwrap());
     let keys: Vec<String> = read(&path)["hooks"].as_object().unwrap().keys().cloned().collect();
     assert_eq!(keys, ["Stop", "PreToolUse", "PreCompact"]);
@@ -248,11 +323,11 @@ fn older_and_broken_connections_are_repaired() {
         "SessionEnd": [{ "hooks": [{ "type": "command", "command": format!("{old} session end") }] }],
     } });
     std::fs::write(&path, serde_json::to_string_pretty(&by_hand).unwrap()).unwrap();
-    assert_eq!(status_at(&path).state, "outdated");
-    assert_eq!(connect_at(&path, &program).unwrap().state, "connected");
+    assert_eq!(status_at(claude(), &path).state, "outdated");
+    assert_eq!(connect_at(claude(), &path, &program).unwrap().state, "connected");
     let made = read(&path);
-    let all: Vec<String> = EVENTS.iter().flat_map(|e| commands(&made, e)).collect();
-    assert_eq!(all.len(), EVENTS.len() + 1, "Trellis's hooks and theirs: {all:?}");
+    let all: Vec<String> = events().iter().flat_map(|e| commands(&made, e)).collect();
+    assert_eq!(all.len(), events().len() + 1, "Trellis's hooks and theirs: {all:?}");
     assert!(all.iter().all(|c| !c.contains(" session ")), "the old ones are gone: {all:?}");
     assert_eq!(commands(&made, "UserPromptSubmit")[0], "./remember.sh");
 
@@ -262,23 +337,23 @@ fn older_and_broken_connections_are_repaired() {
     let text = format!(r#"{{"model":"opus","hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":"{old} session start"}}]}}],"PreToolUse":[{{"hooks":[{{"type":"command","command":"./check.sh"}}]}}],"Stop":[{{"hooks":[{{"type":"command","command":"{old} session end"}}]}}],"Notification":[{{"hooks":[{{"type":"command","command":"say hi"}}]}}]}},"permissions":{{}},"env":{{}}}}"#);
     std::fs::write(&middle, &text).unwrap();
     let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-    assert_eq!(connect_at(&middle, &program).unwrap().state, "connected");
+    assert_eq!(connect_at(claude(), &middle, &program).unwrap().state, "connected");
     assert_eq!(keys(&read(&middle)), ["model", "hooks", "permissions", "env"]);
     assert_eq!(keys(&read(&middle)["hooks"]), ["SessionStart", "PreToolUse", "Stop", "Notification", "UserPromptSubmit", "PostToolUse", "SessionEnd"], "events stay where they were; new ones go last");
-    assert_eq!(disconnect_at(&middle).unwrap().state, "none");
+    assert_eq!(disconnect_at(claude(), &middle).unwrap().state, "none");
     assert_eq!(keys(&read(&middle)), ["model", "hooks", "permissions", "env"]);
     assert_eq!(keys(&read(&middle)["hooks"]), ["PreToolUse", "Notification"]);
     std::fs::write(&middle, format!(r#"{{"model":"opus","hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"{old} session end"}}]}}]}},"permissions":{{}},"env":{{}}}}"#)).unwrap();
-    assert_eq!(disconnect_at(&middle).unwrap().state, "none");
+    assert_eq!(disconnect_at(claude(), &middle).unwrap().state, "none");
     assert_eq!(keys(&read(&middle)), ["model", "permissions", "env"], "the emptied hooks object goes, the rest keeps its order");
 
     // The program moved away: outdated, and connecting from the new place repairs it.
     let moved = dir.join("elsewhere").join("trellis-app");
     std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
     std::fs::rename(&program, &moved).unwrap();
-    assert_eq!(status_at(&path).state, "outdated");
-    assert!(connect_at(&path, &program).is_err(), "nothing there to run");
-    assert_eq!(connect_at(&path, &moved).unwrap().state, "connected");
+    assert_eq!(status_at(claude(), &path).state, "outdated");
+    assert!(connect_at(claude(), &path, &program).is_err(), "nothing there to run");
+    assert_eq!(connect_at(claude(), &path, &moved).unwrap().state, "connected");
     assert!(commands(&read(&path), "Stop")[0].contains("/elsewhere/trellis-app'"));
     assert_eq!(commands(&read(&path), "Stop").len(), 1);
 
@@ -286,7 +361,7 @@ fn older_and_broken_connections_are_repaired() {
     let mut partial = read(&path);
     partial["hooks"].as_object_mut().unwrap().remove("SessionEnd");
     std::fs::write(&path, partial.to_string()).unwrap();
-    assert_eq!(status_at(&path).state, "outdated");
+    assert_eq!(status_at(claude(), &path).state, "outdated");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -298,19 +373,19 @@ fn settings_trellis_does_not_understand_are_left_alone() {
     let path = dir.join("settings.json");
     for bad in ["{ not json", "[1, 2]", r#"{"hooks": []}"#, r#"{"hooks": {"Stop": {"hooks": []}}}"#, r#"{"hooks": {"PreToolUse": "x"}}"#] {
         std::fs::write(&path, bad).unwrap();
-        let status = status_at(&path);
+        let status = status_at(claude(), &path);
         assert_eq!(status.state, "none");
         assert!(status.problem.is_some(), "{bad}");
-        assert!(connect_at(&path, &program).unwrap_err().contains("leaves"), "{bad}");
-        assert!(disconnect_at(&path).is_err(), "{bad}");
+        assert!(connect_at(claude(), &path, &program).unwrap_err().contains("leaves"), "{bad}");
+        assert!(disconnect_at(claude(), &path).is_err(), "{bad}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), bad, "untouched");
     }
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no backup, no temporary file");
 
     // Groups in a shape Trellis doesn't know are kept as they are.
     std::fs::write(&path, r#"{"hooks": {"Stop": ["odd", {"hooks": "odd"}, {"matcher": "x"}]}}"#).unwrap();
-    assert_eq!(connect_at(&path, &program).unwrap().state, "connected");
-    assert_eq!(disconnect_at(&path).unwrap().state, "none");
+    assert_eq!(connect_at(claude(), &path, &program).unwrap().state, "connected");
+    assert_eq!(disconnect_at(claude(), &path).unwrap().state, "none");
     assert_eq!(read(&path), json!({ "hooks": { "Stop": ["odd", { "hooks": "odd" }, { "matcher": "x" }] } }));
 
     // A settings file that is a link (dotfiles): the file it points to is
@@ -322,19 +397,19 @@ fn settings_trellis_does_not_understand_are_left_alone() {
         std::fs::write(&real, r#"{"model":"opus"}"#).unwrap();
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(&real, &path).unwrap();
-        let setup = connect_at(&path, &program).unwrap();
+        let setup = connect_at(claude(), &path, &program).unwrap();
         assert_eq!(setup.state, "connected");
         assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
         assert_eq!(read(&real)["model"], "opus");
         assert_eq!(commands(&read(&real), "Stop").len(), 1);
         let real_backup = format!("{}{BACKUP_SUFFIX}", std::fs::canonicalize(&real).unwrap().display());
-        assert_eq!(setup.backup, real_backup, "the backup is said to be where it is: next to the real file");
+        assert_eq!(setup.backup.as_deref(), Some(real_backup.as_str()), "the backup is said to be where it is: next to the real file");
         assert!(Path::new(&real_backup).exists());
 
         // A link to nothing is refused, not replaced by a file.
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(dir.join("gone.json"), &path).unwrap();
-        assert!(connect_at(&path, &program).unwrap_err().contains("link to a file that isn't there"));
+        assert!(connect_at(claude(), &path, &program).unwrap_err().contains("link to a file that isn't there"));
         assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
     }
     let _ = std::fs::remove_dir_all(&dir);

@@ -383,6 +383,23 @@ pub fn end(cwd: &Path) -> Result<Value, String> {
     Ok(json!({ "path": path, "record": record }))
 }
 
+/// Ends session `id` in the worktree at `cwd` as `end` does, if the record is
+/// still its: finished, or `failed` when `ok` is false. For `trellis run`,
+/// once the program it ran has exited.
+pub fn end_session(cwd: &Path, id: &str, ok: bool) -> Result<(), String> {
+    let path = record_path(cwd)?;
+    let Some(mut record) = load(&path)? else { return Ok(()) };
+    if record.get("session").and_then(Value::as_str) != Some(id) {
+        return Ok(());
+    }
+    if !ok {
+        record.insert("status".into(), json!("failed"));
+        record.remove("reviewed");
+    }
+    finish(&mut record);
+    write(&path, &record)
+}
+
 fn remove(path: &Path) -> Result<bool, String> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(true),

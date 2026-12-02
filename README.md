@@ -13,9 +13,9 @@ one needs you, which one finished and left work to review, and which one crashed
 - **Agent workspaces, as an attention queue.** Each worktree is a workspace an agent can work in.
   Trellis groups them by what they need: *Needs you* (waiting for your answer or a permission),
   *Ready to review*, *Failed or stale*, *Working*. The counts show on the dock icon and on each tab.
-- **One-click Claude Code connection.** Trellis adds hooks to Claude Code so every session signs
-  in to the worktree it works in, with its task and status. Any other agent can do the same by
-  writing a small JSON file. Nothing leaves your machine.
+- **One-click agent connection.** Trellis adds hooks to Claude Code, Codex, Gemini CLI or Copilot
+  CLI so every session signs in to the worktree it works in, with its task and status. Any other
+  agent can run under `trellis run`, or write a small JSON file itself. Nothing leaves your machine.
 - **Review, then land.** See everything an agent changed since it branched off, committed or not.
   Then merge it (undoable), open a pull request, or discard the worktree; Trellis tells you exactly
   what discarding would lose.
@@ -47,7 +47,7 @@ Tests: `pnpm test` for the Rust core, `pnpm e2e` for the browser tests (needs Go
 ## Learn more
 
 The [guide](docs/guide.md) covers everything in detail: agent workspaces, the session record
-format, connecting Claude Code, the CLI, undo, and how Trellis stays fast on large repositories.
+format, connecting agents, the CLI, undo, and how Trellis stays fast on large repositories.
 
 ## License
 

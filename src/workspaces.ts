@@ -5,7 +5,7 @@ import { core, wakeAttention } from './api.ts';
 import { reveal } from './actions.ts';
 import { createPullRequest, prForRef } from './pulls.ts';
 import type { Agent, AttentionBucket, PullRequest, Queued, RefInfo, WorkspaceLoss, WorkspaceState, Worktree } from './types.ts';
-import type { Ctx, MenuItem } from './ui.tsx';
+import type { Ctx, MenuItem, ToastMessage } from './ui.tsx';
 import { baseName, plural } from './ui.tsx';
 
 /** Selection key of a workspace (the detail panel shows it). */
@@ -402,107 +402,132 @@ export function workspaceItems(ctx: Ctx, wt: Worktree): MenuItem[] {
   return items;
 }
 
-// ---- connecting Claude Code -------------------------------------------------------
+// ---- connecting agents ------------------------------------------------------------
 
-/** Whether Claude Code's hooks sign its sessions in (the core's `Setup`). */
+/** Whether an agent's hooks sign its sessions in (the core's `Setup`). */
 export interface AgentSetup {
+  /** Its id (`claude-code`, `codex`, …), as its records name it. */
+  agent: string;
+  /** What it is called on screen. */
+  name: string;
   state: 'connected' | 'outdated' | 'none';
-  /** The settings file the hooks are in, or would go in. */
+  /** The file the hooks are in, or would go in. */
   settings: string;
-  backup: string;
+  /** Where the previous settings file is kept; null when the hooks have a file of their own. */
+  backup: string | null;
   /** Why connecting can't work, when it can't. */
   problem: string | null;
+  /** Whether the agent's settings folder is on this computer. */
+  installed: boolean;
+  /** What is still to do once it is connected. */
+  note: string | null;
 }
 
 // One answer for every tab: the settings are the computer's, not a repository's.
-let agentSetup: AgentSetup | null = null;
+let agentSetups: AgentSetup[] | null = null;
 let loadingSetup: Promise<void> | null = null;
 const setupListeners = new Set<() => void>();
 const subscribeSetup = (listener: () => void) => {
   setupListeners.add(listener);
   return () => void setupListeners.delete(listener);
 };
-const currentSetup = () => agentSetup;
-function setAgentSetup(next: AgentSetup | null) {
-  agentSetup = next;
+const currentSetups = () => agentSetups;
+function setAgentSetups(next: AgentSetup[] | null) {
+  agentSetups = next;
   setupListeners.forEach((l) => l());
 }
 
-/** Reads it again; callers at the same moment share one read. */
-function loadAgentSetup(): Promise<void> {
-  loadingSetup ??= core<AgentSetup>('agentSetup', {})
-    .then(setAgentSetup)
-    // Not knowing shows nothing; the menu still offers to connect.
+/** Reads them again; callers at the same moment share one read. */
+function loadAgentSetups(): Promise<void> {
+  loadingSetup ??= core<AgentSetup[]>('agentSetup', {})
+    .then(setAgentSetups)
+    // Not knowing shows nothing: the menu says it is still reading them.
     .catch(() => undefined)
     .finally(() => (loadingSetup = null));
   return loadingSetup;
 }
 
-/** The connection state, read again whenever a component using it appears:
- *  the settings may have changed outside Trellis. */
-export function useAgentSetup(): AgentSetup | null {
-  useEffect(() => void loadAgentSetup(), []);
-  return useSyncExternalStore(subscribeSetup, currentSetup);
+/** Every agent Trellis can connect, read again whenever a component using
+ *  them appears: the settings may have changed outside Trellis. */
+export function useAgentSetups(): AgentSetup[] | null {
+  useEffect(() => void loadAgentSetups(), []);
+  return useSyncExternalStore(subscribeSetup, currentSetups);
 }
 
 /** `Connect` or, when Trellis's hooks are there but need repairing, `Reconnect`. */
 export const connectVerb = (setup: AgentSetup | null) => (setup?.state === 'outdated' ? 'Reconnect' : 'Connect');
 
+/** One menu item per agent: connect, reconnect or disconnect it. Agents
+ *  used on this computer come first. */
+export function agentItems(ctx: Ctx, setups: AgentSetup[] | null): MenuItem[] {
+  if (!setups) return [{ label: 'Reading agents…', disabled: true }];
+  const used = (s: AgentSetup) => s.installed || s.state !== 'none';
+  return [...setups.filter(used), ...setups.filter((s) => !used(s))].map((s) =>
+    s.state === 'connected'
+      ? { label: `Disconnect ${s.name}…`, onClick: () => void disconnectAgent(ctx, s) }
+      : { label: `${connectVerb(s)} ${s.name}…`, hint: used(s) ? undefined : 'not set up here', onClick: () => void connectAgent(ctx, s) },
+  );
+}
+
 const para = (...children: unknown[]) => createElement('p', null, ...(children as string[]));
 const path = (text: string) => createElement('code', { className: 'ws-inline-path' }, text);
 
 /** Changes the connection through the core and says how it went. */
-async function applySetup(ctx: Ctx, cmd: 'agentConnect' | 'agentDisconnect', done: string) {
+async function applySetup(ctx: Ctx, cmd: 'agentConnect' | 'agentDisconnect', setup: AgentSetup, done: ToastMessage) {
   try {
-    setAgentSetup(await core<AgentSetup>(cmd, {}));
+    const next = await core<AgentSetup>(cmd, { agent: setup.agent });
+    setAgentSetups((agentSetups ?? [setup]).map((s) => (s.agent === next.agent ? next : s)));
     ctx.toast(done);
   } catch (e) {
     ctx.toast((e as Error).message, 'error');
   }
 }
 
-/** Puts Trellis's hooks in Claude Code's settings, after saying exactly what that does. */
-export async function connectAgents(ctx: Ctx) {
-  await loadAgentSetup();
-  const setup = agentSetup;
-  if (!setup || setup.problem) {
-    await ctx.ask({
-      title: 'Claude Code can’t be connected',
-      message: setup?.problem ?? 'Trellis could not read the Claude Code settings.',
-      confirmLabel: 'OK',
-    });
+/** Puts Trellis's hooks in an agent's settings, after saying exactly what that does. */
+export async function connectAgent(ctx: Ctx, setup: AgentSetup) {
+  const { name } = setup;
+  if (setup.problem) {
+    await ctx.ask({ title: `${name} can’t be connected`, message: setup.problem, confirmLabel: 'OK' });
     return;
   }
   const verb = connectVerb(setup);
   const a = await ctx.ask({
-    title: `${verb} Claude Code`,
+    title: `${verb} ${name}`,
     message: createElement(
       'div',
       { className: 'ws-connect-text' },
-      para('Every Claude Code session will sign in to the worktree it works in, so it shows up under Workspaces with what it is doing: working, waiting for you, or gone.'),
-      para('Trellis adds its hooks to ', path(setup.settings), ' and keeps the previous file as ', path(setup.backup), '. Nothing else in it changes.'),
+      para(`Every ${name} session will sign in to the worktree it works in, so it shows up under Workspaces with what it is doing: working, waiting for you, or gone.`),
+      setup.backup
+        ? para('Trellis adds its hooks to ', path(setup.settings), ' and keeps the previous file as ', path(setup.backup), '. Nothing else in it changes.')
+        : para('Trellis puts its hooks in a file of their own, ', path(setup.settings), '. Nothing else changes.'),
       setup.state === 'outdated' ? para('The Trellis hooks already there are replaced: they are an older kind, incomplete, or run a copy of Trellis that is gone.') : null,
       para(
         'The hooks write a small record in the repository’s .git folder: the session, its process, whether it is working or waiting, and the first line of your latest prompt as its task. Nothing leaves this computer.',
       ),
+      setup.note ? para(setup.note) : null,
       para('New sessions sign in from now on. One that is already running may need a restart.'),
     ),
     confirmLabel: verb,
   });
-  if (a) await applySetup(ctx, 'agentConnect', 'Claude Code is connected. New sessions will show up under Workspaces.');
+  if (!a) return;
+  const done = `${name} is connected`;
+  await applySetup(ctx, 'agentConnect', setup, setup.note ? { title: done, detail: setup.note } : `${done}. New sessions will show up under Workspaces.`);
 }
 
-export async function disconnectAgents(ctx: Ctx) {
+export async function disconnectAgent(ctx: Ctx, setup: AgentSetup) {
+  const { name } = setup;
   const a = await ctx.ask({
-    title: 'Disconnect Claude Code?',
+    title: `Disconnect ${name}?`,
     message: createElement(
       'div',
       { className: 'ws-connect-text' },
-      para('Trellis’s hooks are removed from ', path(agentSetup?.settings ?? 'the Claude Code settings'), '. Nothing else in it changes, and the previous file is kept as a backup.'),
+      setup.backup
+        ? para('Trellis’s hooks are removed from ', path(setup.settings), '. Nothing else in it changes, and the previous file is kept as a backup.')
+        : para('Trellis’s hook file, ', path(setup.settings), ', is removed.'),
       para('Sessions stop signing in. A session that is running now keeps its record until it ends.'),
     ),
     confirmLabel: 'Disconnect',
     danger: true,
   });
-  if (a) await applySetup(ctx, 'agentDisconnect', 'Claude Code is disconnected.');
+  if (a) await applySetup(ctx, 'agentDisconnect', setup, `${name} is disconnected.`);
 }

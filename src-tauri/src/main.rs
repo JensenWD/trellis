@@ -166,8 +166,8 @@ fn watch_attention(app: AppHandle, state: Arc<Attention>, wake: mpsc::Receiver<(
 }
 
 fn main() {
-    // `trellis-app hook claude-code`: run by the Claude Code hooks that
-    // "Connect Claude Code" installs. Updates a session record and exits
+    // `trellis-app hook <agent> …`: run by the hooks connecting an agent
+    // installs. Updates a session record and exits
     // without ever starting the app.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if trellis_core::connect::run_hook(&args) {

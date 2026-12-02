@@ -7,20 +7,26 @@
 //!   trellis session update --status <working|waiting|done|failed> [--task <text>]
 //!   trellis session end      # keeps the record: finished, ready to review
 //!   trellis session clear    # removes the record
-//!   trellis hook claude-code [--pid <n>]
+//!   trellis run [--agent <name>] [--task <text>] -- <command> [<args>…]
+//!   trellis hook <agent> [<event>] [--pid <n>]
 //!
-//! `hook claude-code` is what Trellis's Claude Code hooks run: it reads the
-//! hook's JSON on standard input, keeps the session record in step with the
-//! session, prints nothing and always exits 0.
+//! `run` runs an agent that has no hooks Trellis can connect, signed in for
+//! as long as it runs: working while it runs, then finished or failed by how
+//! it exited. It prints nothing of its own and exits as the command did.
+//!
+//! `hook <agent>` is what the hooks Trellis connects to an agent run (see
+//! `connect::AGENTS`): it reads the hook's JSON on standard input, keeps the
+//! session record in step with the session, prints nothing and always exits 0.
 //!
 //! Output is JSON on stdout. Errors are JSON on stderr (`{"error": "..."}`,
 //! plus `"usage"` for a mistake in the command line) with exit code 1. Never
-//! 2: Claude Code takes exit code 2 from some hooks (Stop) as "don't stop". Nothing here
-//! changes the repository: the only file written is the session record in
+//! 2: agents take exit code 2 from a hook as "block" (Claude Code's Stop:
+//! "don't stop"). `run` exits as its command did. Nothing here changes the repository: the only file written is the session record in
 //! the worktree's git directory, which the Trellis app shows.
 
 use serde_json::{json, Value};
 use std::path::Path;
+use std::process::{Command, ExitStatus};
 use std::time::Duration;
 use trellis_core::{read, session, workspaces};
 
@@ -30,7 +36,8 @@ const USAGE: &str = "usage: trellis status --json
        trellis session update --status <working|waiting|done|failed> [--task <text>]
        trellis session end
        trellis session clear
-       trellis hook claude-code [--pid <n>]   (run by Claude Code hooks; reads the hook's JSON on stdin)";
+       trellis run [--agent <name>] [--task <text>] -- <command> [<args>...]
+       trellis hook <agent> [<event>] [--pid <n>]   (run by the hooks Trellis connects; reads the hook's JSON on stdin)";
 
 /// How long `worktrees` waits for a slow worktree before reporting it as
 /// pending (each git call it makes has its own, shorter timeout).
@@ -126,29 +133,100 @@ fn run(args: &[String], cwd: &Path) -> Result<Value, Failure> {
     }
 }
 
+/// `trellis run [--agent <name>] [--task <text>] -- <command> [<args>…]`:
+/// runs the command in this terminal, signed in to this worktree as an
+/// agent session while it runs. Returns the exit code to leave with.
+fn run_agent(args: &[String], cwd: &Path) -> Result<i32, Failure> {
+    let split = args.iter().position(|a| a == "--").ok_or_else(|| Failure::Usage("put -- before the command to run".into()))?;
+    let o = Options::parse(&args[..split], &["agent", "task"], &[])?;
+    let command = &args[split + 1..];
+    let program = command.first().ok_or_else(|| Failure::Usage("no command to run after --".into()))?;
+    let name = match o.get("agent") {
+        Some(name) => name.to_string(),
+        None => Path::new(program).file_name().map_or_else(|| program.clone(), |n| n.to_string_lossy().into_owned()),
+    };
+    // Not the command line: what follows the program may be a key or a password.
+    let task = o.get("task").unwrap_or(&name).to_string();
+    // Outside a worktree there is nowhere to sign in: said before anything runs.
+    session::record_path(cwd).map_err(Failure::Error)?;
+    let mut child = Command::new(program).args(&command[1..]).spawn().map_err(|e| Failure::Error(format!("Could not run {program}: {e}")))?;
+    // Ctrl-C, or closing the terminal, is for the agent: this stays to say how it ended.
+    keep_running();
+    let start = session::Start { agent: &name, task: &task, session: None, pid: Some(child.id() as u64) };
+    let id = session::start(cwd, &start).ok().and_then(|v| v["record"]["session"].as_str().map(str::to_string));
+    let status = child.wait().map_err(|e| Failure::Error(format!("Lost track of {program}: {e}")))?;
+    if let Some(id) = id {
+        let _ = session::end_session(cwd, &id, ended_well(&status));
+    }
+    Ok(exit_code(&status))
+}
+
+/// Whether the agent ended as agents do: exiting 0, or stopped by the user
+/// (Ctrl-C, or the terminal closing) rather than crashing.
+fn ended_well(status: &ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if matches!(status.signal(), Some(libc::SIGINT | libc::SIGHUP)) {
+            return true;
+        }
+    }
+    matches!(status.code(), Some(0 | 130))
+}
+
+/// The exit code a shell would report for `status`: 128 plus the signal
+/// that ended it, if one did.
+fn exit_code(status: &ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return 128 + signal;
+        }
+    }
+    status.code().unwrap_or(1)
+}
+
+/// Ignores the terminal's interrupt, quit and hang-up signals from here on.
+/// The agent, already started, still gets them as usual.
+fn keep_running() {
+    #[cfg(unix)]
+    // SAFETY: setting a signal to be ignored has no preconditions.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_IGN);
+        libc::signal(libc::SIGQUIT, libc::SIG_IGN);
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+    }
+}
+
+fn fail(failure: Failure) -> ! {
+    match failure {
+        Failure::Usage(error) => eprintln!("{}", json!({ "error": error, "usage": USAGE })),
+        Failure::Error(error) => eprintln!("{}", json!({ "error": error })),
+    }
+    std::process::exit(1);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Silent and always successful: see `connect::run_hook`.
     if trellis_core::connect::run_hook(&args) {
         return;
     }
+    let cwd = || std::env::current_dir().unwrap_or_else(|e| fail(Failure::Error(format!("Could not read the current folder: {e}"))));
+    // Everything after `run`, `--help` included, is the agent's.
+    if args.first().map(String::as_str) == Some("run") {
+        match run_agent(&args[1..], &cwd()) {
+            Ok(code) => std::process::exit(code),
+            Err(failure) => fail(failure),
+        }
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
         return;
     }
-    let result = match std::env::current_dir() {
-        Ok(cwd) => run(&args, &cwd),
-        Err(e) => Err(Failure::Error(format!("Could not read the current folder: {e}"))),
-    };
-    match result {
+    match run(&args, &cwd()) {
         Ok(value) => println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default()),
-        Err(Failure::Usage(error)) => {
-            eprintln!("{}", json!({ "error": error, "usage": USAGE }));
-            std::process::exit(1);
-        }
-        Err(Failure::Error(error)) => {
-            eprintln!("{}", json!({ "error": error }));
-            std::process::exit(1);
-        }
+        Err(failure) => fail(failure),
     }
 }
