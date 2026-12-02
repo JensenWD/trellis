@@ -1,8 +1,11 @@
 // One pull request over the graph: what it merges, its description and its
-// checks. Everything shown comes from GitHub and is displayed as plain text.
+// checks. Everything shown comes from GitHub: the description is rich text
+// built as React elements (see markdown.tsx), never as HTML; the rest is text.
 import { useEffect } from 'react';
 import { ExternalLink, GitBranch, GitPullRequest, RefreshCw, X } from 'lucide-react';
 import { CiIcon } from './CiIcon.tsx';
+import { Markdown } from './markdown.tsx';
+import { Splitter } from './panes.tsx';
 import { canCheckout, checkoutPr, checksSummary, ciLabel, openLink } from './pulls.ts';
 import { formatDate, useApp } from './ui.tsx';
 
@@ -76,11 +79,20 @@ export function PrView({ number }: { number: number }) {
               </button>
             </div>
             {pr.body.trim() ? (
-              <div className="pr-description">{pr.body}</div>
+              <Markdown text={pr.body} flavour="full" className="pr-description" />
             ) : (
               <div className="pr-description dim">No description.</div>
             )}
           </section>
+          <Splitter
+            id="pr-checks"
+            axis="x"
+            dir={-1}
+            className="between"
+            label="Checks column width"
+            size={(el) => el.nextElementSibling?.getBoundingClientRect().width ?? 0}
+            room={(el) => (el.parentElement?.getBoundingClientRect().width ?? 0) - 280}
+          />
           <section className="pr-checks" aria-label="Checks">
             <h3>
               <CiIcon state={pr.ci} /> {pr.checks.length ? checksSummary(pr).replace('Checks: ', '') : ciLabel[pr.ci]}

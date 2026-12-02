@@ -1,8 +1,9 @@
 // Shared UI plumbing: app context, dialogs, context menus, toasts, formatting.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
+import { AlertCircle, CircleCheck, X } from 'lucide-react';
 import type { GraphFilter } from './filter.ts';
-import type { DiffSpec, FileTab, PullRequests, Snapshot, Workspaces } from './types.ts';
+import type { DiffSpec, FileTab, PullRequests, Queued, Snapshot, Workspaces } from './types.ts';
 
 export const LANE_COLORS = [
   '#5eead4',
@@ -97,7 +98,9 @@ export interface Ctx {
   /** Refs hidden or soloed in this repository's graph. */
   filter: GraphFilter;
   setFilter(filter: GraphFilter): void;
-  toast(text: string, kind?: 'info' | 'error'): void;
+  /** A notification at the top of the window: a title saying what happened
+   *  (or what failed) and the details under it; plain text is the title. */
+  toast(message: ToastMessage, kind?: 'info' | 'error'): void;
   /** Open pull requests on GitHub, once loaded (`repo` null: not on GitHub). */
   prs: PullRequests | null;
   /** Reads them again; without `force`, at most once a minute. */
@@ -109,6 +112,8 @@ export interface Ctx {
   loadWorkspaces(force?: boolean): Promise<void>;
   /** Keeps them fresh (a slow poll) until the returned function is called. */
   watchWorkspaces(): () => void;
+  /** This repository's agents in the attention queue (read app-wide, always). */
+  queue: Queued[];
   openRepo(path: string): Promise<void>;
   copy(text: string, what?: string): void;
 }
@@ -389,20 +394,36 @@ export function ContextMenu({
   );
 }
 
+export type ToastMessage = string | { title: string; detail?: string | null };
+
 export interface Toast {
   id: number;
-  text: string;
+  title: string;
+  detail: string | null;
   kind: 'info' | 'error';
+  /** How many times the same notification came in a row. */
+  count: number;
 }
 
+/** Notifications, newest first, at the top of the window. Hovering one
+ *  keeps it until the mouse leaves. */
 export function Toasts({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: number) => void }) {
   return (
-    <div className="toasts">
-      {toasts.map((t) => (
-        <div key={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
-          <pre>{t.text}</pre>
-          <button className="icon-btn" aria-label="Dismiss" onClick={() => dismiss(t.id)}>
-            ×
+    <div className="toasts" aria-live="polite">
+      {[...toasts].reverse().map((t) => (
+        <div key={t.id} data-toast={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
+          <span className="toast-icon" aria-hidden="true">
+            {t.kind === 'error' ? <AlertCircle size={16} /> : <CircleCheck size={16} />}
+          </span>
+          <div className="toast-text">
+            <div className="toast-title">
+              {t.title}
+              {t.count > 1 && <span className="toast-count"> ×{t.count}</span>}
+            </div>
+            {t.detail && <pre className="toast-detail">{t.detail}</pre>}
+          </div>
+          <button className="icon-btn" aria-label="Dismiss" data-tip="Dismiss" onClick={() => dismiss(t.id)}>
+            <X size={14} />
           </button>
         </div>
       ))}

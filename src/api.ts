@@ -52,3 +52,16 @@ export function onRepoChanged(cb: () => void): () => void {
   const pending = listen('repo-changed', cb);
   return () => void pending.then((off) => off());
 }
+
+/** Tells the app which repositories feed the attention queue (every open
+ *  tab). It reads their agents on a thread of its own, sets the dock badge
+ *  and sends each reading to `onAttention`. */
+export function attentionRoots(roots: string[]): void {
+  if (inTauri) void invoke('attention_roots', { roots }).catch(() => undefined);
+}
+
+export function onAttention(cb: (reading: { items: unknown[]; arrivals: unknown[] }) => void): () => void {
+  if (!inTauri) return () => undefined;
+  const pending = listen<{ items: unknown[]; arrivals: unknown[] }>('attention', (e) => cb(e.payload));
+  return () => void pending.then((off) => off());
+}

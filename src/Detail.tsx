@@ -21,6 +21,8 @@ import {
 } from './actions.ts';
 import { core } from './api.ts';
 import { Avatar, avatarsEnabled } from './Avatar.tsx';
+import { Markdown } from './markdown.tsx';
+import { Splitter } from './panes.tsx';
 import type { CommitDetail, CommitInfo, FileStatus } from './types.ts';
 import { FilePath, StatusBadge, formatDate, shortSha, useApp } from './ui.tsx';
 import type { Ctx, MenuItem } from './ui.tsx';
@@ -260,7 +262,11 @@ function WipPanel() {
     // Co-authors stay for the next commit (pairing); skipping hooks does not.
     setDraft({ message: '', amend: false, coAuthors });
     if (andPush && canPush) await push(ctx);
-    else if (andPush) ctx.toast(snap.branch ? 'Committed. This repository has no remote to push to.' : 'Committed. HEAD is detached, so there is nothing to push.');
+    else if (andPush)
+      ctx.toast({
+        title: 'Committed, but not pushed',
+        detail: snap.branch ? 'This repository has no remote to push to.' : 'HEAD is detached, so there is no branch to push.',
+      });
   };
 
   const insert = async (text: string) => {
@@ -328,7 +334,7 @@ function WipPanel() {
         <h2>Uncommitted changes</h2>
         <span className="dim">on {snap.branch ?? 'detached HEAD'}</span>
       </div>
-      <div className="file-group">
+      <div className="file-group wip-unstaged">
         <header>
           {selectedUnstaged ? (
             <SelectionHeader count={selectedUnstaged.length} onClear={clearSelection}>
@@ -377,7 +383,17 @@ function WipPanel() {
           {unstaged.length === 0 && <div className="side-empty">Nothing unstaged</div>}
         </div>
       </div>
-      <div className="file-group">
+      <Splitter
+        id="wip"
+        axis="y"
+        className="between"
+        label="Unstaged and staged files"
+        size={(el) => el.previousElementSibling?.getBoundingClientRect().height ?? 0}
+        total={(el) =>
+          (el.previousElementSibling?.getBoundingClientRect().height ?? 0) + (el.nextElementSibling?.getBoundingClientRect().height ?? 0)
+        }
+      />
+      <div className="file-group wip-staged">
         <header>
           {selectedStaged ? (
             <SelectionHeader count={selectedStaged.length} onClear={clearSelection}>
@@ -529,7 +545,7 @@ function CommitPanel({ sha }: { sha: string }) {
       )}
       <div className="commit-message">
         <div className="commit-subject">{subject}</div>
-        {body && <pre>{body}</pre>}
+        {body && <Markdown text={body} flavour="commit" className="commit-body" />}
       </div>
       {refs.length > 0 && (
         <div className="detail-refs">

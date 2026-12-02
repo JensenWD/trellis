@@ -97,9 +97,9 @@ export function ConflictView({ path }: { path: string }) {
     const res = await ctx.op('resolveConflict', { path, fingerprint: file.fingerprint, choices }, { quiet: true });
     setSaving(false);
     if (res.ok) {
-      ctx.toast(`Resolved ${path}`);
+      ctx.toast({ title: `Resolved ${path}`, detail: 'Saved with your choices and marked resolved (staged).' });
       ctx.openDiff(null);
-    } else ctx.toast(res.error ?? 'Could not save', 'error');
+    } else ctx.toast({ title: `Couldn't save the resolution of ${path}`, detail: res.error ?? 'Unknown error' }, 'error');
   };
 
   const whole = async (side: 'ours' | 'theirs') => {

@@ -1,7 +1,7 @@
 // Left panel: branches, remotes, tags, stashes and worktrees. Sections start
 // collapsed; names with slashes are grouped into folders (`astra/feature-101`
 // sits in an `astra` folder). What is open is remembered per repository.
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { Fragment, createContext, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Archive,
@@ -34,7 +34,19 @@ import {
   stashMenu,
 } from './actions.ts';
 import type { RefInfo, WorkspaceState, Worktree } from './types.ts';
-import { LIVENESS_LABEL, age, ago, newWorkspace, stateOf, workspaceItems, workspacePr, wsKey } from './workspaces.ts';
+import {
+  ATTENTION_LABEL,
+  ATTENTION_ORDER,
+  LIVENESS_LABEL,
+  age,
+  ago,
+  attentionOf,
+  newWorkspace,
+  stateOf,
+  workspaceItems,
+  workspacePr,
+  wsKey,
+} from './workspaces.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { canCheckout, checkoutPr, checksSummary, ciLabel, createPullRequest, openLink, prForRef } from './pulls.ts';
 import { isHidden, isShown, isSoloed, toggleHidden } from './filter.ts';
@@ -73,12 +85,15 @@ function Section({
   onAdd,
   addLabel,
   extra,
+  badge,
   children,
 }: {
   /** Key for remembering whether it is open. */
   id: string;
   title: string;
   count: number;
+  /** Shown after the count, open or not. */
+  badge?: ReactNode;
   onAdd?: () => void;
   addLabel?: string;
   /** More header buttons, before the add button. */
@@ -101,6 +116,7 @@ function Section({
           {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           <span>{title}</span>
           <span className="count">{count}</span>
+          {badge}
         </button>
         {extra}
         {onAdd && (
@@ -544,10 +560,20 @@ function PullRequestSection({ match }: { match: (text: string) => boolean }) {
 function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
   const ctx = useApp();
   const [loading, setLoading] = useState(false);
-  const items = ctx.snap.worktrees.filter((w) => {
-    const agent = stateOf(ctx, w.path)?.agent;
-    return [w.path, w.branch ?? '', agent?.task ?? '', agent?.name ?? ''].some(match);
-  });
+  // An attention queue: what needs you first, then work ready to review,
+  // failed or crashed agents, agents at work, and the rest (in git's order
+  // within each group).
+  const rank = (w: Worktree) => ATTENTION_ORDER.indexOf(attentionOf(ctx, w.path));
+  const items = ctx.snap.worktrees
+    .filter((w) => {
+      const agent = stateOf(ctx, w.path)?.agent;
+      return [w.path, w.branch ?? '', agent?.task ?? '', agent?.name ?? ''].some(match);
+    })
+    .map((w, i) => ({ w, i, rank: rank(w) }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map((x) => x.w);
+  const needs = ctx.queue.filter((q) => q.attention === 'needs-you').length;
+  const review = ctx.queue.filter((q) => q.attention === 'review').length;
   const reload = () => {
     setLoading(true);
     void ctx.loadWorkspaces(true).finally(() => setLoading(false));
@@ -559,6 +585,16 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
       count={items.length}
       onAdd={() => void newWorkspace(ctx)}
       addLabel="New agent workspace"
+      badge={
+        needs + review > 0 && (
+          <span
+            className={`attn-badge ${needs ? 'needs-you' : 'review'}`}
+            data-tip={[needs && `${needs} waiting for you`, review && `${review} ready to review`].filter(Boolean).join(', ')}
+          >
+            {needs + review}
+          </span>
+        )
+      }
       extra={
         <>
           <button className={`icon-btn ${loading ? 'spinning' : ''}`} aria-label="Refresh workspaces" data-tip="Refresh workspaces" onClick={reload}>
@@ -589,13 +625,25 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
 
 /** Mounted only while the section is open: that is when workspaces are polled. */
 function WorkspaceList({ items }: { items: Worktree[] }) {
-  const { watchWorkspaces } = useApp();
+  const ctx = useApp();
+  const { watchWorkspaces } = ctx;
   useEffect(() => watchWorkspaces(), [watchWorkspaces]);
   if (!items.length) return <div className="side-empty">No worktrees</div>;
+  // Group headings once any agent is listed; plain worktrees need none.
+  const buckets = items.map((w) => attentionOf(ctx, w.path));
+  const grouped = buckets.some((b) => b !== 'none');
   return (
     <>
-      {items.map((w) => (
-        <WorkspaceItem key={w.path} wt={w} />
+      {items.map((w, i) => (
+        <Fragment key={w.path}>
+          {grouped && buckets[i] !== buckets[i - 1] && (
+            <div className={`ws-group ws-group-${buckets[i]}`} role="heading" aria-level={3}>
+              {ATTENTION_LABEL[buckets[i]]}
+              <span className="count">{buckets.filter((b) => b === buckets[i]).length}</span>
+            </div>
+          )}
+          <WorkspaceItem wt={w} />
+        </Fragment>
       ))}
     </>
   );
@@ -621,6 +669,8 @@ function workspaceTip(wt: Worktree, ws: WorkspaceState | undefined): string {
   if (agent) {
     lines.push(`Agent ${agent.name ?? '(unnamed)'}: ${LIVENESS_LABEL[agent.liveness]}. ${agent.reason}`);
     if (agent.task) lines.push(`Task: ${agent.task}`);
+    if (ws?.attention === 'review') lines.push('Finished, with work to review: merge, open a pull request, discard, or mark it reviewed.');
+    if (agent.reviewed) lines.push(`Reviewed ${ago(agent.reviewed)}`);
   }
   lines.push(wt.current ? 'Open in this tab' : 'Click to review, double-click to open in a tab');
   return lines.join('\n');
@@ -641,6 +691,7 @@ function WorkspaceItem({ wt }: { wt: Worktree }) {
       className={`side-item worktree ws-item ${wt.current ? 'current' : ''} ${ctx.selected === key ? 'active' : ''}`}
       data-worktree={wt.path}
       data-liveness={agent?.liveness ?? 'none'}
+      data-attention={attentionOf(ctx, wt.path)}
       data-tip={workspaceTip(wt, ws)}
       onClick={() => ctx.select(key)}
       onDoubleClick={() => !wt.current && !wt.prunable && void ctx.openRepo(wt.path)}
@@ -656,6 +707,7 @@ function WorkspaceItem({ wt }: { wt: Worktree }) {
       <span className="ws-text">
         <span className="ws-line">
           <span className="side-label ws-title">{title}</span>
+          {agent?.liveness === 'waiting' && <span className="chip ws-state needs-you">needs you</span>}
           {pr && (
             <span
               className="side-pr ws-pr"
@@ -686,6 +738,7 @@ function WorkspaceItem({ wt }: { wt: Worktree }) {
               {ws.changed}
             </span>
           )}
+          {agent?.reviewed ? <span className="chip">reviewed</span> : null}
           {ws?.lastActivity ? <span className="ws-age">{age(ws.lastActivity)}</span> : null}
         </span>
       </span>

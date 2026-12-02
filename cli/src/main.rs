@@ -5,7 +5,8 @@
 //!   trellis worktrees --json
 //!   trellis session start --agent <name> --task <text> [--session <id>] [--pid <n>]
 //!   trellis session update --status <working|waiting|done|failed> [--task <text>]
-//!   trellis session end
+//!   trellis session end      # keeps the record: finished, ready to review
+//!   trellis session clear    # removes the record
 //!
 //! Output is JSON on stdout. Errors are JSON on stderr (`{"error": "..."}`,
 //! plus `"usage"` for a mistake in the command line) with exit code 1. Never
@@ -22,7 +23,8 @@ const USAGE: &str = "usage: trellis status --json
        trellis worktrees --json
        trellis session start --agent <name> --task <text> [--session <id>] [--pid <n>]
        trellis session update --status <working|waiting|done|failed> [--task <text>]
-       trellis session end";
+       trellis session end
+       trellis session clear";
 
 /// How long `worktrees` waits for a slow worktree before reporting it as
 /// pending (each git call it makes has its own, shorter timeout).
@@ -108,6 +110,10 @@ fn run(args: &[String], cwd: &Path) -> Result<Value, Failure> {
         ["session", "end"] => {
             Options::parse(options, &[], &["json"])?;
             session::end(cwd).map_err(fail)
+        }
+        ["session", "clear"] => {
+            Options::parse(options, &[], &["json"])?;
+            session::clear(cwd).map_err(fail)
         }
         [] => Err(Failure::Usage("no command given".into())),
         other => Err(Failure::Usage(format!("unknown command \"{}\"", other.join(" ")))),

@@ -6,7 +6,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { Archive, Check, ChevronDown, ChevronUp, Cloud, GitBranch, Search, Tag, User, X } from 'lucide-react';
-import { branchMenu, checkoutRef, commitMenu } from './actions.ts';
+import { branchMenu, checkoutRef, commitMenu, remoteBranch, syncedBranchMenu } from './actions.ts';
 import { Avatar, addGithubAvatars, avatarsEnabled, setAvatarsEnabled } from './Avatar.tsx';
 import { core } from './api.ts';
 import { NO_FILTER, isEmpty, isHidden } from './filter.ts';
@@ -92,6 +92,34 @@ function saveColumns(prefs: ColumnPrefs) {
 function refOrder(r: RefInfo): number {
   if (r.current) return 0;
   return r.kind === 'head' ? 1 : r.kind === 'remote' ? 2 : 3;
+}
+
+/** One badge in the graph: a ref, plus the remote branches of the same name
+ *  folded into it when a local branch and its remote copies are at the same
+ *  commit (`main` and `origin/main` show as one `main` with both icons). */
+export interface Pill {
+  ref: RefInfo;
+  synced: RefInfo[];
+}
+
+/** The refs of one commit as badges, in display order. A remote branch folds
+ *  into the local branch of the same name on the same commit. */
+export function pills(refs: RefInfo[]): Pill[] {
+  const sorted = [...refs].sort((a, b) => refOrder(a) - refOrder(b));
+  const heads = new Map<string, Pill>();
+  const out: Pill[] = [];
+  for (const r of sorted) {
+    const target = remoteBranch(r);
+    const local = target && heads.get(target.branch);
+    if (local) {
+      local.synced.push(r);
+      continue;
+    }
+    const pill = { ref: r, synced: [] };
+    if (r.kind === 'head') heads.set(r.short, pill);
+    out.push(pill);
+  }
+  return out;
 }
 
 // ---- rows ----------------------------------------------------------------------
@@ -184,23 +212,31 @@ function GraphCell({
   );
 }
 
-function RefBadge({ r, color }: { r: RefInfo; color: string }) {
+function RefBadge({ pill, color }: { pill: Pill; color: string }) {
   const ctx = useApp();
+  const { ref: r, synced } = pill;
   const Icon = r.kind === 'tag' ? Tag : r.kind === 'remote' ? Cloud : r.current ? Check : GitBranch;
+  const tip = synced.length
+    ? `${r.short}: the local branch and ${synced.map((s) => s.short).join(' and ')} are at this commit`
+    : undefined;
   return (
     <span
-      className={`ref-badge ${r.kind} ${r.current ? 'current' : ''}`}
+      className={`ref-badge ${r.kind} ${r.current ? 'current' : ''} ${synced.length ? 'synced' : ''}`}
       style={{ '--c': color } as React.CSSProperties}
+      data-ref={r.name}
+      data-synced={synced.map((s) => s.name).join(' ') || undefined}
+      data-tip={tip}
       onDoubleClick={(e) => {
         e.stopPropagation();
         void checkoutRef(ctx, r);
       }}
       onContextMenu={(e) => {
         e.stopPropagation();
-        ctx.menu(e, branchMenu(ctx, r));
+        ctx.menu(e, synced.length ? syncedBranchMenu(ctx, r, synced) : branchMenu(ctx, r));
       }}
     >
-      <Icon size={12} strokeWidth={2.4} />
+      <Icon size={12} strokeWidth={2.4} aria-label={r.kind === 'head' ? 'Local branch' : undefined} />
+      {synced.length > 0 && <Cloud size={12} strokeWidth={2.4} className="synced-icon" aria-label="On the remote too" />}
       <span>{r.short}</span>
     </span>
   );
@@ -208,7 +244,7 @@ function RefBadge({ r, color }: { r: RefInfo; color: string }) {
 
 interface RowProps {
   row: Row;
-  refs: RefInfo[] | undefined;
+  refs: Pill[] | undefined;
   columns: ColumnId[];
   graphWidth: number;
   laneW: number;
@@ -255,14 +291,14 @@ const GraphRow = memo(function GraphRow({
             }}
             onMouseLeave={() => setExpanded(false)}
           >
-            {shown.map((r) => (
-              <RefBadge key={r.name} r={r} color={color} />
+            {shown.map((p) => (
+              <RefBadge key={p.ref.name} pill={p} color={color} />
             ))}
             {extra > 0 && <span className="ref-more">+{extra}</span>}
             {expanded && (
               <div className="refs-full">
-                {refs!.map((r) => (
-                  <RefBadge key={r.name} r={r} color={color} />
+                {refs!.map((p) => (
+                  <RefBadge key={p.ref.name} pill={p} color={color} />
                 ))}
               </div>
             )}
@@ -374,8 +410,8 @@ export function Graph({
       if (list) list.push(r);
       else map.set(r.sha, [r]);
     }
-    for (const list of map.values()) list.sort((a, b) => refOrder(a) - refOrder(b));
-    return map;
+    // Folded after the filter: a hidden remote branch leaves a plain local badge.
+    return new Map([...map].map(([sha, list]) => [sha, pills(list)]));
   }, [snap.refs, filter]);
 
   const authors = useMemo(() => {
@@ -396,7 +432,7 @@ export function Graph({
         r.subject.toLowerCase().includes(q) ||
         r.author.toLowerCase().includes(q) ||
         r.id.toLowerCase().startsWith(q) ||
-        refsBySha.get(r.id)?.some((ref) => ref.short.toLowerCase().includes(q))
+        refsBySha.get(r.id)?.some((p) => [p.ref, ...p.synced].some((ref) => ref.short.toLowerCase().includes(q)))
       )
         hits.push(i);
     });

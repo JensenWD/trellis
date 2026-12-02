@@ -1,0 +1,503 @@
+// Rich text for commit messages and pull request descriptions: a small
+// Markdown reader that builds React elements and nothing else. The text is
+// untrusted (anyone can write a commit or a pull request), so:
+//   * nothing is ever handed to the browser as HTML: raw HTML shows as text
+//     (a few harmless layout tags such as <details> and <br> are dropped or
+//     kept as line breaks, never interpreted);
+//   * links are followed only for http(s) and open in the default browser,
+//     never in the app's own window; images are never fetched (they show as
+//     a link to the picture);
+//   * very long text is shown as plain text.
+//
+// Two flavours. `commit` reads commit messages the way people write them:
+// hard line breaks and indentation are kept, no indented code blocks or
+// underlined headings, and `snake_case_names` stay as they are. `full` is
+// GitHub's flavour for pull request descriptions: headings, lists with
+// checkboxes, quotes, fenced and indented code, tables and rules.
+import { Fragment, useMemo } from 'react';
+import type { ReactNode } from 'react';
+import { Image } from 'lucide-react';
+import { openLink } from './pulls.ts';
+import { useApp } from './ui.tsx';
+
+export type Flavour = 'commit' | 'full';
+
+/** Longer text is not read as Markdown. */
+const MAX_TEXT = 200_000;
+/** Longer paragraphs are shown without inline formatting. */
+const MAX_INLINE = 20_000;
+
+// ---- blocks ----------------------------------------------------------------------
+
+type Block =
+  | { t: 'p'; text: string }
+  | { t: 'h'; level: number; text: string }
+  | { t: 'code'; lang: string; text: string }
+  | { t: 'quote'; children: Block[] }
+  | { t: 'list'; ordered: boolean; start: number; items: { task: boolean | null; children: Block[] }[] }
+  | { t: 'table'; align: ('left' | 'right' | 'center' | null)[]; head: string[]; rows: string[][] }
+  | { t: 'hr' };
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const QUOTE = /^ {0,3}> ?/;
+const ITEM = /^( {0,12})([-*+]|\d{1,9}[.)])(?:([ \t]+)(.*))?$/;
+const TABLE_RULE = /^ {0,3}\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?[ \t]*)?\|?[ \t]*$|^ {0,3}\|?[ \t]*:?-+:?[ \t]*\|?[ \t]*$/;
+
+const blank = (line: string) => line.trim() === '';
+const indentOf = (line: string) => line.length - line.trimStart().length;
+
+function tableCells(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  const cells: string[] = [];
+  let cell = '';
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\' && s[i + 1] === '|') {
+      cell += '|';
+      i++;
+    } else if (s[i] === '|') {
+      cells.push(cell.trim());
+      cell = '';
+    } else cell += s[i];
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+
+/** Whether `line` begins a block other than a paragraph (so it ends one). */
+function interrupts(line: string, flavour: Flavour): boolean {
+  if (FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line)) return true;
+  const item = ITEM.exec(line);
+  // An ordered list breaks into a paragraph only when it starts at 1, so
+  // "in 2020. Then" wrapped onto a new line stays text.
+  if (item && item[4] !== undefined && item[4].trim() !== '' && indentOf(line) < 4) {
+    return !/^\d/.test(item[2]) || /^1[.)]$/.test(item[2]) || flavour === 'commit';
+  }
+  return false;
+}
+
+function parseBlocks(lines: string[], flavour: Flavour, depth = 0): Block[] {
+  const out: Block[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (blank(line)) {
+      i++;
+      continue;
+    }
+    let m: RegExpExecArray | null;
+    // Fenced code: everything up to a closing fence at least as long.
+    if ((m = FENCE.exec(line))) {
+      const fence = m[1];
+      const lang = m[2] ?? '';
+      const indent = indentOf(line);
+      const body: string[] = [];
+      i++;
+      while (i < lines.length) {
+        const close = lines[i].trim();
+        if (close.startsWith(fence[0].repeat(fence.length)) && /^([`~])\1*$/.test(close)) {
+          i++;
+          break;
+        }
+        body.push(lines[i].slice(Math.min(indent, indentOf(lines[i]))));
+        i++;
+      }
+      out.push({ t: 'code', lang, text: body.join('\n') });
+      continue;
+    }
+    if ((m = HEADING.exec(line))) {
+      out.push({ t: 'h', level: m[1].length, text: m[2] ?? '' });
+      i++;
+      continue;
+    }
+    if (RULE.test(line)) {
+      out.push({ t: 'hr' });
+      i++;
+      continue;
+    }
+    if (QUOTE.test(line)) {
+      const body: string[] = [];
+      while (i < lines.length && !blank(lines[i]) && (QUOTE.test(lines[i]) || !interrupts(lines[i], flavour))) {
+        body.push(lines[i].replace(QUOTE, ''));
+        i++;
+      }
+      out.push({ t: 'quote', children: depth > 20 ? [{ t: 'p', text: body.join('\n') }] : parseBlocks(body, flavour, depth + 1) });
+      continue;
+    }
+    if ((m = ITEM.exec(line)) && m[4] !== undefined && indentOf(line) < 4) {
+      const [list, next] = parseList(lines, i, flavour, depth);
+      out.push(list);
+      i = next;
+      continue;
+    }
+    // Indented code (pull requests only; commit messages indent freely).
+    if (flavour === 'full' && indentOf(line) >= 4) {
+      const body: string[] = [];
+      while (i < lines.length && (blank(lines[i]) || indentOf(lines[i]) >= 4)) {
+        body.push(lines[i].slice(4));
+        i++;
+      }
+      while (body.length && blank(body[body.length - 1])) body.pop();
+      out.push({ t: 'code', lang: '', text: body.join('\n') });
+      continue;
+    }
+    // A table: a header row, then a row of dashes with as many cells.
+    if (flavour === 'full' && line.includes('|') && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1])) {
+      const head = tableCells(line);
+      const rule = tableCells(lines[i + 1]);
+      if (rule.length === head.length) {
+        const align = rule.map((c) =>
+          c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : c.startsWith(':') ? 'left' : null,
+        );
+        const rows: string[][] = [];
+        i += 2;
+        while (i < lines.length && !blank(lines[i]) && lines[i].includes('|') && !interrupts(lines[i], flavour)) {
+          const cells = tableCells(lines[i]);
+          rows.push(head.map((_, k) => cells[k] ?? ''));
+          i++;
+        }
+        out.push({ t: 'table', align, head, rows });
+        continue;
+      }
+    }
+    // A paragraph: up to a blank line or the start of another block.
+    const para: string[] = [line];
+    i++;
+    while (i < lines.length && !blank(lines[i]) && !interrupts(lines[i], flavour)) {
+      // Underlined headings, in pull requests only.
+      if (flavour === 'full' && /^ {0,3}(=+|-+)[ \t]*$/.test(lines[i])) break;
+      para.push(lines[i]);
+      i++;
+    }
+    if (flavour === 'full' && i < lines.length && /^ {0,3}(=+|-+)[ \t]*$/.test(lines[i])) {
+      out.push({ t: 'h', level: lines[i].trim().startsWith('=') ? 1 : 2, text: para.map((l) => l.trim()).join(' ') });
+      i++;
+      continue;
+    }
+    out.push({ t: 'p', text: flavour === 'commit' ? para.join('\n') : para.map((l) => l.trim()).join('\n') });
+  }
+  return out;
+}
+
+/** A list starting at `lines[start]`; returns it and the line after it. */
+function parseList(lines: string[], start: number, flavour: Flavour, depth: number): [Block, number] {
+  const first = ITEM.exec(lines[start])!;
+  const ordered = /^\d/.test(first[2]);
+  const bullet = ordered ? first[2].slice(-1) : first[2];
+  const base = first[1].length;
+  const items: { task: boolean | null; children: Block[] }[] = [];
+  let i = start;
+  while (i < lines.length) {
+    const m = ITEM.exec(lines[i]);
+    if (!m || m[4] === undefined || m[1].length > base + 1 || m[1].length < base) break;
+    if ((ordered ? m[2].slice(-1) : m[2]) !== bullet || /^\d/.test(m[2]) !== ordered) break;
+    // Where the item's own text begins; continuation lines indented this far belong to it.
+    const contentAt = m[1].length + m[2].length + Math.min(m[3]?.length ?? 1, 4);
+    const body: string[] = [m[4]];
+    i++;
+    let sawBlank = false;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (blank(line)) {
+        sawBlank = true;
+        body.push('');
+        i++;
+        continue;
+      }
+      const indent = indentOf(line);
+      if (indent >= contentAt || (indent > base && ITEM.test(line) && !sawBlank)) {
+        body.push(line.slice(Math.min(indent, contentAt)));
+      } else if (!sawBlank && !interrupts(line, flavour) && !ITEM.test(line)) {
+        body.push(line.trim()); // a lazy continuation of the item's text
+      } else break;
+      sawBlank = false;
+      i++;
+    }
+    while (body.length && blank(body[body.length - 1])) body.pop();
+    let task: boolean | null = null;
+    const box = /^\[([ xX])\][ \t]+/.exec(body[0]);
+    if (box) {
+      task = box[1] !== ' ';
+      body[0] = body[0].slice(box[0].length);
+    }
+    const children = depth > 20 ? [{ t: 'p' as const, text: body.join('\n') }] : parseBlocks(body, flavour, depth + 1);
+    items.push({ task, children });
+    // Blank lines between items are fine; anything else ends the list.
+    let j = i;
+    while (j < lines.length && blank(lines[j])) j++;
+    if (j < lines.length && ITEM.test(lines[j]) && indentOf(lines[j]) >= base && indentOf(lines[j]) <= base + 1) i = j;
+    else break;
+  }
+  return [{ t: 'list', ordered, start: ordered ? parseInt(first[2], 10) : 1, items }, i];
+}
+
+// ---- inline ----------------------------------------------------------------------
+
+type Link = (url: string, label: ReactNode, key: string, image?: boolean) => ReactNode;
+
+const SAFE_URL = /^https?:\/\/[^\s<>"]+$/i;
+const PUNCT = /[!-/:-@[-`{-~]/;
+const WORD = /[\p{L}\p{N}]/u;
+/** Layout tags dropped without a trace (their text stays); `<br>` becomes a line break. */
+const DROPPED_TAG = /^<\/?(?:details|summary|p|div|span|sub|sup|kbd|ins|small|center|picture|source)(?:\s[^<>]*)?\/?>/i;
+const BREAK_TAG = /^<br\s*\/?>/i;
+
+/** Inline Markdown in `text` as React nodes. */
+function inline(text: string, flavour: Flavour, link: Link, key = 'i', depth = 0): ReactNode[] {
+  if (text.length > MAX_INLINE || depth > 12) return [text];
+  const out: ReactNode[] = [];
+  let plain = '';
+  let n = 0;
+  const flush = () => {
+    if (plain) out.push(plain);
+    plain = '';
+  };
+  const push = (node: ReactNode) => {
+    flush();
+    out.push(node);
+  };
+  const k = () => `${key}.${n++}`;
+  const sub = (s: string) => inline(s, flavour, link, `${key}.${n}`, depth + 1);
+  // Emphasis closes on the same marker with non-space just inside it.
+  const span = (marker: string, at: number): [string, number] | null => {
+    const after = text[at + marker.length];
+    if (!after || /\s/.test(after)) return null;
+    let j = at + marker.length;
+    while (true) {
+      j = text.indexOf(marker, j + 1);
+      if (j < 0) return null;
+      if (/\s/.test(text[j - 1])) continue;
+      if (text[j - 1] === '\\') continue;
+      // `_` and `__` don't close inside a word, so `snake_case_name` stays.
+      if (marker[0] === '_' && WORD.test(text[j + marker.length] ?? '')) continue;
+      // `*a**b*`: a closing `*` must not be part of a longer run.
+      if (marker.length === 1 && text[j + 1] === marker) {
+        j++;
+        continue;
+      }
+      return [text.slice(at + marker.length, j), j + marker.length];
+    }
+  };
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    const rest = text.slice(i, i + 2048);
+    let m: RegExpExecArray | null;
+    if (c === '\\' && i + 1 < text.length && PUNCT.test(text[i + 1])) {
+      plain += text[i + 1];
+      i += 2;
+      continue;
+    }
+    if (c === '`') {
+      const run = /^`+/.exec(rest)![0];
+      const close = text.indexOf(run, i + run.length);
+      // The closing run must be exactly as long.
+      let end = close;
+      while (end >= 0 && text[end + run.length] === '`') end = text.indexOf(run, end + run.length + 1);
+      if (end >= 0) {
+        const code = text.slice(i + run.length, end).replace(/\n/g, ' ');
+        push(<code key={k()}>{/^ .* $/.test(code) && code.trim() ? code.slice(1, -1) : code}</code>);
+        i = end + run.length;
+        continue;
+      }
+      plain += run;
+      i += run.length;
+      continue;
+    }
+    if (c === '<') {
+      if ((m = /^<(https?:\/\/[^\s<>]+)>/i.exec(rest))) {
+        push(link(m[1], m[1], k()));
+        i += m[0].length;
+        continue;
+      }
+      // Screenshots in pull requests: a link to the picture, never fetched.
+      if ((m = /^<img\s[^<>]*?\bsrc\s*=\s*["']?(https?:\/\/[^"'\s<>]+)["']?[^<>]*>/i.exec(rest))) {
+        const alt = /\balt\s*=\s*"([^"<>]*)"/i.exec(m[0])?.[1].trim();
+        push(link(m[1], alt || 'image', k(), true));
+        i += m[0].length;
+        continue;
+      }
+      if ((m = BREAK_TAG.exec(rest))) {
+        plain += '\n';
+        i += m[0].length;
+        continue;
+      }
+      if ((m = DROPPED_TAG.exec(rest))) {
+        i += m[0].length;
+        continue;
+      }
+    }
+    if (c === '!' && text[i + 1] === '[' && (m = /^!\[([^\]\n]*)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"\n]*")?\s*\)/.exec(rest))) {
+      const alt = m[1].trim() || 'image';
+      push(SAFE_URL.test(m[2]) ? link(m[2], alt, k(), true) : <span key={k()}>{alt}</span>);
+      i += m[0].length;
+      continue;
+    }
+    if (c === '[' && (m = /^\[((?:[^\[\]\n]|\[[^\[\]\n]*\])+)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"\n]*")?\s*\)/.exec(rest))) {
+      const label = sub(m[1]);
+      push(SAFE_URL.test(m[2]) ? link(m[2], label, k()) : <Fragment key={k()}>{label}</Fragment>);
+      i += m[0].length;
+      continue;
+    }
+    if ((c === 'h' || c === 'H') && !WORD.test(text[i - 1] ?? '') && (m = /^https?:\/\/[^\s<>"]+/i.exec(rest))) {
+      // Trailing punctuation belongs to the sentence, and a closing bracket
+      // only to the URL when it has a matching opening one.
+      let url = m[0].replace(/[.,:;!?'"*_~]+$/, '');
+      while (url.endsWith(')') && (url.match(/\(/g)?.length ?? 0) < (url.match(/\)/g)?.length ?? 0)) url = url.slice(0, -1);
+      push(link(url, url, k()));
+      i += url.length;
+      continue;
+    }
+    if (c === '*' || c === '_' || c === '~') {
+      const before = text[i - 1] ?? '';
+      const opensWord = c !== '_' || !WORD.test(before);
+      const runLength = new RegExp(`^\\${c}+`).exec(rest)![0].length;
+      const triple = c !== '~' && opensWord && runLength >= 3 ? span(c.repeat(3), i) : null;
+      if (triple) {
+        push(
+          <strong key={k()}>
+            <em>{sub(triple[0])}</em>
+          </strong>,
+        );
+        i = triple[1];
+        continue;
+      }
+      const double = opensWord && runLength >= 2 ? span(c.repeat(2), i) : null;
+      if (double) {
+        const children = sub(double[0]);
+        push(c === '~' ? <del key={k()}>{children}</del> : <strong key={k()}>{children}</strong>);
+        i = double[1];
+        continue;
+      }
+      const single = c !== '~' && opensWord && runLength === 1 ? span(c, i) : null;
+      if (single) {
+        push(<em key={k()}>{sub(single[0])}</em>);
+        i = single[1];
+        continue;
+      }
+      // An unmatched run is text.
+      const run = new RegExp(`^\\${c}+`).exec(rest)![0];
+      plain += run;
+      i += run.length;
+      continue;
+    }
+    plain += c;
+    i++;
+  }
+  flush();
+  return out;
+}
+
+// ---- rendering ---------------------------------------------------------------------
+
+function renderBlocks(blocks: Block[], flavour: Flavour, link: Link, key: string): ReactNode[] {
+  return blocks.map((b, n) => {
+    const k = `${key}-${n}`;
+    const text = (s: string) => inline(s, flavour, link, k);
+    switch (b.t) {
+      case 'p':
+        return <p key={k}>{text(b.text)}</p>;
+      case 'h': {
+        const H = `h${Math.min(6, b.level + 2)}` as 'h3';
+        return (
+          <H key={k} className={`md-h md-h${b.level}`}>
+            {text(b.text)}
+          </H>
+        );
+      }
+      case 'code':
+        return (
+          <pre key={k} className="md-code" data-lang={b.lang || undefined}>
+            <code>{b.text}</code>
+          </pre>
+        );
+      case 'quote':
+        return <blockquote key={k}>{renderBlocks(b.children, flavour, link, k)}</blockquote>;
+      case 'hr':
+        return <hr key={k} />;
+      case 'table':
+        return (
+          <div key={k} className="md-table">
+            <table>
+              <thead>
+                <tr>
+                  {b.head.map((c, j) => (
+                    <th key={j} style={{ textAlign: b.align[j] ?? undefined }}>
+                      {inline(c, flavour, link, `${k}h${j}`)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {b.rows.map((row, r) => (
+                  <tr key={r}>
+                    {row.map((c, j) => (
+                      <td key={j} style={{ textAlign: b.align[j] ?? undefined }}>
+                        {inline(c, flavour, link, `${k}r${r}c${j}`)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      case 'list': {
+        const items = b.items.map((item, j) => (
+          <li key={j} className={item.task === null ? undefined : 'md-task'}>
+            {item.task !== null && <input type="checkbox" checked={item.task} disabled readOnly aria-label={item.task ? 'Done' : 'Not done'} />}
+            {/* A one-paragraph item shows its text without paragraph spacing. */}
+            {item.children.length === 1 && item.children[0].t === 'p'
+              ? inline(item.children[0].text, flavour, link, `${k}.${j}`)
+              : renderBlocks(item.children, flavour, link, `${k}.${j}`)}
+          </li>
+        ));
+        return b.ordered ? (
+          <ol key={k} start={b.start === 1 ? undefined : b.start}>
+            {items}
+          </ol>
+        ) : (
+          <ul key={k}>{items}</ul>
+        );
+      }
+    }
+  });
+}
+
+/** `text` as rich text. Links open in the default browser. */
+export function Markdown({ text, flavour, className }: { text: string; flavour: Flavour; className?: string }) {
+  const ctx = useApp();
+  const nodes = useMemo(() => {
+    // HTML comments (pull request templates are full of them) are left out.
+    const source = text.replace(/\r\n?/g, '\n').replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+    if (source.length > MAX_TEXT) return [<p key="plain">{source}</p>];
+    const link: Link = (url, label, key, image) => (
+      <a
+        key={key}
+        className={`md-link ${image ? 'md-image' : ''}`}
+        role="link"
+        tabIndex={0}
+        data-href={url}
+        data-tip={url}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openLink(ctx, url);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') openLink(ctx, url);
+        }}
+      >
+        {image && <Image size={12} aria-hidden="true" />}
+        {label}
+      </a>
+    );
+    return renderBlocks(parseBlocks(source.split('\n'), flavour), flavour, link, 'b');
+    // `ctx` only supplies openLink, which reads nothing that changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, flavour]);
+  return <div className={`markdown md-${flavour} ${className ?? ''}`}>{nodes}</div>;
+}

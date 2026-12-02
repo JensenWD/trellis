@@ -3,18 +3,22 @@
 // click a file for its diff over the graph), and the actions to land or
 // throw away its work. Everything from the agent's record is shown as text.
 import { useEffect, useState } from 'react';
-import { Copy, ExternalLink, GitMerge, GitPullRequest, Trash2 } from 'lucide-react';
+import { CheckCheck, Copy, ExternalLink, GitMerge, GitPullRequest, MessageCircleQuestion, Trash2, Undo2 } from 'lucide-react';
 import { core } from './api.ts';
 import { CiIcon } from './CiIcon.tsx';
+import { Splitter } from './panes.tsx';
 import { ciLabel } from './pulls.ts';
 import type { WorkspaceReview } from './types.ts';
 import { FilePath, StatusBadge, baseName, formatDate, shortSha, useApp } from './ui.tsx';
 import {
   LIVENESS_LABEL,
   STATUS_LABEL,
+  agentFinished,
   ago,
+  attentionOf,
   branchRef,
   discardWorkspace,
+  markReviewed,
   mergeWorkspace,
   stateOf,
   workspacePr,
@@ -65,6 +69,8 @@ export function WorkspacePanel({ path }: { path: string }) {
   const current = snap.branch;
   const files = review?.files ?? [];
   const base = review?.base ?? ws?.base ?? null;
+  const attention = attentionOf(ctx, path);
+  const canMark = !!agent && !agent.unreadable && agentFinished(agent);
 
   return (
     <div className="detail ws-panel" data-workspace={path}>
@@ -118,6 +124,46 @@ export function WorkspacePanel({ path }: { path: string }) {
         </button>
       </div>
 
+      {attention === 'needs-you' && (
+        <div className="ws-attention needs-you" role="status">
+          <MessageCircleQuestion size={15} />
+          <span>
+            <strong>{agent?.name ?? 'The agent'} is waiting for you.</strong> Answer it where it runs (its terminal or app); Trellis
+            can't reply for you.
+          </span>
+        </div>
+      )}
+      {attention === 'review' && (
+        <div className="ws-attention review" role="status">
+          <CheckCheck size={15} />
+          <span>
+            <strong>Finished, ready to review.</strong> Look through the changes below, then merge, open a pull request or discard.
+          </span>
+          <button className="btn small" disabled={ctx.busy} onClick={() => void markReviewed(ctx, wt, true)}>
+            Mark reviewed
+          </button>
+        </div>
+      )}
+      {attention === 'trouble' && canMark && (
+        <div className="ws-attention trouble" role="status">
+          <span>
+            <strong>{agent?.liveness === 'failed' ? 'The agent failed.' : 'The agent stopped without finishing.'}</strong> Check what
+            it left below.
+          </span>
+          <button className="btn small" disabled={ctx.busy} onClick={() => void markReviewed(ctx, wt, true)}>
+            Mark reviewed
+          </button>
+        </div>
+      )}
+      {agent?.reviewed ? (
+        <div className="ws-attention quiet" role="status">
+          <span>Reviewed {ago(agent.reviewed)}.</span>
+          <button className="btn small" disabled={ctx.busy} onClick={() => void markReviewed(ctx, wt, false)}>
+            <Undo2 size={13} /> Put back in review
+          </button>
+        </div>
+      ) : null}
+
       {agent && (
         <div className="ws-agent">
           <p className={`ws-reason ws-reason-${agent.liveness}`}>{agent.reason}</p>
@@ -134,6 +180,14 @@ export function WorkspacePanel({ path }: { path: string }) {
                 <>
                   <dt>Started</dt>
                   <dd>{formatDate(agent.started)}</dd>
+                </>
+              ) : null}
+              {agent.ended ? (
+                <>
+                  <dt>Ended</dt>
+                  <dd>
+                    {formatDate(agent.ended)} <span className="dim">({ago(agent.ended)})</span>
+                  </dd>
                 </>
               ) : null}
               {agent.session && (
@@ -241,6 +295,15 @@ export function WorkspacePanel({ path }: { path: string }) {
             ))}
           </div>
         </div>
+      )}
+      {review && review.commits.length > 0 && (
+        <Splitter
+          id="ws-commits"
+          axis="y"
+          className="between"
+          label="Commits and changed files"
+          size={(el) => el.previousElementSibling?.querySelector('.file-list')?.getBoundingClientRect().height ?? 0}
+        />
       )}
 
       <div className="file-group grow">

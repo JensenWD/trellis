@@ -97,6 +97,15 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             let repo = read::resolve(Path::new(text(args, "root")?))?;
             to_value(workspaces::loss(&repo, text(args, "path")?)?)
         }
+        // The attention queue across open repositories: agents only, cheap.
+        "attention" => {
+            let roots: Vec<String> = args
+                .get("roots")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            to_value(workspaces::attention(&roots))
+        }
         "commitInfo" => to_value(read::commit_info(Path::new(text(args, "root")?))),
         "blame" => to_value(read::blame(Path::new(text(args, "root")?), text(args, "path")?, opt(args, "rev"))?),
         "conflict" => {

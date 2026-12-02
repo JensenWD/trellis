@@ -135,8 +135,28 @@ export interface DiffSpec {
   label?: string;
 }
 
-/** Trellis's verdict on an agent, from its process and recent activity. */
-export type Liveness = 'live' | 'idle' | 'stale' | 'done' | 'failed' | 'unknown';
+/** Trellis's verdict on an agent, from its process and recent activity.
+ *  `waiting`: for your input; `idle`: working, but quiet for a while. */
+export type Liveness = 'live' | 'waiting' | 'idle' | 'stale' | 'done' | 'failed' | 'unknown';
+
+/** Where a workspace stands in the attention queue, most urgent first:
+ *  its agent waits for you; finished, with work to review; failed or
+ *  crashed; at work; finished with nothing to review (or reviewed); no agent. */
+export type AttentionBucket = 'needs-you' | 'review' | 'trouble' | 'working' | 'quiet' | 'none';
+
+/** A workspace with an agent, from the attention queue across open repositories. */
+export interface Queued {
+  /** The repository it was listed under. */
+  root: string;
+  path: string;
+  branch: string | null;
+  attention: AttentionBucket;
+  agent: string | null;
+  task: string | null;
+  session: string | null;
+  liveness: Liveness;
+  reason: string;
+}
 
 /** A worktree's agent session record, as Trellis understood it. */
 export interface Agent {
@@ -149,6 +169,10 @@ export interface Agent {
   status: 'working' | 'waiting' | 'done' | 'failed' | null;
   /** When the record was last written. */
   written: number | null;
+  /** When the session ended (its work then waits for review). */
+  ended: number | null;
+  /** When its work was marked as reviewed. */
+  reviewed: number | null;
   liveness: Liveness;
   reason: string;
   problems: string[];
@@ -172,6 +196,7 @@ export interface WorkspaceState {
   behind: number | null;
   lastActivity: number | null;
   agent: Agent | null;
+  attention: AttentionBucket;
 }
 
 export interface Workspaces {
