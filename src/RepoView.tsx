@@ -23,12 +23,14 @@ import { Graph } from './Graph.tsx';
 import { loadFilter, normalize, prune, same, saveFilter } from './filter.ts';
 import type { GraphFilter } from './filter.ts';
 import { Sidebar } from './Sidebar.tsx';
-import type { DiffSpec, FileTab, Overlay, PullRequests, RepoInfo, Snapshot, Workspaces } from './types.ts';
+import type { DiffSpec, FileTab, Overlay, PullRequests, Queued, RepoInfo, Snapshot, Workspaces } from './types.ts';
 import { PrView } from './PrView.tsx';
+import { Splitter, sideRoom } from './panes.tsx';
+import { describeOp, stoppedOnConflicts } from './describe.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { checksSummary, ciLabel, createPullRequest, prForRef } from './pulls.ts';
 import { AppContext } from './ui.tsx';
-import type { Answers, AskConfig, Ctx, Draft, MenuItem, OpResult } from './ui.tsx';
+import type { Answers, AskConfig, Ctx, Draft, MenuItem, OpResult, ToastMessage } from './ui.tsx';
 
 const PAGE = 3000;
 /** Operations after which pull requests are read again. */
@@ -42,7 +44,7 @@ const WORKSPACE_GAP = 2_000;
 
 /** App-level services shared by every tab. */
 export interface Shell {
-  toast(text: string, kind?: 'info' | 'error'): void;
+  toast(message: ToastMessage, kind?: 'info' | 'error'): void;
   ask(config: AskConfig): Promise<Answers | null>;
   menu(e: MouseEvent, items: MenuItem[]): void;
   /** Opens a repository in a tab (or switches to the tab that has it). */
@@ -92,10 +94,13 @@ export function RepoView({
   alias,
   active,
   shell,
+  queue,
   onLoaded,
   onFailed,
 }: {
   path: string;
+  /** This repository's agents in the attention queue. */
+  queue: Queued[];
   /** The tab's custom name, shown in place of the repository's folder name. */
   alias?: string;
   active: boolean;
@@ -144,7 +149,7 @@ export function RepoView({
           );
         } while (again.current);
       } catch (e) {
-        toast((e as Error).message, 'error');
+        toast({ title: `Couldn't read ${infoRef.current?.name ?? 'the repository'}; showing what was last read`, detail: (e as Error).message }, 'error');
       } finally {
         loading.current = false;
         running.current = null;
@@ -177,7 +182,7 @@ export function RepoView({
         first = await core<Snapshot>('snapshot', { root: path, limit: FIRST_PAGE, fast: true, filter: filterRef.current });
       }
     } catch (e) {
-      toast((e as Error).message, 'error');
+      toast({ title: `Couldn't open ${path}`, detail: (e as Error).message }, 'error');
       onFailed();
       return;
     }
@@ -339,6 +344,10 @@ export function RepoView({
   useEffect(() => {
     if (active && wsWatched && snap && !snap.partial) void loadWorkspaces();
   }, [active, wsWatched, snap, loadWorkspaces]);
+  // The attention queue saw an agent change: catch the full listing up.
+  useEffect(() => {
+    if (active && wsWatched) void loadWorkspaces();
+  }, [active, wsWatched, queue, loadWorkspaces]);
 
   const op = useCallback(
     async (
@@ -347,19 +356,35 @@ export function RepoView({
       opts: { quiet?: boolean; root?: string } = {},
     ): Promise<OpResult> => {
       setBusy((n) => n + 1);
+      // Worded before it runs: afterwards the branch or stash may be gone.
+      const words = describeOp(name, params, snapRef.current);
+      const where = opts.root && opts.root !== rootRef.current ? ` (in ${opts.root})` : '';
       try {
         const res = await core<{ message: string | null; recorded?: boolean } & Record<string, unknown>>('op', {
           root: opts.root ?? rootRef.current,
           op: name,
           params,
         });
-        if (res.message) toast(res.message);
+        const title = res.message ?? (words.quiet || opts.quiet ? null : words.done);
+        if (title) {
+          const undoable = res.recorded && !/⌘Z|undo/i.test(title);
+          toast({ title: `${title}${where}`, detail: undoable ? 'Undo with ⌘Z.' : null });
+        }
         if (REMOTE_OPS.has(name) && prsRef.current?.repo) void loadPrs(true);
         const { message: _message, recorded, ...data } = res;
         return { ok: true, recorded: !!recorded, data };
       } catch (e) {
         const error = (e as Error).message;
-        if (!opts.quiet) toast(error, 'error');
+        if (!opts.quiet) {
+          const conflicts = stoppedOnConflicts(error);
+          toast(
+            {
+              title: conflicts ? `${words.conflict ?? `${words.failed}: it stopped on conflicts`}${where}` : `${words.failed}${where}`,
+              detail: conflicts ? `Resolve the conflicted files, then continue or abort.\n\n${error}` : error,
+            },
+            'error',
+          );
+        }
         return { ok: false, error };
       } finally {
         await refresh();
@@ -387,7 +412,14 @@ export function RepoView({
   const showCommit = useCallback(
     (sha: string) => {
       if (snapRef.current?.rows.some((r) => r.id === sha)) select(sha, true);
-      else toast(`${sha.slice(0, 7)} is not in the loaded history. Load older commits, or check the graph filters.`, 'error');
+      else
+        toast(
+          {
+            title: `Can't show commit ${sha.slice(0, 7)} in the graph`,
+            detail: 'It is not in the loaded history. Load older commits, or check the graph filters.',
+          },
+          'error',
+        );
     },
     [select, toast],
   );
@@ -418,9 +450,10 @@ export function RepoView({
 
   const copy = useCallback(
     (text: string, what = 'Text') => {
+      const shown = text.length > 300 ? `${text.slice(0, 300)}…` : text;
       navigator.clipboard.writeText(text).then(
-        () => toast(`${what} copied`),
-        () => toast('Could not access the clipboard', 'error'),
+        () => toast({ title: `Copied ${what.toLowerCase()} to the clipboard`, detail: shown }),
+        () => toast({ title: `Couldn't copy ${what.toLowerCase()}`, detail: 'The clipboard could not be accessed.' }, 'error'),
       );
     },
     [toast],
@@ -464,6 +497,7 @@ export function RepoView({
         workspaces,
         loadWorkspaces,
         watchWorkspaces,
+        queue,
         openRepo: shell.openRepo,
         copy,
       },
@@ -471,6 +505,7 @@ export function RepoView({
       workspaces,
       loadWorkspaces,
       watchWorkspaces,
+      queue,
       snap,
       busy,
       selected,
@@ -665,9 +700,27 @@ export function RepoView({
             </button>
           </div>
         )}
-        <div className="main">
+        {/* A pull request takes the detail panel's room too. */}
+        <div className={`main ${overlay?.kind === 'pr' ? 'wide' : ''}`}>
           <Sidebar />
           <div className="center">
+            <Splitter
+              id="side"
+              axis="x"
+              className="edge-left"
+              label="Sidebar width"
+              size={(el) => el.closest('.main')?.querySelector(':scope > .sidebar')?.getBoundingClientRect().width ?? 0}
+              room={(el) => sideRoom(el, 'detail')}
+            />
+            <Splitter
+              id="detail"
+              axis="x"
+              dir={-1}
+              className="edge-right"
+              label="Detail panel width"
+              size={(el) => el.closest('.main')?.querySelector(':scope > .detail')?.getBoundingClientRect().width ?? 0}
+              room={(el) => sideRoom(el, 'side')}
+            />
             <Graph
               snap={snap}
               revealRequest={revealRequest}
@@ -683,7 +736,7 @@ export function RepoView({
               <FileView key={`${overlay.path}@${overlay.rev}`} path={overlay.path} rev={overlay.rev} tab={overlay.tab} />
             )}
           </div>
-          <Detail />
+          {overlay?.kind !== 'pr' && <Detail />}
         </div>
       </div>
     </AppContext.Provider>

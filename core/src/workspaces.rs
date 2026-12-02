@@ -75,6 +75,8 @@ pub struct Workspace {
     /// the index or HEAD, and the newest modified file.
     pub last_activity: Option<i64>,
     pub agent: Option<Agent>,
+    /// Where it stands in the attention queue: see [`bucket`].
+    pub attention: &'static str,
 }
 
 /// An agent session record as Trellis understood it, with its own verdict
@@ -92,8 +94,14 @@ pub struct Agent {
     pub status: Option<&'static str>,
     /// When the record file was last written.
     pub written: Option<i64>,
-    /// Trellis's verdict: `live`, `idle`, `stale`, `done`, `failed` or
-    /// `unknown` (no status it understands, or an unreadable record).
+    /// When the session ended; its work then waits for review.
+    pub ended: Option<i64>,
+    /// When its work was marked as reviewed.
+    pub reviewed: Option<i64>,
+    /// Trellis's verdict: `live` (working), `waiting` (for input: someone
+    /// has to answer it), `idle` (working, but quiet for a while), `stale`,
+    /// `done`, `failed` or `unknown` (no status it understands, or an
+    /// unreadable record).
     pub liveness: &'static str,
     /// The verdict in words.
     pub reason: String,
@@ -205,7 +213,7 @@ pub fn judge(
             "stale",
             format!("Process {pid} started after this session did, so it is another program: the agent is gone."),
         ),
-        Process::Running(_) if waiting => ("idle", format!("Waiting for input. Process {pid} is running.")),
+        Process::Running(_) if waiting => ("waiting", format!("Waiting for your input. Process {pid} is running.")),
         Process::Running(_) if recent => ("live", format!("Working. Process {pid} is running.")),
         Process::Running(_) => {
             ("idle", format!("Process {pid} is running, but nothing has changed in the last {minutes} minutes."))
@@ -213,7 +221,7 @@ pub fn judge(
         Process::Unknown if !recent => {
             ("stale", format!("No process to check, and nothing has changed in the last {minutes} minutes."))
         }
-        Process::Unknown if waiting => ("idle", "Waiting for input (no process to check; recent activity).".into()),
+        Process::Unknown if waiting => ("waiting", "Waiting for your input (no process to check; recent activity).".into()),
         Process::Unknown => ("live", "Working (no process to check; recent activity).".into()),
     }
 }
@@ -245,6 +253,8 @@ fn agent(admin: Option<&Path>, activity: Option<i64>, now: i64) -> Option<Agent>
         pid: record.pid,
         status: record.status,
         written,
+        ended: record.ended,
+        reviewed: record.reviewed,
         liveness,
         reason,
         problems: record.problems,
@@ -254,7 +264,48 @@ fn agent(admin: Option<&Path>, activity: Option<i64>, now: i64) -> Option<Agent>
 
 /// Whether the agent counts as present: discarding the workspace asks again.
 pub fn is_running(agent: Option<&Agent>) -> bool {
-    agent.is_some_and(|a| a.liveness == "live" || a.liveness == "idle")
+    agent.is_some_and(|a| matches!(a.liveness, "live" | "idle" | "waiting"))
+}
+
+/// The attention queue, most urgent first. Lists sort by it and the dock
+/// badge counts the first two.
+pub const ATTENTION: [&str; 6] = ["needs-you", "review", "trouble", "working", "quiet", "none"];
+
+/// Where a workspace stands in the attention queue:
+///
+/// * `needs-you`: its agent is waiting for your input;
+/// * `review`: its agent finished (or ended its session) and left work, commits
+///   ahead of its base or uncommitted files, that nobody marked reviewed;
+/// * `trouble`: its agent failed, crashed (stale) or wrote a record Trellis can't use;
+/// * `working`: its agent is at work (idle included);
+/// * `quiet`: finished with nothing left to review, or reviewed;
+/// * `none`: no agent.
+///
+/// `has_work` is `None` when the counts are unknown; that counts as work, so
+/// nothing finished slips out of the queue unseen.
+pub fn bucket(agent: Option<&Agent>, has_work: Option<bool>) -> &'static str {
+    let Some(a) = agent else { return "none" };
+    let finished = matches!(a.liveness, "done" | "failed" | "stale");
+    if finished && a.reviewed.is_some() {
+        return "quiet";
+    }
+    match a.liveness {
+        "waiting" => "needs-you",
+        "done" if has_work.unwrap_or(true) => "review",
+        "done" => "quiet",
+        "failed" | "stale" | "unknown" => "trouble",
+        _ => "working",
+    }
+}
+
+fn has_work(ws: &Workspace) -> Option<bool> {
+    match (ws.changed, ws.ahead) {
+        (Some(c), _) if c > 0 => Some(true),
+        (_, Some(a)) if a > 0 => Some(true),
+        // No base to be ahead of: only uncommitted files count.
+        (Some(0), Some(0)) | (Some(0), None) if ws.base.is_none() || ws.ahead.is_some() => Some(false),
+        _ => None,
+    }
 }
 
 // ---- refs, base and default branch -----------------------------------------------
@@ -436,6 +487,7 @@ fn inspect(job: &Job, now: i64) -> Workspace {
     }
     ws.last_activity = activity;
     ws.agent = agent(job.admin.as_deref(), activity, now);
+    ws.attention = bucket(ws.agent.as_ref(), has_work(&ws));
     ws
 }
 
@@ -536,11 +588,111 @@ pub fn list_within(path: &Path, deadline: Duration) -> Result<Workspaces, String
                     branch: job.wt.branch.clone(),
                     head: job.wt.head.clone(),
                     pending: true,
+                    attention: "none",
                     ..Workspace::default()
                 })
         })
         .collect();
     Ok(Workspaces { default_branch: default.as_deref().map(|d| short_ref(d).to_string()), list })
+}
+
+// ---- the attention queue -----------------------------------------------------------
+
+/// A workspace with an agent, for the attention queue across repositories.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Queued {
+    /// The repository root it was listed under.
+    pub root: String,
+    pub path: String,
+    pub branch: Option<String>,
+    /// See [`bucket`].
+    pub attention: &'static str,
+    pub agent: Option<String>,
+    pub task: Option<String>,
+    pub session: Option<String>,
+    pub liveness: &'static str,
+    pub reason: String,
+}
+
+/// How long a finished workspace's "did it leave work?" answer is trusted
+/// while nothing in its git directory changes (edits to files alone don't
+/// show there).
+const FINISHED_RECHECK: i64 = 60;
+
+/// Finished workspaces' last full readings, by worktree path: `(when, git
+/// files' times, the reading)`.
+fn finished_cache() -> &'static Mutex<HashMap<String, (i64, Vec<Option<i64>>, Workspace)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (i64, Vec<Option<i64>>, Workspace)>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// The agents in every worktree of the repositories at `roots`, for the
+/// attention queue (the dock badge, notifications, tab badges). Cheap enough
+/// to run every few seconds: records, process ids and file times only, no
+/// git status, except for agents that finished and weren't reviewed, whose
+/// worktrees are read to tell whether they left work (again only when their
+/// record, index or HEAD changed, or a minute has passed). Worktrees without
+/// an agent are left out. A worktree shared by several roots (two tabs on one
+/// repository) is listed under each; count it once by its path.
+///
+/// Without a process id to check, "recent activity" here only counts git's
+/// own files (not changed files' times), so such an agent may read as stale
+/// a little sooner than in the full listing.
+pub fn attention(roots: &[String]) -> Vec<Queued> {
+    let now = now();
+    let mut out = Vec::new();
+    for root in roots {
+        let Ok(repo) = read::resolve(Path::new(root)) else { continue };
+        let (jobs, _) = jobs(&repo, GIT_TIMEOUT);
+        for job in jobs {
+            let times: Vec<Option<i64>> = ["index", "logs/HEAD", "HEAD", RECORD_FILE]
+                .iter()
+                .map(|f| job.admin.as_deref().and_then(|a| modified(&a.join(f))))
+                .collect();
+            let activity = times[..3].iter().copied().fold(job.commit_time, Option::max);
+            let Some(mut agent) = agent(job.admin.as_deref(), activity, now) else { continue };
+            let mut attention = bucket(Some(&agent), None);
+            if attention == "review" {
+                // Finished: did it leave anything? Read the worktree for real,
+                // unless a recent reading still holds.
+                let key = job.wt.path.clone();
+                let cached = {
+                    let cache = finished_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    cache.get(&key).filter(|(at, t, _)| *t == times && now - at < FINISHED_RECHECK).map(|(_, _, ws)| ws.clone())
+                };
+                let ws = cached.unwrap_or_else(|| {
+                    let ws = inspect(&job, now);
+                    finished_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key, (now, times.clone(), ws.clone()));
+                    ws
+                });
+                if let Some(full) = ws.agent {
+                    agent = full;
+                    attention = ws.attention;
+                }
+            }
+            out.push(Queued {
+                root: root.clone(),
+                path: job.wt.path.clone(),
+                branch: job.wt.branch.clone(),
+                attention,
+                agent: agent.name,
+                task: agent.task,
+                session: agent.session,
+                liveness: agent.liveness,
+                reason: agent.reason,
+            });
+        }
+    }
+    out
+}
+
+/// Marks the work of the agent in the worktree at `path` as reviewed, which
+/// takes it out of the review queue (or, with `reviewed` false, puts it back).
+pub fn set_reviewed(repo: &RepoInfo, path: &str, reviewed: bool) -> Result<(), String> {
+    let job = find(repo, path, git::READ_TIMEOUT)?;
+    let admin = job.admin.ok_or("Trellis can't find this worktree's git directory")?;
+    crate::session::set_reviewed(&admin, reviewed)
 }
 
 /// The listed worktree at `path` (compared after resolving links), with its
@@ -762,7 +914,9 @@ mod tests {
         let j = |status, process, activity| judge(Some(status), Some(now - 600), Some(77), process, activity, now).0;
         assert_eq!(j("working", run, recent), "live");
         assert_eq!(j("working", run, quiet), "idle");
-        assert_eq!(j("waiting", run, recent), "idle");
+        assert_eq!(j("waiting", run, recent), "waiting", "waiting for input is its own verdict, not idle");
+        assert_eq!(j("waiting", run, quiet), "waiting", "however long it waits");
+        assert_eq!(j("waiting", Process::Unknown, recent), "waiting");
         assert_eq!(j("working", Process::Gone, recent), "stale", "a crashed agent is stale, whatever its record says");
         assert_eq!(j("working", Process::Running(Some(now - 10)), recent), "stale", "a reused process id");
         assert_eq!(j("working", Process::Unknown, recent), "live");
@@ -770,6 +924,33 @@ mod tests {
         assert_eq!(j("done", Process::Gone, None), "done");
         assert_eq!(j("failed", run, recent), "failed");
         assert_eq!(judge(None, None, None, Process::Unknown, recent, now).0, "unknown");
+    }
+
+    #[test]
+    fn the_attention_queue_puts_what_needs_you_first() {
+        let agent = |liveness: &'static str, reviewed: Option<i64>| Agent { liveness, reviewed, ..Agent::default() };
+        assert_eq!(bucket(None, Some(true)), "none");
+        assert_eq!(bucket(Some(&agent("waiting", None)), Some(false)), "needs-you");
+        assert_eq!(bucket(Some(&agent("done", None)), Some(true)), "review");
+        assert_eq!(bucket(Some(&agent("done", None)), None), "review", "unknown counts are no reason to drop it");
+        assert_eq!(bucket(Some(&agent("done", None)), Some(false)), "quiet", "nothing left to review");
+        assert_eq!(bucket(Some(&agent("done", Some(1))), Some(true)), "quiet", "reviewed");
+        assert_eq!(bucket(Some(&agent("failed", None)), Some(true)), "trouble");
+        assert_eq!(bucket(Some(&agent("stale", None)), None), "trouble");
+        assert_eq!(bucket(Some(&agent("stale", Some(1))), None), "quiet", "a reviewed crash is dealt with");
+        assert_eq!(bucket(Some(&agent("unknown", None)), None), "trouble");
+        assert_eq!(bucket(Some(&agent("live", None)), None), "working");
+        assert_eq!(bucket(Some(&agent("idle", None)), None), "working");
+        assert_eq!(bucket(Some(&agent("waiting", Some(1))), None), "needs-you", "a review mark never hides a question");
+        assert!(is_running(Some(&agent("waiting", None))), "discarding under a waiting agent asks again");
+
+        let ws = |changed, ahead, base: Option<&str>| Workspace { changed, ahead, base: base.map(String::from), ..Workspace::default() };
+        assert_eq!(has_work(&ws(Some(2), Some(0), Some("main"))), Some(true));
+        assert_eq!(has_work(&ws(Some(0), Some(3), Some("main"))), Some(true));
+        assert_eq!(has_work(&ws(Some(0), Some(0), Some("main"))), Some(false));
+        assert_eq!(has_work(&ws(Some(0), None, None)), Some(false), "no base: only uncommitted files count");
+        assert_eq!(has_work(&ws(Some(0), None, Some("main"))), None, "the count failed");
+        assert_eq!(has_work(&ws(None, None, None)), None);
     }
 
     #[cfg(unix)]

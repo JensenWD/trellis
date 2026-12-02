@@ -98,8 +98,18 @@ fn a_session_signs_in_works_waits_and_leaves() {
     claude_hook(&work, &event("SessionEnd", "s-1"), Some(me)).unwrap();
     assert_eq!(record(&work).unwrap()["session"], "s-2");
     claude_hook(&work, &event("SessionEnd", "s-2"), None).unwrap();
-    assert!(record(&work).is_none(), "its own session ending removes the record");
+    let r = record(&work).unwrap();
+    assert_eq!((r["status"].as_str(), r["task"].as_str()), (Some("done"), Some("Rename the upload module to ingest")), "its own session ending finishes it");
+    assert!(r["ended"].as_i64().is_some(), "ready to review from now");
+    // Back at work in the same session: not finished any more.
+    claude_hook(&work, &prompt("s-2", "One more thing: rename the tests too"), None).unwrap();
+    let r = record(&work).unwrap();
+    assert_eq!(r["status"], "working");
+    assert!(r.get("ended").is_none());
     claude_hook(&work, &event("SessionEnd", "s-2"), None).unwrap();
+    std::fs::remove_file(work.join(".git/trellis-agent.json")).unwrap();
+    claude_hook(&work, &event("SessionEnd", "s-2"), None).unwrap();
+    assert!(record(&work).is_none(), "ending a session with no record writes none");
 
     // Outside a repository there is nowhere to sign in: an error, nothing written.
     let outside = temp("outside");

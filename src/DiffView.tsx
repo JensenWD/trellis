@@ -354,7 +354,7 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
       // opened; if it was re-read with different content since, they could
       // name other lines.
       if (!freshRef.current || textRef.current !== shown) {
-        ctx.toast('The file changed while the dialog was open. Nothing was discarded; pick the changes again.', 'error');
+        ctx.toast({ title: `Nothing was discarded from ${spec.path}`, detail: 'The file changed while the dialog was open. Pick the changes again.' }, 'error');
         return;
       }
     }
@@ -391,15 +391,21 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
       recorded &&= !!res.recorded;
       if (!res.ok) {
         const verb = mode === 'stage' ? 'Staged' : mode === 'unstage' ? 'Unstaged' : 'Discarded';
+        const action = mode === 'stage' ? 'stage' : mode === 'unstage' ? 'unstage' : 'discard';
         ctx.toast(
-          done ? `${verb} ${done} of ${ordered.length} hunks, then stopped:\n${res.error}` : (res.error ?? 'Failed'),
+          {
+            title: done
+              ? `${verb} ${done} of ${ordered.length} changes in ${spec.path}, then stopped`
+              : `Couldn't ${action} the selected changes in ${spec.path}`,
+            detail: res.error ?? 'Unknown error',
+          },
           'error',
         );
         break;
       }
       done++;
     }
-    if (mode === 'discard' && done === ordered.length && recorded) ctx.toast(`Discarded ${what}. Undo with ⌘Z.`);
+    if (mode === 'discard' && done === ordered.length && recorded) ctx.toast({ title: `Discarded ${what} in ${spec.path}`, detail: 'Undo with ⌘Z.' });
     setActing(false);
   };
 

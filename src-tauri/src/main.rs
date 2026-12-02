@@ -2,12 +2,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
+use trellis_core::workspaces::{self, Queued};
 
 #[derive(Default)]
 struct WatchState(Mutex<Option<(String, RecommendedWatcher)>>);
@@ -93,6 +95,100 @@ fn watch(app: AppHandle, state: State<WatchState>, dir: String) -> Result<(), St
     Ok(())
 }
 
+// ---- the attention queue ---------------------------------------------------------
+
+/// How often the open repositories' agents are read for the attention queue.
+const ATTENTION_EVERY: Duration = Duration::from_secs(10);
+
+/// The repositories open in the window (the UI says which), and a way to
+/// make the attention thread read them right away.
+struct Attention {
+    roots: Mutex<Vec<String>>,
+    wake: Mutex<mpsc::Sender<()>>,
+}
+
+/// The repositories whose agents feed the attention queue: every open tab.
+#[tauri::command]
+fn attention_roots(state: State<Arc<Attention>>, roots: Vec<String>) {
+    if let Ok(mut r) = state.roots.lock() {
+        *r = roots;
+    }
+    if let Ok(wake) = state.wake.lock() {
+        let _ = wake.send(());
+    }
+}
+
+/// The first two places in the queue: an agent waiting for you, work ready to review.
+fn urgent(q: &Queued) -> bool {
+    q.attention == "needs-you" || q.attention == "review"
+}
+
+/// One reading per agent session (a new session in the same worktree is new).
+fn key(q: &Queued) -> String {
+    format!("{}\n{}", q.path, q.session.as_deref().unwrap_or(""))
+}
+
+/// The workspaces that moved into the first two places since the last
+/// reading, each once (two tabs on one repository list it twice). Nothing
+/// arrives on the first reading, nor from a repository that was not open
+/// last time: those were already there.
+fn arrivals<'a>(before: &HashMap<String, &'static str>, roots_before: &HashSet<String>, now: &'a [Queued]) -> Vec<&'a Queued> {
+    let mut seen = HashSet::new();
+    now.iter()
+        .filter(|q| urgent(q))
+        .filter(|q| match before.get(&key(q)) {
+            Some(was) => *was != q.attention,
+            None => roots_before.contains(&q.root),
+        })
+        .filter(|q| seen.insert(key(q)))
+        .collect()
+}
+
+/// How many worktrees need you or are ready to review, each counted once.
+fn urgent_count(items: &[Queued]) -> i64 {
+    items.iter().filter(|q| urgent(q)).map(|q| q.path.as_str()).collect::<HashSet<_>>().len() as i64
+}
+
+/// Reads the queue every [`ATTENTION_EVERY`] (and whenever the open
+/// repositories change) on a thread of its own, so it keeps going while the
+/// window is hidden: sets the dock badge to how many workspaces need you or
+/// are ready to review, bounces the dock icon once when one arrives while
+/// the window isn't focused, and sends every reading to the UI.
+fn watch_attention(app: AppHandle, state: Arc<Attention>, wake: mpsc::Receiver<()>) {
+    std::thread::spawn(move || {
+        let mut before: Option<(HashMap<String, &'static str>, HashSet<String>)> = None;
+        let mut badge = None;
+        loop {
+            let roots = state.roots.lock().map(|r| r.clone()).unwrap_or_default();
+            let items = workspaces::attention(&roots);
+            let arrived: Vec<&Queued> = match &before {
+                Some((keys, roots)) => arrivals(keys, roots, &items),
+                None => Vec::new(),
+            };
+            let count = urgent_count(&items);
+            if let Some(window) = app.get_webview_window("main") {
+                let next = (count > 0).then_some(count);
+                if next != badge {
+                    let _ = window.set_badge_count(next);
+                    badge = next;
+                }
+                if !arrived.is_empty() && !window.is_focused().unwrap_or(true) {
+                    let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+                }
+            }
+            let _ = app.emit("attention", json!({ "items": items, "arrivals": arrived }));
+            if !roots.is_empty() {
+                before = Some((items.iter().map(|q| (key(q), q.attention)).collect(), roots.into_iter().collect()));
+            }
+            // Wait for the next reading; drain wake-ups that came meanwhile.
+            match wake.recv_timeout(ATTENTION_EVERY) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                _ => while wake.try_recv().is_ok() {},
+            }
+        }
+    });
+}
+
 fn main() {
     // `trellis-app hook claude-code`: run by the Claude Code hooks that
     // "Connect Claude Code" installs. Updates a session record and exits
@@ -105,10 +201,17 @@ fn main() {
     if let Ok(exe) = std::env::current_exe() {
         trellis_core::connect::set_hook_program(exe);
     }
+    let (wake, woken) = mpsc::channel();
+    let attention = Arc::new(Attention { roots: Mutex::new(Vec::new()), wake: Mutex::new(wake) });
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(WatchState::default())
-        .invoke_handler(tauri::generate_handler![core, initial_repo, watch])
+        .manage(attention.clone())
+        .setup(move |app| {
+            watch_attention(app.handle().clone(), attention, woken);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![core, initial_repo, watch, attention_roots])
         .run(tauri::generate_context!())
         .expect("error while running Trellis");
 }
@@ -116,6 +219,35 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrivals_are_moves_into_the_first_two_places() {
+        let q = |path: &str, session: &str, attention: &'static str| Queued {
+            root: "/r".into(),
+            path: path.into(),
+            branch: None,
+            attention,
+            agent: None,
+            task: None,
+            session: Some(session.into()),
+            liveness: "",
+            reason: String::new(),
+        };
+        let before: HashMap<String, &'static str> =
+            [q("/a", "1", "working"), q("/b", "1", "needs-you")].iter().map(|x| (key(x), x.attention)).collect();
+        let roots: HashSet<String> = ["/r".to_string()].into();
+        let now = [q("/a", "1", "needs-you"), q("/b", "1", "needs-you"), q("/c", "1", "review"), q("/d", "1", "working")];
+        let got: Vec<&str> = arrivals(&before, &roots, &now).iter().map(|x| x.path.as_str()).collect();
+        assert_eq!(got, ["/a", "/c"], "moved in, or new in an open repository; not already there");
+        assert!(arrivals(&before, &HashSet::new(), &now[2..3]).is_empty(), "a repository just opened brings nothing new");
+        let again = [q("/b", "2", "needs-you")];
+        assert_eq!(arrivals(&before, &roots, &again).len(), 1, "a new session waiting is new");
+        let mut twice = q("/c", "1", "review");
+        twice.root = "/r2".into();
+        let both = [q("/c", "1", "review"), twice];
+        assert_eq!(arrivals(&before, &roots, &both).len(), 1, "two tabs on one repository: one arrival");
+        assert_eq!(urgent_count(&both), 1, "and counted once");
+    }
 
     #[test]
     fn noise_is_judged_below_the_watched_directory() {

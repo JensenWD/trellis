@@ -4,8 +4,10 @@ A fast, native visual Git client. Rust core, Tauri shell, a small React UI for t
 
 - **Commit graph** — every branch, tag, remote and stash drawn as coloured lanes, virtualised so large histories stay smooth. Uncommitted work shows as a node on top of `HEAD`.
 - **Author pictures** — each commit is drawn as its author's picture (merges stay small dots; very wide histories fall back to dots). For a repository on github.com, Trellis asks GitHub which account made each author's commits, through your own `gh` command-line login (install [GitHub CLI](https://cli.github.com) and run `gh auth login`); only commit ids are sent, for commits already on that remote's branches (an author whose latest commit isn't pushed yet is looked up by an earlier pushed one), and the answers are cached in `.git/trellis-avatars.json` for a week. Otherwise a GitHub `users.noreply.github.com` address uses its GitHub avatar, and any other address is looked up on Gravatar by a SHA-256 hash of the address (the address itself is never sent). Authors without a picture get their initials. Turn pictures off from the graph header's context menu and nothing is fetched.
-- **Pull requests** — for a repository on github.com, through your own `gh` login (install [GitHub CLI](https://cli.github.com) and run `gh auth login`). A *Pull requests* section in the sidebar lists the open ones with their checks (passed, failed, running), and branches with an open pull request carry its check status, in the sidebar and next to the current branch in the toolbar. Click one to see what it merges, its description (shown as plain text) and each check, with links to GitHub; check out its branch from there. *Create pull request…* (sidebar **+**, a branch's context menu, or the Push menu) pushes the current branch first if GitHub doesn't have all of it, then opens the pull request against the base branch you pick, optionally as a draft. Pull requests are read in the background when the repository opens, at most once a minute while you work, and right after a fetch, pull or push; pull requests go to the repository `gh repo set-default` names, else `upstream`, else `origin`. Repositories without a GitHub remote never contact GitHub.
-- **Branch names** — hover truncated branch and tag pills in the graph (or `+N`) and they expand in place, over the graph, to every ref of that commit at full length.
+- **Pull requests** — for a repository on github.com, through your own `gh` login (install [GitHub CLI](https://cli.github.com) and run `gh auth login`). A *Pull requests* section in the sidebar lists the open ones with their checks (passed, failed, running), and branches with an open pull request carry its check status, in the sidebar and next to the current branch in the toolbar. Click one to see what it merges, its description and its conversation (comments, reviews and the review comments on its diff, grouped into threads under the lines they are on; all as [rich text](#rich-text), read from GitHub when you open it and when you press refresh) and each check; the pull request takes the detail panel's room while it is open, with links to GitHub; check out its branch from there. *Create pull request…* (sidebar **+**, a branch's context menu, or the Push menu) pushes the current branch first if GitHub doesn't have all of it, then opens the pull request against the base branch you pick, optionally as a draft. Pull requests are read in the background when the repository opens, at most once a minute while you work, and right after a fetch, pull or push; pull requests go to the repository `gh repo set-default` names, else `upstream`, else `origin`. Repositories without a GitHub remote never contact GitHub.
+- **Branch names** — hover truncated branch and tag pills in the graph (or `+N`) and they expand in place, over the graph, to every ref of that commit at full length. A local branch and its remote copy of the same name (`main` and `origin/main`) on the same commit show as one pill, `main`, with both the branch icon (local) and the cloud icon (remote); its context menu has the branch's actions plus the remote copy's (delete it from the remote, hide it in the graph). When they are on different commits, or the remote copy is hidden, each keeps its own pill.
+- **Resizable panes** — drag the edge between the sidebar and the graph, or between the graph and the detail panel, to resize them; inside panels, drag the divider between unstaged and staged files, between a workspace's commits and its changed files, and between a pull request's description and its checks. Double-click a divider (or press Home on it) to restore its default; with a divider focused, the arrow keys move it (Shift for bigger steps). Sizes are remembered and shared by every tab, and the graph always keeps at least 360 px.
+- **Notifications** — appear at the top of the window, under the toolbar (so they never cover its buttons), centred over the graph, newest first. Each says what happened in a title naming the branches, commits and files involved ("Merged agent/search into main", "Pushed main to origin/main", "Couldn't rebase main onto feature/x") with the details under it (how to undo it, or git's own message when something failed; an operation that stopped on conflicts says so and what to do next). The same notice repeated counts up instead of stacking; hovering one keeps it open.
 - **Graph controls** — hide branches, remote branches, tags, a whole remote or all tags/remotes from the graph, or *solo* refs to see only their history (sidebar eye icons and ref context menus; remembered per repository). The filter is applied by the core when it builds the log (`git log --exclude=…` per ref kind, or only the soloed refs as tips), for the first paint as well as the full load, so the graph never flips. Hiding a ref removes its commits unless another shown ref reaches them, and drops its badge. **The checked-out branch is always shown:** HEAD stays a tip of the log and the working-tree node keeps its lane, so *Hide* is disabled for it (a remembered hide applies again once you switch away). While soloing, HEAD, stashes and other worktrees are left out unless soloed, and the working-tree node is drawn on its own. Filter by author to dim everyone else's commits and jump between matches, combined with the search box; rows are never removed, since lanes are laid out over the full list. Columns can be resized by dragging their header borders, reordered by dragging their titles, and shown or hidden from the header's context menu (remembered; the hash column starts hidden so the message gets the room); a column you hide stays hidden even when the window is wide, and narrow windows still drop the date, then the author, by themselves. The line from a ref badge to its commit is drawn only while the badges sit directly left of the graph.
 - **Tooltips** — hover anything truncated (a long branch name in the sidebar, a path, a message) or any toolbar button to read it in full. The app draws its own tooltips because the macOS webview does not show native ones.
 - **Tabs** — keep several repositories open at once; tabs are restored on launch, in the order you left them, and load on first view. ⌘T opens, ⌘1–9 jumps, Ctrl+Tab cycles, middle-click closes. Drag a tab sideways to reorder it (Escape cancels), or use *Move tab left/right* in its context menu. Double-click a tab's name (or press F2, or choose *Rename tab…*) to give it your own name: Enter saves, Escape cancels, and an empty name (or *Reset name*) goes back to the folder name. The name is remembered per repository and also shown in the toolbar and the recent lists; the tab's tooltip still shows the real path.
@@ -20,8 +22,9 @@ A fast, native visual Git client. Rust core, Tauri shell, a small React UI for t
 - **Diffs** — inline or side by side (remembered), syntax highlighting chosen by file extension, and word-level highlights where a removed line is paired with an added one. The highlighter loads the first time a diff opens, so it never slows the first paint; very long lines and very large diffs are shown plain. File content is always displayed as text.
 - **Hunk and line staging** — in a working-tree diff, stage, unstage or discard one hunk at a time, or pick single lines by clicking their line numbers (shift-click or drag for a range) and act on just those. Discards ask first and can be undone; hunks discarded together undo in one step. Untracked, renamed and conflicted files are staged as a whole; new and deleted files by whole hunk.
 - **File history and blame** — right-click a file in the commit or working-tree panel. History lists every commit that changed the file, following renames, with the file's diff at the selected commit (each under the path it had then). Blame shows who last changed each line, grouped by commit, for the working copy or any commit; click a commit to select it in the graph.
+- <a id="rich-text"></a>**Rich text** — commit messages and pull request descriptions are shown with their Markdown formatting: **bold**, *italic*, ~~strikethrough~~, `code`, code blocks, lists, links and, in pull requests, headings, task lists, tables and quotes. Commit messages keep their line breaks and indentation as git shows them, and `snake_case_names` stay as written. The text is untrusted, so it is only ever built into the page as text: HTML in it shows as text (template `<!-- comments -->` are left out), links open in your browser and only for `http(s)`, and pictures are never fetched (each is a link to it).
 - **Commit actions** (right-click) — checkout, branch, tag, cherry-pick, revert, reset soft/mixed/hard, merge, rebase.
-- **Agent workspaces** — the *Workspaces* section lists every worktree as a place an agent may be working: the agent and its task (from its [session record](#session-record)), whether it is working, idle, stale or done (Trellis decides that itself), commits ahead of and behind its base, uncommitted files, a merge or rebase in progress there, the last activity and its pull request with checks. Click one to review everything it changed since its base, committed or not, with the usual diff view; merge it into the current branch (undoable), open or create its pull request, open it in a tab (double-click) or discard it. **+** makes a new workspace for an agent. See [Agent workspaces](#agent-workspaces).
+- **Agent workspaces** — the *Workspaces* section is an [attention queue](#attention-queue) of every worktree as a place an agent may be working: what needs you first (an agent waiting for your input), then finished work ready to review, failed or crashed agents, and agents at work, with a count on the section, on the repository's tab and on the dock icon. Each shows the agent and its task (from its [session record](#session-record)), whether it is working, waiting for you, idle, stale or finished (Trellis decides that itself), commits ahead of and behind its base, uncommitted files, a merge or rebase in progress there, the last activity and its pull request with checks. Click one to review everything it changed since its base, committed or not, with the usual diff view; merge it into the current branch (undoable), open or create its pull request, open it in a tab (double-click) or discard it. **+** makes a new workspace for an agent. See [Agent workspaces](#agent-workspaces).
 - **In-progress merges / rebases** — a banner with Continue and Abort; conflicted files are marked in the file list.
 - **Conflict editor** — each conflict side by side, labelled from its marker lines (so the sides read correctly during a rebase), with the common ancestor for diff3-style markers. Take either side, both in either order, or edit the result, then *Save and mark resolved* writes the file and stages it. Line endings (CRLF) and the final newline are preserved exactly, and the file is refused if it changed on disk since it was opened. Binary and modify/delete conflicts, or any conflicted file from its context menu, can be resolved by taking one side for the whole file (a side that deleted the file removes it).
 
@@ -50,13 +53,39 @@ needs nothing from the agent:
   | Dot | Verdict | When |
   | --- | --- | --- |
   | filled, pulsing | working | the record says *working*, its process is running and something changed in the last 15 minutes |
-  | amber | idle | its process is running, but the record says *waiting* (for input) or nothing changed for 15 minutes |
+  | amber, haloed | needs you | the record says *waiting* (for your input) and its process is running, however long it has waited |
+  | muted teal | idle | the record says *working* and its process is running, but nothing changed for 15 minutes |
   | red ring | stale | the record says *working* or *waiting*, but its process is gone (or the process id now belongs to a program that started after the session did): the agent crashed or was killed |
-  | grey / red | done / failed | the record says so |
+  | grey / red | finished / failed | the record says *done* (or the session ended) / *failed* |
 
-  Without a process id, the verdict rests on activity alone: working or idle while something
-  changed in the last 15 minutes, stale after that. The record's own word is never taken for
-  whether the agent is still there.
+  Without a process id, the verdict rests on activity alone: working (or needs you) while
+  something changed in the last 15 minutes, stale after that. The record's own word is never taken
+  for whether the agent is still there.
+
+<a id="attention-queue"></a>
+**The attention queue.** The list is sorted, and grouped under headings, by what each workspace
+needs from you (in git's order within a group):
+
+1. **Needs you**: its agent is waiting for your input. Answer it where the agent runs; Trellis can't.
+2. **Ready to review**: its agent finished (said *done*, or its session ended) and left work, commits
+   ahead of its base or uncommitted files. It stays here, record and all, until you merge it
+   (merging a finished workspace from Trellis marks it reviewed), discard it, or *Mark reviewed*
+   (panel or right-click; *Put back in review* undoes that). A finished agent that left nothing to
+   review goes straight to *Finished*.
+3. **Failed or stale**: its agent failed, crashed or wrote a record Trellis can't use. *Mark
+   reviewed* moves it out of the way.
+4. **Working**: at work, idle included.
+5. **Finished** (nothing to review, or reviewed) and **No agent**.
+
+The first two are counted on the *Workspaces* section's header (open or not), on each tab, and on
+the **dock icon's badge**, for every open repository. When a workspace moves into one of them, a
+notification says so if the window has focus; if it doesn't, the dock icon bounces once. The app
+reads the queue for all open tabs every 10 seconds (and when the window regains focus) on a thread
+of its own, so the badge stays current while the window is hidden. That reading is cheap: session
+records, process ids and git's own file times, no `git status`, except for agents that finished and
+weren't reviewed, whose worktrees are read to tell whether they left work. (Without a process id
+to check, that reading counts only git's own files as recent activity, so such an agent may show as
+stale there a little sooner than in the list.)
 
 **Review.** Click a workspace: the right panel shows the agent, its state, the commits it made since
 it left its base, and every file that differs between that point and its working tree, committed or
@@ -70,7 +99,7 @@ request (an unpushed branch is pushed from the workspace first), or discard it.
 exactly what is lost: how many uncommitted files (lost for good), and how many commits are on no
 other branch, remote branch or tag (lost with the branch; deleting the branch itself can be undone).
 The counts are taken again when you confirm: if the workspace holds more by then, nothing happens.
-While an agent is still running there (working or idle) it asks a second time. The main worktree
+While an agent is still there (working, idle or waiting for you) it asks a second time. The main worktree
 and the one open in the window can't be discarded.
 
 **New agent workspace** (**+**): a new branch from the start point you pick, in a new worktree next
@@ -85,9 +114,11 @@ call with a 15-second timeout. A reply waits at most 2.5 seconds; a slower workt
 last read (or as unknown) and is picked up later, never holding up the others. The file watcher
 only sees the shared git directory, so file edits in other worktrees don't reach it: while the
 section or a workspace panel is open and the window is visible, workspaces are read every 10
-seconds, and after each reload of the repository (at most every 2 seconds). These reads never write
-any worktree's index. Session records are ignored by the file watcher, so agents can rewrite theirs
-as often as they like without reloading anything.
+seconds, after each reload of the repository (at most every 2 seconds), and when the attention
+queue sees an agent change. The attention queue itself is read separately and much more cheaply
+(see [above](#attention-queue)), every 10 seconds for every open tab, whether or not anything is
+shown. These reads never write any worktree's index. Session records are ignored by the file
+watcher, so agents can rewrite theirs as often as they like without reloading anything.
 
 <a id="session-record"></a>
 ### The session record
@@ -118,6 +149,8 @@ is deleted with the worktree. The [`trellis` tool](#for-agents) writes it for yo
 | `session` | recommended | The agent's own session id. Up to 100 characters. |
 | `started` | recommended | When this process began this session, in seconds since 1970 (milliseconds are accepted). With `pid`, it tells a reused process id from the agent's. |
 | `pid` | recommended | The agent's long-lived process (not a shell that exits right away). Without it, liveness rests on activity alone. |
+| `ended` | optional | When the session ended, in seconds. Written by `trellis session end`; the record then stays, as finished work to review. |
+| `reviewed` | optional | When its work was marked reviewed, in seconds. Written by Trellis (*Mark reviewed*, or merging a finished workspace); takes it out of the review queue. A status of `working` or `waiting` set by `trellis session update` clears it and `ended`. |
 
 Rules of the contract:
 
@@ -147,7 +180,8 @@ trellis status --json         # this worktree
 trellis worktrees --json      # every worktree, as the workspace list shows them
 trellis session start --agent <name> --task <text> [--session <id>] [--pid <n>]
 trellis session update --status <working|waiting|done|failed> [--task <text>]
-trellis session end           # removes the record
+trellis session end           # keeps the record: done (unless failed), ended now; ready to review
+trellis session clear         # removes the record
 trellis hook claude-code      # what the Claude Code hooks run (see Connecting Claude Code)
 ```
 
@@ -175,14 +209,19 @@ trellis hook claude-code      # what the Claude Code hooks run (see Connecting C
 
 `worktrees --json` is `{ "defaultBranch": "main", "list": [ … ] }`, one entry per worktree, main
 first: `path`, `branch`, `head`, `changed`, `conflicted`, `opState`, `base`, `ahead`, `behind`,
-`lastActivity` (seconds), `error`, `pending` and `agent`, which is `null` or the record's fields
-(`name`, `session`, `task`, `started`, `pid`, `status`, `written`) with Trellis's verdict:
-`liveness` (`live`, `idle`, `stale`, `done`, `failed` or `unknown`), `reason`, `problems` and
-`unreadable`. A count that could not be read is `null`.
+`lastActivity` (seconds), `error`, `pending`, `attention` (its place in the
+[attention queue](#attention-queue): `needs-you`, `review`, `trouble`, `working`, `quiet` or `none`)
+and `agent`, which is `null` or the record's fields (`name`, `session`, `task`, `started`, `pid`,
+`status`, `written`, `ended`, `reviewed`) with Trellis's verdict: `liveness` (`live`, `waiting`,
+`idle`, `stale`, `done`, `failed` or `unknown`), `reason`, `problems` and `unreadable`. A count that
+could not be read is `null`.
 
 `session start` writes a new record (status `working`, started now, a generated `session` id if you
 give none) and prints `{ "path": …, "record": { … } }`; `session update` changes the status and
-optionally the task; `session end` prints `{ "path": …, "removed": true }`.
+optionally the task; `session end` marks the session finished (status `done`, unless it failed,
+and `ended` now) and prints `{ "path": …, "record": { … } }`, so its work shows as ready to review
+until it is merged, discarded or marked reviewed (an unreadable record is removed instead, and
+`"removed": true` printed); `session clear` removes the record and prints `{ "path": …, "removed": true }`.
 
 ### Connecting Claude Code
 
@@ -197,7 +236,7 @@ signs in to the worktree it works in, in any repository:
 | `SessionStart` | written: the session id, the `claude` process, status *waiting* |
 | `UserPromptSubmit` | *working*, and the first line of the prompt becomes the task (a command or a reply under 16 characters, a "yes" or "go on", leaves the task as it was) |
 | `Stop` | *waiting* (for you) |
-| `SessionEnd` | removed, if it is this session's |
+| `SessionEnd` | finished, if it is this session's: *done* and ended now, as `trellis session end` does |
 
 Any of them signs the session in when the record is missing (another session's hook removed it,
 or it was deleted by hand). Two sessions in one worktree share one record: the one that last did
@@ -223,12 +262,15 @@ replaces them.
 
 Checked with Claude Code 2.1.334 on macOS, headless (`claude -p`) with only these hooks loaded: the
 record carried the real session id, the `claude` process and the prompt as its task, read *waiting*
-after the reply, and was gone once the session ended. Interactive sessions and Windows were not
+after the reply, and once the session ended it was handled as the `SessionEnd` row says (at the time of that check, removed; it is now kept as finished). Interactive sessions and Windows were not
 checked (connecting is refused on Windows: the command is a POSIX shell line). New sessions pick the
 hooks up; one that is already running may need a restart. Other agents sign in with
 `trellis session start` and friends, above. An agent can still name its own task with
 `trellis session update --status working --task "…"`; the next long enough prompt replaces it.
 Claude Code's own transcripts are not read: their format is internal to Claude Code.
+
+With these hooks, every turn Claude Code finishes puts its workspace under *Needs you* until you
+reply, and a session that ends with changes or commits left puts it under *Ready to review*.
 
 ## Running
 

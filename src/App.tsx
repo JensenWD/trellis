@@ -2,12 +2,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { FolderGit2, FolderOpen, Plus, X } from 'lucide-react';
-import { initialRepo, pickDirectory } from './api.ts';
+import { attentionRoots, core, inTauri, initialRepo, onAttention, pickDirectory } from './api.ts';
 import { RepoView } from './RepoView.tsx';
 import type { Shell } from './RepoView.tsx';
-import type { RepoInfo } from './types.ts';
+import type { Queued, RepoInfo } from './types.ts';
+import { arrivalMessage } from './workspaces.ts';
 import { ContextMenu, Dialog, Toasts, Tooltips, baseName } from './ui.tsx';
-import type { Answers, AskConfig, MenuItem, Toast } from './ui.tsx';
+import type { Answers, AskConfig, MenuItem, Toast, ToastMessage } from './ui.tsx';
 
 const RECENT_KEY = 'trellis.recent';
 const TABS_KEY = 'trellis.tabs';
@@ -15,6 +16,25 @@ const TABS_KEY = 'trellis.tabs';
 const ALIASES_KEY = 'trellis.aliases';
 /** How far (px) a press must move before it drags a tab rather than clicks it. */
 const DRAG_THRESHOLD = 4;
+/** How often the attention queue is read where the app shell can't (a browser). */
+const ATTENTION_EVERY = 10_000;
+const NO_QUEUE: Queued[] = [];
+
+/** The first two places in the attention queue: these count on the badge. */
+const urgent = (q: Queued) => q.attention === 'needs-you' || q.attention === 'review';
+const queueKey = (q: Queued) => `${q.path}\n${q.session ?? ''}`;
+
+/** The workspaces that moved into the first two places since the last
+ *  reading (as the app shell judges them, see src-tauri/src/main.rs). */
+function arrivalsSince(before: Map<string, string>, roots: Set<string>, now: Queued[]): Queued[] {
+  const seen = new Set<string>();
+  return now.filter((q) => {
+    if (!urgent(q) || seen.has(queueKey(q))) return false;
+    seen.add(queueKey(q));
+    const was = before.get(queueKey(q));
+    return was === undefined ? roots.has(q.root) : was !== q.attention;
+  });
+}
 
 interface Tab {
   id: number;
@@ -129,10 +149,22 @@ export function App() {
   const nextId = useRef(1);
   const toastId = useRef(0);
 
-  const toast = useCallback((text: string, kind: 'info' | 'error' = 'info') => {
+  const toast = useCallback((message: ToastMessage, kind: 'info' | 'error' = 'info') => {
+    const { title, detail = null } = typeof message === 'string' ? { title: message } : message;
     const id = ++toastId.current;
-    setToasts((t) => [...t.slice(-3), { id, text, kind }]);
-    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 9000 : 3500);
+    setToasts((list) => {
+      // The same notice again (say, one refused click after another) counts up
+      // on the one shown rather than stacking copies.
+      const same = list.find((t) => t.title === title && t.detail === detail && t.kind === kind);
+      const rest = list.filter((t) => t !== same);
+      return [...rest.slice(-3), { id, title, detail: detail || null, kind, count: (same?.count ?? 0) + 1 }];
+    });
+    const close = () => {
+      // Kept while the mouse is over it (reading it, selecting its text).
+      if (document.querySelector(`[data-toast="${id}"]:hover`)) window.setTimeout(close, 1500);
+      else setToasts((t) => t.filter((x) => x.id !== id));
+    };
+    window.setTimeout(close, kind === 'error' ? 10_000 : detail ? 6000 : 4500);
   }, []);
 
   const ask = useCallback(
@@ -295,6 +327,71 @@ export function App() {
     () => ({ toast, ask, menu: showMenu, openRepo, repoMenu }),
     [toast, ask, showMenu, openRepo, repoMenu],
   );
+
+  // The attention queue: every open repository's agents, read all the time
+  // (the app shell does it on a thread of its own, and sets the dock badge;
+  // in a browser, a timer here). Arrivals are announced while the window has
+  // focus; otherwise the dock icon bounces.
+  const [queue, setQueue] = useState<Queued[]>(NO_QUEUE);
+  const queueText = useRef('');
+  const roots = useMemo(() => [...new Set(tabs.map((t) => t.path))], [tabs]);
+  const rootsKey = roots.join('\n');
+  const reading = useCallback(
+    (items: Queued[], arrived: Queued[]) => {
+      const text = JSON.stringify(items);
+      if (text !== queueText.current) {
+        queueText.current = text;
+        setQueue(items);
+      }
+      // Two tabs on one repository list a worktree twice: count it once.
+      const count = new Set(items.filter(urgent).map((q) => q.path)).size;
+      document.documentElement.dataset.attention = String(count);
+      document.title = count ? `Trellis (${count})` : 'Trellis';
+      if (document.hasFocus()) for (const q of arrived.slice(0, 3)) toast(arrivalMessage(q));
+    },
+    [toast],
+  );
+  useEffect(() => onAttention(({ items, arrivals }) => reading(items as Queued[], arrivals as Queued[])), [reading]);
+  useEffect(() => {
+    if (!booted) return;
+    const list = rootsKey ? rootsKey.split('\n') : [];
+    if (inTauri) {
+      attentionRoots(list);
+      // Coming back to the window: read again now rather than at the next tick.
+      const onFocus = () => attentionRoots(list);
+      window.addEventListener('focus', onFocus);
+      return () => window.removeEventListener('focus', onFocus);
+    }
+    let before: Map<string, string> | null = null;
+    let beforeRoots = new Set<string>();
+    let stop = false;
+    let timer = 0;
+    const read = async () => {
+      const items = await core<Queued[]>('attention', { roots: list }).catch(() => null);
+      if (stop || !items) return;
+      const arrived = before ? arrivalsSince(before, beforeRoots, items) : [];
+      before = new Map(items.map((q) => [queueKey(q), q.attention]));
+      beforeRoots = new Set(list);
+      reading(items, arrived);
+    };
+    const tick = async () => {
+      await read();
+      if (!stop) timer = window.setTimeout(() => void tick(), ATTENTION_EVERY);
+    };
+    void tick();
+    const onFocus = () => void read();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [booted, rootsKey, reading]);
+  const queueByRoot = useMemo(() => {
+    const map = new Map<string, Queued[]>();
+    for (const q of queue) map.set(q.root, [...(map.get(q.root) ?? []), q]);
+    return map;
+  }, [queue]);
 
   // Tabs mount when first shown, so restoring many tabs costs nothing up front.
   const [visited, setVisited] = useState<Set<number>>(new Set());
@@ -459,12 +556,17 @@ export function App() {
                     { separator: true },
                     {
                       label: 'Copy path',
-                      onClick: () => void navigator.clipboard.writeText(tab.path).then(() => toast('Path copied')),
+                      onClick: () =>
+                        void navigator.clipboard.writeText(tab.path).then(
+                          () => toast({ title: 'Copied the repository path to the clipboard', detail: tab.path }),
+                          () => toast({ title: "Couldn't copy the repository path", detail: 'The clipboard could not be accessed.' }, 'error'),
+                        ),
                     },
                   ])
                 }
               >
                 <FolderGit2 size={14} />
+                <TabAttention items={queueByRoot.get(tab.path) ?? NO_QUEUE} />
                 {editing?.id === tab.id ? (
                   <RenameInput
                     initial={alias ?? tab.name}
@@ -513,6 +615,7 @@ export function App() {
               alias={aliasOf(aliases, tab.path)}
               active={tab.id === activeId}
               shell={shell}
+              queue={queueByRoot.get(tab.path) ?? NO_QUEUE}
               onLoaded={(info) => loaded(tab.id, info)}
               onFailed={() => closeTab(tab.id)}
             />
@@ -554,5 +657,18 @@ export function App() {
       <Toasts toasts={toasts} dismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
       <Tooltips />
     </div>
+  );
+}
+
+/** A tab's count of workspaces that need you or are ready to review. */
+function TabAttention({ items }: { items: Queued[] }) {
+  const needs = items.filter((q) => q.attention === 'needs-you').length;
+  const review = items.filter((q) => q.attention === 'review').length;
+  if (!needs && !review) return null;
+  const parts = [needs && `${needs} waiting for you`, review && `${review} ready to review`].filter(Boolean);
+  return (
+    <span className={`tab-attention ${needs ? 'needs-you' : 'review'}`} data-tip={`Workspaces: ${parts.join(', ')}`}>
+      {needs + review}
+    </span>
   );
 }

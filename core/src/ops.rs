@@ -810,10 +810,17 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
                 _ => &["pull", "--no-rebase", "--ff", "--no-edit"],
             };
             let out = git::network(root, args)?;
+            let from = git::try_read(root, &["rev-parse", "--abbrev-ref", &format!("{branch}@{{upstream}}")])
+                .unwrap_or_else(|| "its upstream".into());
             message = Some(if out.contains("Already up to date") {
-                "Already up to date".into()
+                format!("{branch} is already up to date with {from}")
             } else {
-                format!("Pulled {branch}")
+                let how = match opt_text(p, "mode") {
+                    Some("rebase") => " (rebased)",
+                    Some("ff-only") => " (fast-forward)",
+                    _ => "",
+                };
+                format!("Pulled {from} into {branch}{how}")
             });
             moved(root, &before, "Pull", "--keep")
         }
@@ -840,7 +847,13 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
                 args.extend(["-u", &remote, branch]);
             }
             git::network(root, &args)?;
-            message = Some(format!("Pushed {branch}"));
+            let to = git::try_read(root, &["rev-parse", "--abbrev-ref", &upstream]).unwrap_or_else(|| "its remote".into());
+            let verb = if flag(p, "force") { "Force-pushed" } else { "Pushed" };
+            message = Some(if has_upstream {
+                format!("{verb} {branch} to {to}")
+            } else {
+                format!("{verb} {branch} to {to} (new branch on the remote; {branch} now tracks it)")
+            });
             None
         }
 
@@ -1071,6 +1084,19 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
         // the user (`expectChanged`, `expectCommits`): if there is more to
         // lose now, nothing happens. A running agent needs `agentRunning`.
         // Deleting the branch is undoable like any branch delete.
+        // Not undoable (nothing in the repository changes): marking again undoes it.
+        "workspaceReviewed" => {
+            let path = file_arg(p, "path")?;
+            let reviewed = p.get("reviewed").and_then(Value::as_bool).unwrap_or(true);
+            workspaces::set_reviewed(&repo, path, reviewed)?;
+            let name = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
+            message = Some(if reviewed {
+                format!("Marked the work in {name} as reviewed; it leaves the review queue")
+            } else {
+                format!("Put the work in {name} back in the review queue")
+            });
+            None
+        }
         "workspaceDiscard" => {
             let loss = workspaces::loss(&repo, file_arg(p, "path")?)?;
             if loss.main {

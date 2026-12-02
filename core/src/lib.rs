@@ -105,6 +105,12 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             let repo = read::resolve(Path::new(text(args, "root")?))?;
             to_value(github::pull_requests(Path::new(&repo.root)))
         }
+        // Everything said on one pull request, read when it is shown.
+        "pullRequestComments" => {
+            let repo = read::resolve(Path::new(text(args, "root")?))?;
+            let number = args.get("number").and_then(Value::as_u64).ok_or("Missing \"number\"")?;
+            to_value(github::conversation(Path::new(&repo.root), number))
+        }
         "createPullRequest" => {
             let repo = read::resolve(Path::new(text(args, "root")?))?;
             to_value(github::create(Path::new(&repo.root), args)?)
@@ -126,6 +132,15 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
         "agentSetup" => to_value(connect::status()),
         "agentConnect" => to_value(connect::connect()?),
         "agentDisconnect" => to_value(connect::disconnect()?),
+        // The attention queue across open repositories: agents only, cheap.
+        "attention" => {
+            let roots: Vec<String> = args
+                .get("roots")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            to_value(workspaces::attention(&roots))
+        }
         "commitInfo" => to_value(read::commit_info(Path::new(text(args, "root")?))),
         "blame" => to_value(read::blame(Path::new(text(args, "root")?), text(args, "path")?, opt(args, "rev"))?),
         "conflict" => {

@@ -171,9 +171,10 @@ fn session_records_are_read_and_judged_by_trellis() {
     assert_eq!(agent["problems"].as_array().unwrap().len(), 0, "unknown fields are fine");
     assert_eq!(agent["written"].as_i64().map(|w| w >= started - 1), Some(true));
 
-    // Waiting for input: still there, but idle.
+    // Waiting for input: still there, and waiting for you (not merely idle).
     f.record("worktrees/work-hotfix", &format!(r#"{{"version":1,"agent":"codex","started":{started},"pid":{pid},"status":"waiting"}}"#));
-    assert_eq!(f.get(&f.hotfix)["agent"]["liveness"], "idle");
+    let ws = f.get(&f.hotfix);
+    assert_eq!((ws["agent"]["liveness"].as_str(), ws["attention"].as_str()), (Some("waiting"), Some("needs-you")));
 
     // A process that started after the session it is named in is not the agent.
     f.record("worktrees/work-hotfix", &format!(r#"{{"version":1,"agent":"codex","started":{},"pid":{pid},"status":"working"}}"#, started - 86_400));
@@ -450,10 +451,48 @@ fn sessions_written_by_the_tool_are_what_the_app_reads() {
     session::update(&agent, "waiting", Some("Add rate limiting to uploads")).unwrap();
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
     assert_eq!((raw["model"].as_str(), raw["session"].as_str()), (Some("some-future-field"), Some("abc-123")));
-    let a = &f.get(&agent)["agent"];
-    assert_eq!((a["status"].as_str(), a["liveness"].as_str(), a["task"].as_str()), (Some("waiting"), Some("idle"), Some("Add rate limiting to uploads")));
+    let ws = f.get(&agent);
+    let a = &ws["agent"];
+    assert_eq!((a["status"].as_str(), a["liveness"].as_str(), a["task"].as_str()), (Some("waiting"), Some("waiting"), Some("Add rate limiting to uploads")));
+    assert_eq!(ws["attention"], "needs-you", "waiting for input is first in the queue");
     session::update(&agent, "done", None).unwrap();
-    assert_eq!(f.get(&agent)["agent"]["liveness"], "done");
+    let ws = f.get(&agent);
+    assert_eq!((ws["agent"]["liveness"].as_str(), ws["attention"].as_str()), (Some("done"), Some("quiet")), "done, and nothing to review");
+    std::fs::write(agent.join("limits.txt"), "10/s\n").unwrap();
+    assert_eq!(f.get(&agent)["attention"], "review", "done, leaving an uncommitted file");
+
+    // The attention queue across repositories: agents only, under every root
+    // that shows them (two tabs on one repository each get theirs).
+    let roots = [f.work.to_str().unwrap().to_string(), agent.to_str().unwrap().to_string()];
+    let queue = workspaces::attention(&roots);
+    let mine: Vec<_> = queue.iter().filter(|q| q.path == agent.to_str().unwrap()).collect();
+    assert_eq!(mine.iter().map(|q| q.root.as_str()).collect::<Vec<_>>(), roots, "{queue:?}");
+    assert!(mine.iter().all(|q| q.attention == "review" && q.agent.as_deref() == Some("claude-code")));
+    // Its reading is reused while nothing changes in its git directory…
+    std::fs::write(agent.join("more.txt"), "x\n").unwrap();
+    std::fs::remove_file(agent.join("limits.txt")).unwrap();
+    std::fs::remove_file(agent.join("more.txt")).unwrap();
+    assert_eq!(workspaces::attention(&roots[..1])[0..].iter().find(|q| q.path == agent.to_str().unwrap()).unwrap().attention, "review", "cached");
+    // …and read again when it does (here: the record is rewritten).
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    session::update(&agent, "done", None).unwrap();
+    let again = workspaces::attention(&roots[..1]);
+    assert_eq!(again.iter().find(|q| q.path == agent.to_str().unwrap()).unwrap().attention, "quiet", "nothing left: {again:?}");
+    std::fs::write(agent.join("limits.txt"), "10/s\n").unwrap();
+    assert!(queue.iter().all(|q| q.agent.is_some() || q.liveness == "unknown"), "worktrees without an agent are left out");
+
+    // Marked reviewed: out of the queue. Back at work: the mark goes.
+    let repo = trellis_core::read::resolve(&f.work).unwrap();
+    workspaces::set_reviewed(&repo, agent.to_str().unwrap(), true).unwrap();
+    let ws = f.get(&agent);
+    assert!(ws["agent"]["reviewed"].as_i64().is_some());
+    assert_eq!(ws["attention"], "quiet");
+    workspaces::set_reviewed(&repo, agent.to_str().unwrap(), false).unwrap();
+    assert_eq!(f.get(&agent)["attention"], "review", "unmarked");
+    workspaces::set_reviewed(&repo, agent.to_str().unwrap(), true).unwrap();
+    session::update(&agent, "working", None).unwrap();
+    let ws = f.get(&agent);
+    assert!(ws["agent"]["reviewed"].is_null() && ws["attention"] == "working", "{ws}");
 
     // Refusals: a bad status, no record, a pid that names no process.
     assert!(session::update(&agent, "sleeping", None).is_err());
@@ -462,11 +501,28 @@ fn sessions_written_by_the_tool_are_what_the_app_reads() {
     let empty = session::Start { agent: " ", task: "y", session: None, pid: None };
     assert!(session::start(&agent, &empty).is_err());
 
-    // End removes it; the workspace has no agent again. Ending twice is fine.
-    assert_eq!(session::end(&agent).unwrap()["removed"], true);
+    // End keeps the record: finished, its work ready to review.
+    let out = session::end(&agent).unwrap();
+    assert_eq!((out["record"]["status"].as_str(), out["record"]["model"].as_str()), (Some("done"), Some("some-future-field")));
+    let ws = f.get(&agent);
+    assert!(ws["agent"]["ended"].as_i64().is_some());
+    assert_eq!((ws["agent"]["liveness"].as_str(), ws["attention"].as_str()), (Some("done"), Some("review")));
+    // A failed session stays failed when it ends.
+    session::update(&agent, "failed", None).unwrap();
+    assert_eq!(session::end(&agent).unwrap()["record"]["status"], "failed");
+    assert_eq!(f.get(&agent)["attention"], "trouble");
+
+    // Clear removes it; the workspace has no agent again. Clearing twice is fine.
+    assert_eq!(session::clear(&agent).unwrap()["removed"], true);
     assert!(f.get(&agent)["agent"].is_null());
-    assert_eq!(session::end(&agent).unwrap()["removed"], false);
+    assert_eq!(f.get(&agent)["attention"], "none");
+    assert_eq!(session::clear(&agent).unwrap()["removed"], false);
+    assert!(session::end(&agent).unwrap()["record"].is_null(), "ending with no record is fine");
     assert!(session::update(&agent, "working", None).unwrap_err().contains("no session record"));
+    // An unreadable record is removed when the session ends.
+    std::fs::write(&record, "not json").unwrap();
+    assert_eq!(session::end(&agent).unwrap()["removed"], true);
+    assert!(!record.exists());
 
     // Without a pid, a session is judged by activity: just started, so live.
     let start = session::Start { agent: "script", task: "Nightly cleanup", session: None, pid: None };

@@ -82,7 +82,7 @@ fn prompt_task(prompt: &str) -> Option<String> {
 /// * `SessionStart`: the session signs in, waiting for input.
 /// * `UserPromptSubmit`: working, and the prompt's first line is the task.
 /// * `Stop`: waiting for input.
-/// * `SessionEnd`: the record goes, if it is this session's.
+/// * `SessionEnd`: finished (`done`, ended now), if the record is this session's.
 ///
 /// Any of them signs the session in when the record is missing or another
 /// session's. Other events change nothing.
@@ -100,14 +100,15 @@ pub fn claude_hook(cwd: &Path, payload: &Value, pid: Option<u64>) -> Result<(), 
         text("agent") == Some(CLAUDE_CODE) && text("session") == Some(id.as_str())
     });
     if event == "SessionEnd" {
-        // Another session's record (two agents in one worktree) stays.
-        if mine.is_some() {
-            let _ = std::fs::remove_file(&path);
-        }
-        return Ok(());
+        // Finished, as `trellis session end` does: what it left is ready to
+        // review. Another session's record (two agents in one worktree) stays.
+        let Some(mut record) = mine else { return Ok(()) };
+        session::finish(&mut record);
+        return session::write(&path, &record);
     }
     let fresh = mine.is_none();
     let mut record = mine.unwrap_or_else(|| session::new_record(CLAUDE_CODE, &id));
+    session::reopen(&mut record);
     // A resumed session is a new process: `started` goes with the process
     // id, which is how a reused id is told from the agent's.
     if let Some(pid) = pid.filter(|p| session::valid_pid(*p)) {

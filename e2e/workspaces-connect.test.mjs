@@ -61,7 +61,7 @@ export default async function ({ page, port, work, check }) {
   };
   fire('SessionStart', { source: 'startup' });
   await reload();
-  check((await item.getAttribute('data-liveness')) === 'idle', 'a session that started and waits for its first prompt is idle', await item.getAttribute('data-liveness'));
+  check((await item.getAttribute('data-liveness')) === 'waiting', 'a session that started and waits for its first prompt needs you', await item.getAttribute('data-liveness'));
   check((await item.locator('.ws-sub').textContent()).startsWith('claude-code'), 'it is named', await item.textContent());
 
   fire('UserPromptSubmit', { prompt: 'Fix the flaky upload test\nand tell me why it was flaky' });
@@ -71,12 +71,12 @@ export default async function ({ page, port, work, check }) {
 
   fire('Stop');
   await reload();
-  check((await item.getAttribute('data-liveness')) === 'idle', 'waiting for input after it stops');
-  check((await item.getAttribute('data-tip')).includes('Waiting for input'), 'and the tooltip says so', await item.getAttribute('data-tip'));
+  check((await item.getAttribute('data-liveness')) === 'waiting', 'waiting for input after it stops');
+  check((await item.getAttribute('data-tip')).includes('Waiting for your input'), 'and the tooltip says so', await item.getAttribute('data-tip'));
 
   fire('SessionEnd', { reason: 'other' });
   await reload();
-  check((await item.getAttribute('data-liveness')) === 'none', 'gone when the session ends');
+  check((await item.getAttribute('data-liveness')) === 'done', 'finished when the session ends', await item.getAttribute('data-liveness'));
 
   // Outside a repository the hook does nothing, silently.
   const input = JSON.stringify({ session_id: 'x', hook_event_name: 'SessionStart' });

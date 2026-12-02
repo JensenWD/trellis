@@ -5,7 +5,8 @@
 //!   trellis worktrees --json
 //!   trellis session start --agent <name> --task <text> [--session <id>] [--pid <n>]
 //!   trellis session update --status <working|waiting|done|failed> [--task <text>]
-//!   trellis session end
+//!   trellis session end      # keeps the record: finished, ready to review
+//!   trellis session clear    # removes the record
 //!   trellis hook claude-code [--pid <n>]
 //!
 //! `hook claude-code` is what Trellis's Claude Code hooks run: it reads the
@@ -28,6 +29,7 @@ const USAGE: &str = "usage: trellis status --json
        trellis session start --agent <name> --task <text> [--session <id>] [--pid <n>]
        trellis session update --status <working|waiting|done|failed> [--task <text>]
        trellis session end
+       trellis session clear
        trellis hook claude-code [--pid <n>]   (run by Claude Code hooks; reads the hook's JSON on stdin)";
 
 /// How long `worktrees` waits for a slow worktree before reporting it as
@@ -114,6 +116,10 @@ fn run(args: &[String], cwd: &Path) -> Result<Value, Failure> {
         ["session", "end"] => {
             Options::parse(options, &[], &["json"])?;
             session::end(cwd).map_err(fail)
+        }
+        ["session", "clear"] => {
+            Options::parse(options, &[], &["json"])?;
+            session::clear(cwd).map_err(fail)
         }
         [] => Err(Failure::Usage("no command given".into())),
         other => Err(Failure::Usage(format!("unknown command \"{}\"", other.join(" ")))),

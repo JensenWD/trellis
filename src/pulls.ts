@@ -12,7 +12,7 @@ export function openLink(ctx: Ctx, url: string) {
     window.open(url, '_blank', 'noopener');
     return;
   }
-  core('openUrl', { url }).catch((e) => ctx.toast(String(e.message ?? e), 'error'));
+  core('openUrl', { url }).catch((e) => ctx.toast({ title: `Couldn't open ${url} in the browser`, detail: String(e.message ?? e) }, 'error'));
 }
 
 /** A remote-tracking name (`origin/feature/x`) split into remote and branch;
@@ -84,7 +84,10 @@ export function checksSummary(pr: PullRequest): string {
 export async function checkoutPr(ctx: Ctx, pr: PullRequest) {
   const remote = remoteOf(ctx, pr);
   if (!remote) {
-    ctx.toast(`#${pr.number} comes from ${pr.headOwner}'s fork, which is not a remote here. Check it out with: gh pr checkout ${pr.number}`, 'error');
+    ctx.toast(
+      { title: `Can't check out pull request #${pr.number} here`, detail: `It comes from ${pr.headOwner}'s fork, which is not a remote here. Check it out with: gh pr checkout ${pr.number}` },
+      'error',
+    );
     return;
   }
   const tracking = `${remote}/${pr.head}`;
@@ -105,7 +108,7 @@ export async function createPullRequest(ctx: Ctx, ref?: RefInfo, pushOther?: () 
   if (!info?.repo || !info.remote) return;
   const branch = ref ?? ctx.snap.refs.find((r) => r.current);
   if (!branch || branch.kind === 'tag') {
-    ctx.toast('Check out a branch to open a pull request for it', 'error');
+    ctx.toast({ title: "Can't open a pull request", detail: 'HEAD is not on a branch. Check out a branch to open a pull request for it.' }, 'error');
     return;
   }
   const existing = prForRef(ctx, branch);
@@ -116,7 +119,7 @@ export async function createPullRequest(ctx: Ctx, ref?: RefInfo, pushOther?: () 
   const head = headOf(ctx, branch);
   const unpushed = branch.kind === 'head' && (!head || branch.ahead > 0);
   if (unpushed && !branch.current && !pushOther) {
-    ctx.toast(`${branch.short} has commits GitHub doesn't have. Check it out and push it first.`, 'error');
+    ctx.toast({ title: `Can't open a pull request for ${branch.short} yet`, detail: `It has commits GitHub doesn't have. Check it out and push it first.` }, 'error');
     return;
   }
   const bases = ctx.snap.refs
@@ -163,11 +166,14 @@ export async function createPullRequest(ctx: Ctx, ref?: RefInfo, pushOther?: () 
       body: a.body,
       draft: a.draft,
     });
-    ctx.toast(created.number ? `Opened pull request #${created.number}` : `Opened ${created.url}`);
+    ctx.toast({
+      title: created.number ? `Opened pull request #${created.number}: ${a.title}` : `Opened a pull request: ${a.title}`,
+      detail: `${branch.short} into ${a.base}${a.draft ? ' (draft)' : ''}\n${created.url}`,
+    });
     await ctx.loadPrs(true);
     if (created.number) ctx.openPr(created.number);
   } catch (e) {
-    ctx.toast((e as Error).message, 'error');
+    ctx.toast({ title: `Couldn't open a pull request for ${branch.short}`, detail: (e as Error).message }, 'error');
   }
 }
 

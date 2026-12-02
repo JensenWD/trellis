@@ -5,6 +5,8 @@
 //   pr list       the pull requests in $TRELLIS_GH_STATE (a JSON file the test writes)
 //   pr create     records the call there and adds the new pull request
 //   repo view     the default branch
+//   pr view       a pull request's comments and reviews ($TRELLIS_GH_STATE's `conversation[number]`)
+//   api repos/…/pulls/<n>/comments   its review comments (`inline[number]`)
 import fs from 'node:fs';
 
 const args = process.argv.slice(2);
@@ -38,6 +40,12 @@ if (args[0] === 'api' && args[1] === 'graphql') {
     process.exit(1);
   }
   process.stdout.write(JSON.stringify(state.prs ?? []));
+} else if (args[0] === 'pr' && args[1] === 'view') {
+  const state = load();
+  process.stdout.write(JSON.stringify(state.conversation?.[args[2]] ?? { comments: [], reviews: [] }));
+} else if (args[0] === 'api' && /^repos\/[^/]+\/[^/]+\/pulls\/\d+\/comments/.test(args[1] ?? '')) {
+  const number = args[1].split('/')[4];
+  process.stdout.write(JSON.stringify(load().inline?.[number] ?? []));
 } else if (args[0] === 'repo' && args[1] === 'view') {
   process.stdout.write(JSON.stringify({ defaultBranchRef: { name: load().defaultBranch ?? 'main' } }));
 } else if (args[0] === 'pr' && args[1] === 'create') {

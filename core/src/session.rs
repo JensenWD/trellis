@@ -36,6 +36,10 @@ pub struct Record {
     pub started: Option<i64>,
     pub pid: Option<u32>,
     pub status: Option<&'static str>,
+    /// When the session ended (`trellis session end`): its work waits for review.
+    pub ended: Option<i64>,
+    /// When someone marked its work as reviewed (Trellis does, on request).
+    pub reviewed: Option<i64>,
     pub problems: Vec<String>,
 }
 
@@ -116,18 +120,21 @@ pub fn parse_record(bytes: &[u8]) -> Result<Record, String> {
         (None, _) => problems.push("there is no \"status\"".into()),
         _ => {}
     }
-    r.started = match obj.get("started") {
+    let mut time = |key: &str| match obj.get(key) {
         None | Some(Value::Null) => None,
         Some(v) => match v.as_f64().filter(|n| n.is_finite() && *n > 0.0) {
             // Milliseconds, as `Date.now()` gives them.
             Some(n) if n > 1e11 => Some((n / 1000.0) as i64),
             Some(n) => Some(n as i64),
             None => {
-                problems.push("\"started\" is not a time in seconds".into());
+                problems.push(format!("\"{key}\" is not a time in seconds"));
                 None
             }
         },
     };
+    r.started = time("started");
+    r.ended = time("ended");
+    r.reviewed = time("reviewed");
     r.pid = match obj.get("pid") {
         None | Some(Value::Null) => None,
         Some(v) => match v.as_u64().filter(|n| valid_pid(*n)) {
@@ -246,24 +253,6 @@ pub fn new_record(agent: &str, session: &str) -> Map<String, Value> {
     record
 }
 
-/// The record at `path` with every field it has, known or not, for changing
-/// and writing back: `None` when there is none, an error when it is not a
-/// record of this format.
-pub fn load(path: &Path) -> Result<Option<Map<String, Value>>, String> {
-    let bytes = match read_bytes(path) {
-        None => return Ok(None),
-        Some((bytes, _)) => bytes.map_err(|why| format!("The session record can't be used: {why}"))?,
-    };
-    let record = match serde_json::from_slice::<Value>(&bytes) {
-        Ok(Value::Object(map)) => map,
-        _ => return Err("The session record can't be used: it is not a JSON object. Start a new session.".into()),
-    };
-    match record.get("version").and_then(Value::as_u64) {
-        Some(RECORD_VERSION) => Ok(Some(record)),
-        _ => Err(format!("The session record is not format version {RECORD_VERSION}. Start a new session.")),
-    }
-}
-
 /// Writes `record` to `path` through a temporary file next to it, renamed
 /// over it: a reader sees the old record or the new one, never half of one.
 pub fn write(path: &Path, record: &Map<String, Value>) -> Result<(), String> {
@@ -314,24 +303,100 @@ pub fn update(cwd: &Path, status: &str, task: Option<&str>) -> Result<Value, Str
     if !STATUSES.contains(&status) {
         return Err(format!("--status must be one of {}", STATUSES.join(", ")));
     }
-    let mut record = load(&path)?.ok_or("There is no session record in this worktree. Start one with: trellis session start")?;
+    let mut record = load(&path)
+        .map_err(|why| format!("The session record can't be updated: {why}"))?
+        .ok_or("There is no session record in this worktree. Start one with: trellis session start")?;
     record.insert("status".into(), json!(status));
     if let Some(task) = task {
         record.insert("task".into(), json!(required("task", task, 200)?));
+    }
+    if status == "working" || status == "waiting" {
+        reopen(&mut record);
     }
     write(&path, &record)?;
     Ok(json!({ "path": path, "record": record }))
 }
 
-/// Removes the session record of the worktree at `cwd`, if there is one.
+/// The record at `path` as a JSON object of format version 1, to change and
+/// write back; `None` when there is none, and why not when it can't be used.
+pub fn load(path: &Path) -> Result<Option<Map<String, Value>>, String> {
+    let bytes = match read_bytes(path) {
+        None => return Ok(None),
+        Some((bytes, _)) => bytes?,
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Object(map)) if map.get("version").and_then(Value::as_u64) == Some(RECORD_VERSION) => Ok(Some(map)),
+        _ => Err(format!("it is not a format version {RECORD_VERSION} record")),
+    }
+}
+
+/// Back at work: whatever was finished or reviewed before isn't any more.
+pub fn reopen(record: &mut Map<String, Value>) {
+    record.remove("ended");
+    record.remove("reviewed");
+}
+
+/// Marks `record` as a session that has ended: status `done` (unless it
+/// failed) and `ended` now.
+pub fn finish(record: &mut Map<String, Value>) {
+    if record.get("status").and_then(Value::as_str) != Some("failed") {
+        record.insert("status".into(), json!("done"));
+    }
+    record.insert("ended".into(), json!(now()));
+    record.remove("reviewed");
+}
+
+/// Ends the session in the worktree at `cwd`, keeping its record: status
+/// `done` (unless it failed) and `ended` now, so the work it left shows as
+/// ready to review until it is merged, discarded or marked reviewed. A
+/// record that can't be read is removed instead.
 pub fn end(cwd: &Path) -> Result<Value, String> {
     let path = record_path(cwd)?;
-    let removed = match std::fs::remove_file(&path) {
-        Ok(()) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(format!("Could not remove {}: {e}", path.display())),
+    let mut record = match load(&path) {
+        Ok(Some(record)) => record,
+        Ok(None) => return Ok(json!({ "path": path, "record": null, "removed": false })),
+        Err(_) => {
+            remove(&path)?;
+            return Ok(json!({ "path": path, "record": null, "removed": true }));
+        }
     };
+    finish(&mut record);
+    write(&path, &record)?;
+    Ok(json!({ "path": path, "record": record }))
+}
+
+fn remove(path: &Path) -> Result<bool, String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("Could not remove {}: {e}", path.display())),
+    }
+}
+
+/// Removes the session record of the worktree at `cwd`, if there is one.
+pub fn clear(cwd: &Path) -> Result<Value, String> {
+    let path = record_path(cwd)?;
+    let removed = remove(&path)?;
     Ok(json!({ "path": path, "removed": removed }))
+}
+
+/// Marks (or unmarks) the work of the session recorded in `admin` (a
+/// worktree's git directory) as reviewed. A record that can't be read is
+/// removed when marking: there is nothing left in it to review.
+pub fn set_reviewed(admin: &Path, reviewed: bool) -> Result<(), String> {
+    let path = admin.join(RECORD_FILE);
+    let mut record = match load(&path) {
+        Ok(Some(record)) => record,
+        Ok(None) => return Err("This workspace has no agent session record".into()),
+        Err(_) if reviewed => return remove(&path).map(drop),
+        Err(why) => return Err(format!("The session record can't be changed: {why}")),
+    };
+    if reviewed {
+        record.insert("reviewed".into(), json!(now()));
+    } else {
+        record.remove("reviewed");
+    }
+    write(&path, &record)
 }
 
 #[cfg(test)]
@@ -358,6 +423,10 @@ mod tests {
         assert!(parse_record(b"[1]").is_err());
         assert!(parse_record(br#"{"agent":"x","status":"working"}"#).is_err(), "version is required");
         assert!(parse_record(br#"{"version":2,"status":"working"}"#).unwrap_err().contains("version 2"));
+
+        let r = parse_record(br#"{"version":1,"status":"done","ended":1767225700,"reviewed":"soon"}"#).unwrap();
+        assert_eq!((r.ended, r.reviewed), (Some(1_767_225_700), None));
+        assert_eq!(r.problems, vec!["\"reviewed\" is not a time in seconds".to_string()]);
 
         let long = "x".repeat(500);
         assert_eq!(clean(&long, 200).chars().count(), 201);

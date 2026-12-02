@@ -1,6 +1,7 @@
 // User-facing actions: prompts and confirmations in front of core operations.
 import { pickDirectory, core } from './api.ts';
 import { isHidden, isSoloed, toggleHidden, toggleSolo } from './filter.ts';
+import { opFailure } from './describe.ts';
 import { createPullRequest, prForRef } from './pulls.ts';
 import type { FileStatus, RefInfo, Row, Stash } from './types.ts';
 import type { CoAuthor, Ctx, MenuItem, OpResult } from './ui.tsx';
@@ -12,7 +13,10 @@ export async function checkoutRef(ctx: Ctx, ref: RefInfo) {
   if (ref.kind === 'head') {
     if (ref.current) return;
     if (ref.worktree) {
-      ctx.toast(`${ref.short} is checked out in the worktree at ${ref.worktree}. Open that worktree instead.`, 'error');
+      ctx.toast(
+        { title: `Can't check out ${ref.short} here`, detail: `It is checked out in the worktree at ${ref.worktree}. Open that worktree instead.` },
+        'error',
+      );
       return;
     }
     await ctx.op('checkout', { ref: ref.short });
@@ -54,7 +58,7 @@ export async function deleteBranch(ctx: Ctx, ref: RefInfo) {
       danger: true,
     });
     if (force) await ctx.op('deleteBranch', { name: ref.short, force: true });
-  } else if (res.error) ctx.toast(res.error, 'error');
+  } else if (res.error) ctx.toast(opFailure('deleteBranch', { name: ref.short }, ctx.snap, res.error), 'error');
 }
 
 export async function renameBranch(ctx: Ctx, ref: RefInfo) {
@@ -113,7 +117,7 @@ const CANNOT_KEEP = "Can't keep these changes for undo: ";
 export async function keepingUndo(ctx: Ctx, op: string, params: Record<string, unknown>, what: string): Promise<OpResult> {
   const res = await ctx.op(op, params, { quiet: true });
   if (res.ok || !res.error?.startsWith(CANNOT_KEEP)) {
-    if (res.error) ctx.toast(res.error, 'error');
+    if (res.error) ctx.toast(opFailure(op, params, ctx.snap, res.error), 'error');
     return res;
   }
   const ok = await ctx.ask({
@@ -131,13 +135,13 @@ const countFiles = (n: number) => `${n} file${n === 1 ? '' : 's'}`;
 /** Stashes every change, or only `files`. */
 export async function stashChanges(ctx: Ctx, files?: FileStatus[]) {
   if (!ctx.snap.files.length) {
-    ctx.toast('There are no changes to stash');
+    ctx.toast({ title: 'Nothing to stash', detail: `There are no uncommitted changes on ${ctx.snap.branch ?? 'HEAD'}.` });
     return;
   }
   const some = files?.filter((f) => !f.conflicted);
   const partial = !!some && some.length < ctx.snap.files.length;
   if (some && !some.length) {
-    ctx.toast('Conflicted files cannot be stashed. Resolve them first.', 'error');
+    ctx.toast({ title: "Can't stash conflicted files", detail: 'Resolve the conflicts first, then stash.' }, 'error');
     return;
   }
   const a = await ctx.ask({
@@ -388,7 +392,7 @@ export async function deleteRemoteBranch(ctx: Ctx, ref: RefInfo) {
 async function pickRemote(ctx: Ctx, title: string, confirmLabel: string): Promise<string | null> {
   const { remotes } = ctx.snap;
   if (remotes.length === 0) {
-    ctx.toast('This repository has no remotes', 'error');
+    ctx.toast({ title: `Can't ${title[0].toLowerCase()}${title.slice(1)}: this repository has no remotes`, detail: 'Add one in the Remotes section first.' }, 'error');
     return null;
   }
   if (remotes.length === 1) return remotes[0];
@@ -428,7 +432,7 @@ export async function deleteRemoteTag(ctx: Ctx, ref: RefInfo) {
 export async function setUpstream(ctx: Ctx, ref: RefInfo) {
   const candidates = ctx.snap.refs.filter((r) => r.kind === 'remote');
   if (!candidates.length) {
-    ctx.toast('There are no remote branches to track. Fetch or push first.', 'error');
+    ctx.toast({ title: `Can't set an upstream for ${ref.short}`, detail: 'There are no remote branches to track. Fetch or push first.' }, 'error');
     return;
   }
   const same = candidates.find((r) => remoteBranch(r)?.branch === ref.short);
@@ -467,7 +471,7 @@ export function remoteMenu(ctx: Ctx, remote: string): MenuItem[] {
 }
 
 export function reveal(ctx: Ctx, path: string) {
-  core('reveal', { path }).catch((e) => ctx.toast(String(e.message ?? e), 'error'));
+  core('reveal', { path }).catch((e) => ctx.toast({ title: `Couldn't show ${path} in the file manager`, detail: String(e.message ?? e) }, 'error'));
 }
 
 // ---- context menus ----------------------------------------------------------
@@ -534,6 +538,26 @@ export function branchMenu(ctx: Ctx, ref: RefInfo): MenuItem[] {
     );
   }
   items.push(sep, ...graphFilterItems(ctx, ref), sep, { label: 'Copy name', onClick: () => ctx.copy(ref.short, 'Name') });
+  return items;
+}
+
+/** The menu of a local branch shown as one badge with its remote copies on
+ *  the same commit: the branch's own menu, then what only the remote copies
+ *  offer (deleting them from their remote, hiding them in the graph). */
+export function syncedBranchMenu(ctx: Ctx, local: RefInfo, synced: RefInfo[]): MenuItem[] {
+  const items = branchMenu(ctx, local);
+  for (const r of synced) {
+    const target = remoteBranch(r);
+    const hidden = isHidden(ctx.filter, r.name);
+    items.push(sep, { label: r.short, disabled: true });
+    if (target) {
+      items.push({ label: `Delete ${target.branch} from ${target.remote}…`, danger: true, onClick: () => deleteRemoteBranch(ctx, r) });
+    }
+    items.push(
+      { label: hidden ? `Show ${r.short} in graph` : `Hide ${r.short} in graph`, onClick: () => ctx.setFilter(toggleHidden(ctx.filter, r.name)) },
+      { label: `Copy name ${r.short}`, onClick: () => ctx.copy(r.short, 'Branch name') },
+    );
+  }
   return items;
 }
 
@@ -702,7 +726,7 @@ export async function chooseCoAuthors(ctx: Ctx, current: CoAuthor[], me?: string
   if (other) {
     const extra = parseCoAuthor(other);
     if (!extra) {
-      ctx.toast(`"${other}" is not in the form Name <email@example.com>`, 'error');
+      ctx.toast({ title: `Couldn't add co-author "${other}"`, detail: 'Write it as Name <email@example.com>.' }, 'error');
       return picked;
     }
     if (!picked.some((p) => p.email.toLowerCase() === extra.email.toLowerCase())) picked.push(extra);
@@ -751,7 +775,7 @@ export async function saveTemplate(ctx: Ctx, text: string) {
   if (!a) return;
   const name = String(a.name).trim();
   storeTemplates([...list.filter((t) => t.name !== name), { name, text: String(a.text) }]);
-  ctx.toast(`Saved template "${name}"`);
+  ctx.toast({ title: `Saved commit message template "${name}"`, detail: 'Pick it from the template menu under the message box.' });
 }
 
 export async function removeTemplates(ctx: Ctx) {

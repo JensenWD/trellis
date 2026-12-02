@@ -218,6 +218,145 @@ pub fn pull_requests(root: &Path) -> PullRequests {
     out
 }
 
+// ---- a pull request's conversation -------------------------------------------------
+
+/// One comment on a pull request: on the conversation, a review, or a review
+/// comment on a line of the diff. Everything in it comes from GitHub and is
+/// only ever shown (as rich text built from React elements).
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Comment {
+    /// `comment`, `review` or `inline`.
+    pub kind: &'static str,
+    pub author: String,
+    pub body: String,
+    /// As GitHub gives it (ISO 8601, UTC).
+    pub date: String,
+    /// The comment on GitHub: `https://` only.
+    pub url: Option<String>,
+    /// A review's verdict: `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, `DISMISSED`.
+    pub state: Option<String>,
+    /// An inline comment's file and line (`None`: the line is gone from the diff).
+    pub path: Option<String>,
+    pub line: Option<u64>,
+    /// The last lines of the diff it was left on.
+    pub hunk: Option<String>,
+    /// Inline comments: its id, and the comment it answers (a thread).
+    pub id: Option<u64>,
+    pub reply_to: Option<u64>,
+}
+
+#[derive(Serialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    /// Oldest first.
+    pub comments: Vec<Comment>,
+    /// Why some or all of it could not be read.
+    pub error: Option<String>,
+}
+
+/// Lines of diff context kept with an inline comment.
+const HUNK_LINES: usize = 6;
+/// Review comments read (GitHub's largest page).
+const INLINE_PAGE: &str = "100";
+
+/// The comments, reviews and review comments of `gh pr view --json
+/// comments,reviews` (`view`) and of the review-comments API (`inline`).
+pub fn parse_conversation(view: &Value, inline: &Value) -> Vec<Comment> {
+    let login = |v: &Value, at: &str| v.pointer(at).and_then(Value::as_str).unwrap_or("ghost").to_string();
+    let text = |v: &Value, at: &str| v.pointer(at).and_then(Value::as_str).map(str::to_string);
+    let mut out = Vec::new();
+    for c in view.get("comments").and_then(Value::as_array).into_iter().flatten() {
+        out.push(Comment {
+            kind: "comment",
+            author: login(c, "/author/login"),
+            body: str_at(c, "/body").to_string(),
+            date: str_at(c, "/createdAt").to_string(),
+            url: web_url(str_at(c, "/url")),
+            state: None,
+            path: None,
+            line: None,
+            hunk: None,
+            id: None,
+            reply_to: None,
+        });
+    }
+    for r in view.get("reviews").and_then(Value::as_array).into_iter().flatten() {
+        let state = str_at(r, "/state").to_string();
+        let body = str_at(r, "/body").to_string();
+        // A bare "commented" review only carries its inline comments.
+        if body.trim().is_empty() && (state == "COMMENTED" || state == "PENDING") {
+            continue;
+        }
+        out.push(Comment {
+            kind: "review",
+            author: login(r, "/author/login"),
+            body,
+            date: str_at(r, "/submittedAt").to_string(),
+            url: None,
+            state: Some(state).filter(|s| !s.is_empty()),
+            path: None,
+            line: None,
+            hunk: None,
+            id: None,
+            reply_to: None,
+        });
+    }
+    for c in inline.as_array().into_iter().flatten() {
+        let hunk = text(c, "/diff_hunk").map(|h| {
+            let lines: Vec<&str> = h.lines().filter(|l| !l.starts_with("@@")).collect();
+            lines[lines.len().saturating_sub(HUNK_LINES)..].join("\n")
+        });
+        out.push(Comment {
+            kind: "inline",
+            author: login(c, "/user/login"),
+            body: str_at(c, "/body").to_string(),
+            date: str_at(c, "/created_at").to_string(),
+            url: web_url(str_at(c, "/html_url")),
+            state: None,
+            path: text(c, "/path"),
+            line: c.get("line").and_then(Value::as_u64),
+            hunk: hunk.filter(|h| !h.is_empty()),
+            id: c.get("id").and_then(Value::as_u64),
+            reply_to: c.get("in_reply_to_id").and_then(Value::as_u64),
+        });
+    }
+    // ISO 8601 times in UTC sort as text.
+    out.sort_by(|a, b| a.date.cmp(&b.date));
+    out
+}
+
+/// Everything said on pull request `number`: its conversation, its reviews
+/// and the review comments on its diff, oldest first.
+pub fn conversation(root: &Path, number: u64) -> Conversation {
+    let Some((_, owner, name)) = base_repo(root) else {
+        return Conversation { error: Some("This repository has no GitHub remote".into()), ..Conversation::default() };
+    };
+    let slug = format!("{owner}/{name}");
+    let n = number.to_string();
+    let program = gh();
+    let api = format!("repos/{slug}/pulls/{n}/comments?per_page={INLINE_PAGE}");
+    let (view, inline) = std::thread::scope(|s| {
+        let view = s.spawn(|| git::run_program(&program, &["pr", "view", &n, "--repo", &slug, "--json", "comments,reviews"], TIMEOUT));
+        let inline = s.spawn(|| git::run_program(&program, &["api", &api], TIMEOUT));
+        (view.join().unwrap_or_else(|_| Err(String::new())), inline.join().unwrap_or_else(|_| Err(String::new())))
+    });
+    let read = |r: Result<String, String>| -> Result<Value, String> {
+        let text = r.map_err(gh_error)?;
+        serde_json::from_str(&text).map_err(|_| "GitHub CLI gave an answer Trellis could not read".to_string())
+    };
+    let (view, inline) = (read(view), read(inline));
+    let error = match (&view, &inline) {
+        (Err(e), _) => Some(e.clone()),
+        (Ok(_), Err(e)) => Some(format!("Comments on the diff could not be read: {e}")),
+        _ => None,
+    };
+    Conversation {
+        comments: parse_conversation(view.as_ref().unwrap_or(&Value::Null), inline.as_ref().unwrap_or(&Value::Null)),
+        error,
+    }
+}
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Created {
@@ -301,6 +440,29 @@ mod tests {
         assert_eq!(overall(&[run("IN_PROGRESS", ""), run("COMPLETED", "FAILURE")]), "fail");
         assert_eq!(overall(&[run("COMPLETED", "SKIPPED")]), "none");
         assert_eq!(overall(&[]), "none");
+    }
+
+    #[test]
+    fn a_conversation_reads_oldest_first() {
+        let view = json!({
+            "comments": [{ "author": { "login": "grace" }, "body": "Looks **good**", "createdAt": "2026-11-30T12:00:00Z", "url": "https://github.com/a/b/pull/7#issuecomment-1" }],
+            "reviews": [
+                { "author": { "login": "ann" }, "body": "", "state": "APPROVED", "submittedAt": "2026-11-30T13:00:00Z" },
+                { "author": { "login": "bob" }, "body": "", "state": "COMMENTED", "submittedAt": "2026-11-30T11:30:00Z" }
+            ]
+        });
+        let inline = json!([{
+            "id": 5, "user": { "login": "bob" }, "body": "Why?", "created_at": "2026-11-30T11:00:00Z",
+            "html_url": "javascript:alert(1)", "path": "src/a.rs", "line": 12,
+            "diff_hunk": "@@ -1,3 +1,9 @@\n a\n+b\n+c\n+d\n+e\n+f\n+g\n+h"
+        }, { "id": 6, "in_reply_to_id": 5, "user": null, "body": "Because", "created_at": "2026-11-30T11:10:00Z", "path": "src/a.rs", "line": null }]);
+        let c = parse_conversation(&view, &inline);
+        let kinds: Vec<(&str, &str)> = c.iter().map(|c| (c.kind, c.author.as_str())).collect();
+        assert_eq!(kinds, [("inline", "bob"), ("inline", "ghost"), ("comment", "grace"), ("review", "ann")], "a bare COMMENTED review is left out");
+        assert_eq!(c[0].hunk.as_deref(), Some("+c\n+d\n+e\n+f\n+g\n+h"), "the last lines of the diff");
+        assert_eq!((c[0].url.as_deref(), c[0].line, c[1].reply_to, c[1].line), (None, Some(12), Some(5), None), "only web links");
+        assert_eq!(c[3].state.as_deref(), Some("APPROVED"));
+        assert!(parse_conversation(&Value::Null, &Value::Null).is_empty());
     }
 
     #[test]

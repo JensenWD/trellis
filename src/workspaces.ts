@@ -4,7 +4,7 @@ import { createElement, useEffect, useSyncExternalStore } from 'react';
 import { core } from './api.ts';
 import { reveal } from './actions.ts';
 import { createPullRequest, prForRef } from './pulls.ts';
-import type { PullRequest, RefInfo, WorkspaceLoss, WorkspaceState, Worktree } from './types.ts';
+import type { Agent, AttentionBucket, PullRequest, Queued, RefInfo, WorkspaceLoss, WorkspaceState, Worktree } from './types.ts';
 import type { Ctx, MenuItem } from './ui.tsx';
 import { baseName } from './ui.tsx';
 
@@ -18,12 +18,56 @@ const MORE_TO_LOSE = 'The workspace changed since you confirmed: ';
 
 export const LIVENESS_LABEL: Record<string, string> = {
   live: 'Working',
+  waiting: 'Needs you',
   idle: 'Idle',
   stale: 'Stale',
-  done: 'Done',
+  done: 'Finished',
   failed: 'Failed',
   unknown: 'Unknown',
 };
+
+/** The attention queue, most urgent first. */
+export const ATTENTION_ORDER: AttentionBucket[] = ['needs-you', 'review', 'trouble', 'working', 'quiet', 'none'];
+
+/** Headings of the workspace list's groups. */
+export const ATTENTION_LABEL: Record<AttentionBucket, string> = {
+  'needs-you': 'Needs you',
+  review: 'Ready to review',
+  trouble: 'Failed or stale',
+  working: 'Working',
+  quiet: 'Finished',
+  none: 'No agent',
+};
+
+/** Whether the agent is still there (working, idle or waiting for input). */
+export const agentPresent = (agent: Agent | null | undefined) =>
+  agent?.liveness === 'live' || agent?.liveness === 'idle' || agent?.liveness === 'waiting';
+
+/** Whether the agent's session is over (finished, failed or crashed). */
+export const agentFinished = (agent: Agent | null | undefined) =>
+  agent?.liveness === 'done' || agent?.liveness === 'failed' || agent?.liveness === 'stale';
+
+/** Where a worktree stands in the attention queue: from its full reading,
+ *  else from the queue across repositories, else nowhere. */
+export function attentionOf(ctx: Ctx, path: string): AttentionBucket {
+  const ws = stateOf(ctx, path);
+  if (ws && !ws.pending) return ws.attention;
+  return ctx.queue.find((q) => q.path === path)?.attention ?? ws?.attention ?? 'none';
+}
+
+/** A queue entry in words, for a notification. */
+export function arrivalMessage(q: Queued): { title: string; detail: string } {
+  const where = baseName(q.path);
+  const who = q.agent ?? 'An agent';
+  const task = q.task && q.task !== 'Claude Code session' ? q.task : null;
+  const branch = q.branch ? ` on ${q.branch}` : '';
+  return q.attention === 'needs-you'
+    ? { title: `${who} is waiting for you in ${where}`, detail: `${task ? `${task}\n` : ''}Answer it where the agent runs.${branch ? ` Workspace${branch}.` : ''}` }
+    : {
+        title: `${where} is ready to review`,
+        detail: `${who} finished${task ? `: ${task}` : ''}.\nReview its changes in the Workspaces section, then merge, open a pull request or discard it.`,
+      };
+}
 
 export const STATUS_LABEL: Record<string, string> = {
   working: 'working',
@@ -141,15 +185,17 @@ export async function mergeWorkspace(ctx: Ctx, wt: Worktree) {
   const current = ctx.snap.branch;
   const ws = stateOf(ctx, wt.path);
   if (!current) {
-    ctx.toast('Check out the branch to merge into first', 'error');
+    ctx.toast({ title: `Can't merge workspace ${baseName(wt.path)}`, detail: 'HEAD is detached here. Check out the branch to merge into first.' }, 'error');
     return;
   }
   const what = wt.branch ?? wt.head?.slice(0, 7);
   if (!what) return;
   const notes: string[] = [];
   if (ws?.changed) notes.push(`Its ${plural(ws.changed, 'uncommitted file')} ${ws.changed === 1 ? 'is' : 'are'} not included: only commits are merged.`);
-  if (ws?.agent && (ws.agent.liveness === 'live' || ws.agent.liveness === 'idle'))
+  if (agentPresent(ws?.agent))
     notes.push('The agent is still there; anything it commits later is not included.');
+  const finished = agentFinished(ws?.agent) && !ws?.agent?.reviewed;
+  if (finished) notes.push('Its work leaves the review queue.');
   const ok = await ctx.ask({
     title: `Merge ${what} into ${current}?`,
     message: [`Merges the workspace's commits into ${current}. You can undo this.`, ...notes].join('\n\n'),
@@ -157,14 +203,22 @@ export async function mergeWorkspace(ctx: Ctx, wt: Worktree) {
   });
   if (!ok) return;
   // The full ref name, so a tag with the branch's name is never taken instead.
-  await ctx.op('merge', { ref: wt.branch ? `refs/heads/${wt.branch}` : wt.head });
+  const res = await ctx.op('merge', { ref: wt.branch ? `refs/heads/${wt.branch}` : wt.head });
+  // Merged: the agent's finished work has been dealt with.
+  if (res.ok && finished) await markReviewed(ctx, wt, true);
+}
+
+/** Takes a finished agent's work out of the review queue, or puts it back. */
+export async function markReviewed(ctx: Ctx, wt: Worktree, reviewed: boolean) {
+  const res = await ctx.op('workspaceReviewed', { path: wt.path, reviewed });
+  if (res.ok) void ctx.loadWorkspaces(true);
 }
 
 /** Pushes a workspace's branch from the workspace itself; returns the remote. */
 async function pushWorkspace(ctx: Ctx, wt: Worktree): Promise<string | null> {
   const { remotes } = ctx.snap;
   if (!remotes.length) {
-    ctx.toast('This repository has no remotes', 'error');
+    ctx.toast({ title: `Can't push ${wt.branch ?? 'the workspace'}: this repository has no remotes`, detail: 'Add one in the Remotes section first.' }, 'error');
     return null;
   }
   const ref = branchRef(ctx, wt);
@@ -187,7 +241,7 @@ async function pushWorkspace(ctx: Ctx, wt: Worktree): Promise<string | null> {
 export async function workspacePullRequest(ctx: Ctx, wt: Worktree) {
   const ref = branchRef(ctx, wt);
   if (!ref) {
-    ctx.toast('The workspace has no branch to open a pull request for', 'error');
+    ctx.toast({ title: `Can't open a pull request for ${baseName(wt.path)}`, detail: 'The workspace is not on a branch (its HEAD is detached).' }, 'error');
     return;
   }
   const pr = prForRef(ctx, ref);
@@ -203,14 +257,20 @@ export async function discardWorkspace(ctx: Ctx, wt: Worktree) {
   try {
     loss = await core<WorkspaceLoss>('workspaceLoss', { root: ctx.snap.repo.root, path: wt.path });
   } catch (e) {
-    ctx.toast((e as Error).message, 'error');
+    ctx.toast({ title: `Couldn't check what discarding ${name} would lose`, detail: (e as Error).message }, 'error');
     return;
   }
   if (loss.main || wt.current) {
-    ctx.toast(loss.main ? 'The main worktree cannot be discarded' : 'This workspace is open here. Open the repository from another worktree to discard it.', 'error');
+    ctx.toast(
+      {
+        title: `Can't discard ${name}`,
+        detail: loss.main ? 'It is the main worktree.' : 'It is open in this tab. Open the repository from another worktree to discard it.',
+      },
+      'error',
+    );
     return;
   }
-  const running = loss.agent?.liveness === 'live' || loss.agent?.liveness === 'idle';
+  const running = agentPresent(loss.agent);
   const lines: string[] = [];
   lines.push(
     loss.changed
@@ -271,8 +331,13 @@ export async function discardWorkspace(ctx: Ctx, wt: Worktree) {
     res = await ctx.op('workspaceDiscard', { ...params, agentRunning: true }, { quiet: true });
   }
   if (!res.ok) {
-    const error = res.error ?? 'Could not discard the workspace';
-    ctx.toast(error.startsWith(MORE_TO_LOSE) ? `${error} Nothing was discarded; look again before discarding.` : error, 'error');
+    const error = res.error ?? 'Unknown error';
+    ctx.toast(
+      error.startsWith(MORE_TO_LOSE)
+        ? { title: `Nothing was discarded: ${name} changed since you confirmed`, detail: `${error.slice(MORE_TO_LOSE.length)}\nLook again before discarding.` }
+        : { title: `Couldn't discard workspace ${name}`, detail: error },
+      'error',
+    );
     return;
   }
   if (wsPath(ctx.selected) === wt.path) ctx.select(null);
@@ -300,6 +365,13 @@ export function workspaceItems(ctx: Ctx, wt: Worktree): MenuItem[] {
       pr
         ? { label: `Show pull request #${pr.number}`, onClick: () => ctx.openPr(pr.number) }
         : { label: 'Create pull request…', onClick: () => void workspacePullRequest(ctx, wt) },
+    );
+  }
+  if (ws?.agent && !ws.agent.unreadable && (agentFinished(ws.agent) || ws.agent.reviewed)) {
+    items.push(
+      ws.agent.reviewed
+        ? { label: 'Put back in the review queue', onClick: () => void markReviewed(ctx, wt, false) }
+        : { label: 'Mark as reviewed', onClick: () => void markReviewed(ctx, wt, true) },
     );
   }
   if (ws?.agent?.session) items.push({ label: 'Copy session id', onClick: () => ctx.copy(ws.agent!.session!, 'Session id') });
