@@ -174,8 +174,10 @@ export function formatShortDate(seconds: number, now = Date.now()): string {
   if (!seconds) return '';
   const date = new Date(seconds * 1000);
   // The last week reads as an age; the full date is in the tooltip.
+  // `now` may be up to a minute old (see `useMinute`), so a commit made since
+  // then is a little in the future: that is still just now.
   const age = Math.floor(now / 1000) - seconds;
-  if (age >= 0 && age < 7 * 86400) {
+  if (age > -120 && age < 7 * 86400) {
     if (age < 60) return 'Just now';
     if (age < 3600) return `${Math.floor(age / 60)}m ago`;
     if (age < 86400) return `${Math.floor(age / 3600)}h ago`;

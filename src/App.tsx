@@ -285,9 +285,10 @@ export function App() {
   useEffect(
     () =>
       onFolderDrop((paths) => {
-        if (!document.querySelector('.overlay')) paths.slice(0, 4).forEach((p) => void openRepo(p));
+        // Nor before the last session's tabs are back, which would replace it.
+        if (booted && !document.querySelector('.overlay')) paths.slice(0, 4).forEach((p) => void openRepo(p));
       }),
-    [openRepo],
+    [openRepo, booted],
   );
 
   // Tab shortcuts: ⌘/Ctrl+T or O opens, ⌘/Ctrl+1…9 jumps, Ctrl+Tab cycles.
@@ -295,7 +296,8 @@ export function App() {
     const key = (e: KeyboardEvent) => {
       const list = tabsRef.current;
       const mod = e.metaKey || e.ctrlKey;
-      const letter = e.key.toLowerCase();
+      // Some synthetic key events (autofill) carry no key.
+      const letter = (e.key ?? '').toLowerCase();
       // Open: ⌘O on a Mac (where Ctrl+O belongs to text fields), Ctrl+O elsewhere.
       const open = letter === 'o' && !e.shiftKey && !e.altKey && (IS_MAC ? e.metaKey : e.ctrlKey);
       if ((mod && letter === 't') || open) {

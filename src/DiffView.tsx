@@ -264,7 +264,7 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
   // Each file starts at its top.
   useLayoutEffect(() => {
     if (body.current) body.current.scrollTop = 0;
-  }, [shown?.path, shown?.kind, shown?.sha]);
+  }, [shown?.path, shown?.kind, shown?.sha, shown?.root]);
   // Lines added and removed, when the whole diff is on screen.
   const stat = useMemo(() => {
     if (!parsed || parsed.binary || parsed.clipped || !parsed.hunks.length || !parsed.hunks.every((h) => h.complete)) return null;

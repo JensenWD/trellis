@@ -156,7 +156,6 @@ function BlameTag({ commit }: { commit: BlameCommit }) {
 
 function BlamePane({ path, rev }: { path: string; rev: string | null }) {
   const ctx = useApp();
-  useMinute(); // ages in the margin stay current
   const { snap } = ctx;
   const [blame, setBlame] = useState<Blame | null>(null);
   const [error, setError] = useState<string | null>(null);
