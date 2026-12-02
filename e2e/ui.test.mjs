@@ -53,6 +53,35 @@ Inline \`<!-- also kept -->\` and <!-- dropped --> a <span>span</span> shown bar
 
 <a href="javascript:alert(1)" onclick="window.__prXss=1">click</a>`;
 
+// A review comment as CodeRabbit writes them: Markdown inside HTML blocks.
+const CODERABBIT = `**Actionable comments posted: 1**
+
+<details>
+<summary>🧹 Nitpick comments (1)</summary><blockquote>
+
+<details>
+<summary>src/login.ts (1)</summary><blockquote>
+
+\`12-14\`: **Trim the name before saving.**
+
+Leading spaces end up in the record &amp; break lookups.
+
+</blockquote></details>
+
+</blockquote></details>
+
+<details open>
+<summary>📜 Review details</summary>
+
+<table><tr><th align="left">File</th><th>Change</th></tr>
+<tr><td><code>src/login.ts</code></td><td>Adds <b>trim</b> &lt;here&gt; and <a href="https://example.com/rule">a rule</a></td></tr></table>
+
+</details>
+
+<sub>Reply <kbd>@coderabbitai</kbd> to <a href="javascript:alert(1)" onclick="window.__crXss=1">chat</a>.</sub> <script>window.__crXss=2</script>
+
+<!-- This is an auto-generated comment by CodeRabbit -->`;
+
 export default async function ({ page, port, work, check, ghState }) {
   // ---- a branch and its remote copy on the same commit: one badge -----------------
   const loginSha = git(work, 'rev-parse', 'feature/login').trim();
@@ -79,7 +108,10 @@ export default async function ({ page, port, work, check, ghState }) {
       ],
       conversation: {
         7: {
-          comments: [{ author: { login: 'ann' }, body: 'Nice, **ship it**. <img src=x onerror="window.__cXss=1">', createdAt: '2026-11-30T12:00:00Z', url: 'https://github.com/acme/widgets/pull/7#issuecomment-1' }],
+          comments: [
+            { author: { login: 'ann' }, body: 'Nice, **ship it**. <img src=x onerror="window.__cXss=1">', createdAt: '2026-11-30T12:00:00Z', url: 'https://github.com/acme/widgets/pull/7#issuecomment-1' },
+            { author: { login: 'coderabbitai' }, body: CODERABBIT, createdAt: '2026-11-30T12:05:00Z', url: 'https://github.com/acme/widgets/pull/7#issuecomment-2' },
+          ],
           reviews: [
             { author: { login: 'bob' }, body: 'One thing to fix.', state: 'CHANGES_REQUESTED', submittedAt: '2026-11-30T11:00:00Z' },
             { author: { login: 'bob' }, body: '', state: 'COMMENTED', submittedAt: '2026-11-30T11:00:01Z' },
@@ -169,14 +201,16 @@ export default async function ({ page, port, work, check, ghState }) {
   check(!/mono|Menlo|Consolas/i.test(await pr.locator('table td').first().evaluate((td) => getComputedStyle(td).fontFamily)), "a table in text isn't styled as a diff");
   check((await pr.locator('.md-image').textContent()) === 'the form', 'a picture is a link to it, never fetched');
   check((await pr.locator('img').count()) === 0, 'no image element');
-  check((await pr.textContent()).includes('<a href="javascript:alert(1)" onclick="window.__prXss=1">click</a>'), 'raw links shown as text');
+  check((await pr.textContent()).includes('click') && (await pr.locator('.md-link:text-is("click")').count()) === 0, 'a javascript: link shows its text, not a link');
+  check((await pr.locator('a[href], [onclick]').count()) === 0, 'no address or handler from the text reaches the page');
+  check((await pr.locator('details.md-details summary').textContent()) === 'Screenshot', 'details in a description fold');
   check(!(await page.evaluate(() => window.__prXss)), 'and never run');
   // The pull request takes the detail panel's room.
   check((await page.locator(`.app:not([hidden]) .main.wide`).count()) === 1 && (await page.locator('.app:not([hidden]) .main > .detail').count()) === 0, 'no detail panel while a pull request is shown');
   // Its conversation: comments, reviews and threads on the diff, oldest first.
-  await page.waitForSelector('.pr-conversation h3:has-text("4 comments")');
+  await page.waitForSelector('.pr-conversation h3:has-text("5 comments")');
   const kinds = await page.locator('.pr-conversation > .pr-comment, .pr-conversation > .pr-thread').evaluateAll((els) => els.map((e) => e.className.split(' ')[0]));
-  check(JSON.stringify(kinds) === JSON.stringify(['pr-thread', 'pr-comment', 'pr-comment']), 'a thread, a review, a comment, oldest first', kinds);
+  check(JSON.stringify(kinds) === JSON.stringify(['pr-thread', 'pr-comment', 'pr-comment', 'pr-comment']), 'a thread, a review, comments, oldest first', kinds);
   const thread = page.locator('.pr-thread');
   check((await thread.locator('.pr-thread-where').textContent()).includes('src/login.ts:12'), 'the thread says where');
   check((await thread.locator('.pr-thread-hunk .add').textContent()) === '+const name = input;', 'with the diff it is on');
@@ -185,6 +219,32 @@ export default async function ({ page, port, work, check, ghState }) {
   check((await page.locator('.pr-comment.review-changes_requested .pr-comment-verdict').textContent()) === 'requested changes', 'a review says what it decided');
   check((await page.locator('.pr-comment-comment strong:has-text("ship it")').count()) === 1, 'a comment');
   check(!(await page.evaluate(() => window.__cXss)) && (await page.locator('.pr-conversation img').count()) === 0, 'markup in comments never runs');
+
+  // CodeRabbit's HTML: folded sections, quotes, a table, bold, code, links.
+  const rabbit = page.locator('.pr-comment:has(.pr-comment-head strong:text-is("coderabbitai")) .pr-comment-body');
+  const said = await rabbit.textContent();
+  check(!/<\/?(details|summary|blockquote|table|td|b|code|sub|kbd)\b/.test(said), 'no HTML tags shown as text', said);
+  check((await rabbit.locator('strong').first().textContent()) === 'Actionable comments posted: 1', 'Markdown around the HTML');
+  const summaries = await rabbit.locator('summary').allTextContents();
+  check(JSON.stringify(summaries) === JSON.stringify(['🧹 Nitpick comments (1)', 'src/login.ts (1)', '📜 Review details']), 'every <details> folds under its summary', summaries);
+  check((await rabbit.locator('details details').count()) === 1, 'nested as written');
+  check((await rabbit.locator('> details').first().getAttribute('open')) === null && (await rabbit.locator('> details').nth(1).getAttribute('open')) !== null, 'closed unless written open');
+  const nit = rabbit.locator('details details blockquote');
+  check((await nit.locator('code').textContent()) === '12-14' && (await nit.locator('strong').textContent()) === 'Trim the name before saving.', 'Markdown inside the HTML', await nit.innerHTML());
+  check((await nit.textContent()).includes('in the record & break lookups'), 'character references read');
+  await rabbit.locator('summary:text-is("🧹 Nitpick comments (1)")').click();
+  check((await rabbit.locator('> details').first().getAttribute('open')) !== null, 'a summary opens its section');
+  const table = rabbit.locator('table');
+  check((await table.locator('th').count()) === 2 && (await table.locator('th').first().getAttribute('style'))?.includes('left'), 'an HTML table, aligned');
+  check((await table.locator('td code').textContent()) === 'src/login.ts' && (await table.locator('td strong').textContent()) === 'trim', 'code and bold in its cells');
+  check((await table.locator('td').nth(1).textContent()).includes('<here>'), 'escaped brackets as brackets');
+  await table.locator('.md-link:text-is("a rule")').click();
+  check((await page.evaluate(() => window.__opened)).includes('https://example.com/rule'), 'an HTML link opens outside the app');
+  check((await rabbit.locator('sub kbd').textContent()) === '@coderabbitai', 'small print and keys');
+  check(said.includes('chat') && (await rabbit.locator('.md-link:text-is("chat")').count()) === 0, 'a javascript: link is only its text');
+  check(said.includes('<script>window.__crXss=2</script>') && (await page.locator('.pr-conversation script').count()) === 0, 'a script is text');
+  check(!said.includes('auto-generated'), 'comments left out');
+  check(!(await page.evaluate(() => window.__crXss)) && (await rabbit.locator('[onclick], a[href]').count()) === 0, 'and nothing in it runs');
   await page.click('button[aria-label="Close pull request"]');
   check((await page.locator('.app:not([hidden]) .main > .detail').count()) === 1, 'the detail panel comes back');
 

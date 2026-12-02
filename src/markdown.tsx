@@ -1,9 +1,12 @@
-// Rich text for commit messages and pull request descriptions: a small
-// Markdown reader that builds React elements and nothing else. The text is
-// untrusted (anyone can write a commit or a pull request), so:
-//   * nothing is ever handed to the browser as HTML: raw HTML shows as text
-//     (a few harmless layout tags such as <details> and <br> are dropped or
-//     kept as line breaks, never interpreted);
+// Rich text for commit messages, pull request descriptions and comments: a
+// small Markdown reader that builds React elements and nothing else. The
+// text is untrusted (anyone can write a commit or a pull request), so:
+//   * nothing is ever handed to the browser as HTML. In pull request text,
+//     the HTML GitHub shows (bots such as CodeRabbit write a lot of it:
+//     <details>, <blockquote>, <b>, <table>, <a href>) is read into a tree
+//     and rebuilt as React elements from a short list of tags, with no
+//     attributes but a checked link address, an alignment, `open` and a
+//     list's start. Any other tag shows as text; nothing in it is run;
 //   * links are followed only for http(s) and open in the default browser,
 //     never in the app's own window; images are never fetched (they show as
 //     a link to the picture);
@@ -11,9 +14,10 @@
 //
 // Two flavours. `commit` reads commit messages the way people write them:
 // hard line breaks and indentation are kept, no indented code blocks or
-// underlined headings, and `snake_case_names` stay as they are. `full` is
-// GitHub's flavour for pull request descriptions: headings, lists with
-// checkboxes, quotes, fenced and indented code, tables and rules.
+// underlined headings, no HTML, and `snake_case_names` stay as they are.
+// `full` is GitHub's flavour for pull request text: headings, lists with
+// checkboxes, quotes, fenced and indented code, tables, rules, character
+// references (`&lt;`) and HTML.
 import { Fragment, useMemo } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { Image } from 'lucide-react';
@@ -274,11 +278,72 @@ const WORD = /[\p{L}\p{N}]/u;
  *  and `2 * 3` stay as written. */
 const OPENS_AFTER = /[\s([{"'*_~>-]/;
 const CLOSES_BEFORE = /[\s.,;:!?)\]}"'*_~-]/;
-/** Layout tags dropped without a trace (their text stays); `<br>` becomes a line break.
+/** Tags dropped without a trace (their text stays): ones that only wrap, and
+ *  block tags past the nesting Trellis reads. `<br>` becomes a line break.
  *  In pull request text only, and in lower case only: a commit message's `<span>` is a
  *  word about a tag, and `Vec<Span>` is not a tag at all. */
-const DROPPED_TAG = /^<\/?(?:details|summary|p|div|span|sub|sup|kbd|ins|small|center|picture|source)(?:\s[^<>]*)?\/?>/;
+const DROPPED_TAG = /^<\/?(?:details|summary|p|div|span|font|center|picture|source|section|article|figure|figcaption)(?:\s[^<>]*)?\/?>/;
 const BREAK_TAG = /^<br\s*\/?>/;
+/** Inline HTML tags shown as what they mean, their content read as Markdown
+ *  (`code` as text). Lower case only, as above. */
+const INLINE_NAMES = 'b|strong|i|em|cite|var|dfn|code|tt|samp|a|sub|sup|kbd|s|del|strike|ins|u|small|mark|abbr|q';
+const INLINE_TAG = new RegExp(`^<(${INLINE_NAMES})(?=[\\s/>])([^<>]*)>`);
+const STRAY_CLOSE = new RegExp(`^</(?:${INLINE_NAMES})\\s*>`);
+const INLINE_ELEMENT: Record<string, string> = { b: 'strong', i: 'em', cite: 'em', var: 'em', dfn: 'em', s: 'del', strike: 'del', tt: 'code', samp: 'code' };
+/** `&lt;`, `&#60;`, `&#x3C;`: characters written as references. */
+const ENTITY = /^&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,31}));/;
+const NAMED: Record<string, string> = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', ensp: '\u2002', emsp: '\u2003', thinsp: '\u2009',
+  copy: '©', reg: '®', trade: '™', hellip: '…', mdash: '—', ndash: '–', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”',
+  laquo: '«', raquo: '»', bull: '•', middot: '·', times: '×', divide: '÷', deg: '°', plusmn: '±', para: '¶', sect: '§',
+  larr: '←', rarr: '→', uarr: '↑', darr: '↓', harr: '↔', lArr: '⇐', rArr: '⇒', check: '✓', cross: '✗', star: '☆',
+  ne: '≠', le: '≤', ge: '≥', infin: '∞', minus: '−', zwj: '\u200d', zwnj: '\u200c', shy: '\u00ad', euro: '€', pound: '£', yen: '¥', cent: '¢',
+};
+
+/** The character a reference stands for, or null for a name Trellis doesn't know. */
+function entity(m: RegExpExecArray): string | null {
+  if (m[3] !== undefined) return NAMED[m[3]] ?? null;
+  const code = m[1] !== undefined ? parseInt(m[1], 10) : parseInt(m[2], 16);
+  // Nothing, a lone surrogate or past Unicode is the replacement character, as browsers do.
+  return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? '\ufffd' : String.fromCodePoint(code);
+}
+
+/** HTML text as characters: tags gone, references read. */
+function htmlText(s: string): string {
+  let out = '';
+  let i = 0;
+  const text = s.replace(/<[^<>]*>/g, '');
+  while (i < text.length) {
+    const m = text[i] === '&' ? ENTITY.exec(text.slice(i, i + 40)) : null;
+    const c = m && entity(m);
+    if (m && c !== null) {
+      out += c;
+      i += m[0].length;
+    } else out += text[i++];
+  }
+  return out;
+}
+
+/** One attribute's value in a tag's attribute text, or null. */
+function attr(attrs: string, name: string): string | null {
+  const m = new RegExp(`(?:^|\\s)${name}(?:\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+)))?(?=\\s|/|$)`, 'i').exec(attrs);
+  if (!m) return null;
+  return htmlText(m[1] ?? m[2] ?? m[3] ?? '');
+}
+
+/** Where `<tag …>` opened just before `from` closes: the start and end of
+ *  its `</tag>`, counting the same tag opened again inside it. */
+function closingTag(text: string, tag: string, from: number): [number, number] | null {
+  const re = new RegExp(`<(/?)${tag}(?=[\\s/>])[^<>]*>`, 'g');
+  re.lastIndex = from;
+  let depth = 1;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    if (!m[1]) depth++;
+    else if (--depth === 0) return [m.index, m.index + m[0].length];
+  }
+  return null;
+}
 
 /** A link to a web page. It has no handler of its own: the `Markdown`
  *  around it opens `data-href` in the browser (never in the app's window). */
@@ -289,6 +354,19 @@ function link(url: string, label: ReactNode, key: string, image = false): ReactN
       {label}
     </a>
   );
+}
+
+/** An inline HTML element, rebuilt: `<b>` as bold, `<a href>` as a link when
+ *  the address is a web page's, `<code>` as code (its text as it is). */
+function inlineElement(tag: string, attrs: string, inner: string, key: string, sub: (s: string) => ReactNode[]): ReactNode {
+  if (tag === 'code' || tag === 'tt' || tag === 'samp') return <code key={key}>{htmlText(inner)}</code>;
+  if (tag === 'a') {
+    const href = attr(attrs, 'href');
+    const label = sub(inner);
+    return href && SAFE_URL.test(href) ? link(href, label, key) : <Fragment key={key}>{label}</Fragment>;
+  }
+  const Element = (INLINE_ELEMENT[tag] ?? tag) as 'span';
+  return <Element key={key}>{sub(inner)}</Element>;
 }
 
 /** Inline Markdown in `text` as React nodes. */
@@ -374,7 +452,28 @@ function inline(text: string, flavour: Flavour, key = 'i', depth = 0): ReactNode
         i += m[0].length;
         continue;
       }
-      if (flavour === 'full' && (m = DROPPED_TAG.exec(r))) {
+      if (flavour === 'full' && (m = INLINE_TAG.exec(r))) {
+        const close = closingTag(text, m[1], i + m[0].length);
+        // Without its closing tag, the tag is dropped and its text kept.
+        if (close) {
+          const inner = text.slice(i + m[0].length, close[0]);
+          push(inlineElement(m[1], m[2], inner, k(), sub));
+          i = close[1];
+          continue;
+        }
+        i += m[0].length;
+        continue;
+      }
+      // A closing tag left over (its opening one was in another paragraph) goes too.
+      if (flavour === 'full' && (m = DROPPED_TAG.exec(r) ?? STRAY_CLOSE.exec(r))) {
+        i += m[0].length;
+        continue;
+      }
+    }
+    if (c === '&' && flavour === 'full' && (m = ENTITY.exec(text.slice(i, i + 40)))) {
+      const character = entity(m);
+      if (character !== null) {
+        plain += character;
         i += m[0].length;
         continue;
       }
@@ -572,6 +671,320 @@ function withoutComments(source: string): string {
   return out.join('\n');
 }
 
+// ---- HTML blocks (pull request text) ---------------------------------------------------
+
+type Align = 'left' | 'right' | 'center' | null;
+interface HtmlElement {
+  t: 'el';
+  tag: string;
+  align: Align;
+  open: boolean;
+  start: number | null;
+  children: HtmlNode[];
+}
+type HtmlNode = { t: 'md'; text: string } | { t: 'pre'; text: string } | HtmlElement;
+
+/** Tags that are or hold blocks. The text between them is read as Markdown. */
+const BLOCK_TAG =
+  /^<(\/?)(details|summary|blockquote|div|center|p|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|dl|dt|dd|h[1-6]|pre|hr|picture|section|article|figure|figcaption)(?=[\s/>])([^<>]*)>/;
+/** Deeper than this, block tags are dropped and what they hold is shown flat. */
+const MAX_HTML_DEPTH = 24;
+
+/** Whether opening `tag` first closes `open`, as HTML does: a list item the
+ *  next item, a cell the next cell or row, a paragraph any block. */
+function closes(open: string, tag: string): boolean {
+  if (open === 'p') return true;
+  if (open === 'li') return tag === 'li';
+  if (open === 'dt' || open === 'dd') return tag === 'dt' || tag === 'dd';
+  if (open === 'td' || open === 'th') return tag === 'td' || tag === 'th' || tag === 'tr';
+  if (open === 'tr') return tag === 'tr' || tag === 'thead' || tag === 'tbody' || tag === 'tfoot';
+  if (open === 'thead' || open === 'tbody' || open === 'tfoot') return tag === 'thead' || tag === 'tbody' || tag === 'tfoot';
+  return false;
+}
+
+const alignOf = (attrs: string): Align => {
+  const a = attr(attrs, 'align')?.toLowerCase();
+  return a === 'left' || a === 'right' || a === 'center' ? a : null;
+};
+
+/** Pull request text as a tree of its block HTML tags, with the Markdown
+ *  between them as text. Code (fenced, indented after a blank line, inline)
+ *  is copied as it is; `<pre>` holds text, not Markdown. A tag closes the
+ *  nearest open one of its name (and what is open inside it); a closing tag
+ *  with nothing to close is dropped, and what is left open at the end ends there. */
+function htmlTree(source: string): HtmlNode[] {
+  const root: HtmlElement = { t: 'el', tag: '', align: null, open: false, start: null, children: [] };
+  const stack: HtmlElement[] = [root];
+  const top = () => stack[stack.length - 1];
+  let md = '';
+  const flush = () => {
+    if (md) top().children.push({ t: 'md', text: md });
+    md = '';
+  };
+  let i = 0;
+  let atStart = true;
+  let lastBlank = true;
+  while (i < source.length) {
+    const nl = source.indexOf('\n', i);
+    const lineEnd = nl < 0 ? source.length : nl;
+    if (atStart) {
+      const line = source.slice(i, lineEnd);
+      const opened = fenceOf(line);
+      if (opened) {
+        // To the end of the line closing the fence.
+        let j = lineEnd + 1;
+        while (j < source.length) {
+          const e = source.indexOf('\n', j);
+          const close = source.slice(j, e < 0 ? source.length : e).trim();
+          j = e < 0 ? source.length : e + 1;
+          if (close.startsWith(opened.fence) && /^([`~])\1*$/.test(close)) break;
+        }
+        md += source.slice(i, j);
+        i = j;
+        lastBlank = false;
+        continue;
+      }
+      if (lastBlank && !blank(line) && indentOf(line) >= 4) {
+        md += source.slice(i, lineEnd + 1);
+        i = lineEnd + 1;
+        lastBlank = false;
+        continue;
+      }
+      lastBlank = blank(line);
+    }
+    let j = i;
+    let jumped = false;
+    while (j < lineEnd) {
+      const c = source[j];
+      if (c === '`') {
+        let run = 1;
+        while (source[j + run] === '`') run++;
+        const close = source.indexOf('`'.repeat(run), j + run);
+        const end = close < 0 || close >= lineEnd ? j + run : close + run;
+        md += source.slice(j, end);
+        j = end;
+        continue;
+      }
+      if (c === '\\' && source[j + 1] === '<') {
+        md += '\\<';
+        j += 2;
+        continue;
+      }
+      const m = c === '<' ? BLOCK_TAG.exec(source.slice(j, Math.min(lineEnd, j + 1024))) : null;
+      if (!m) {
+        md += c;
+        j++;
+        continue;
+      }
+      const [whole, closing, tag, attrs] = m;
+      j += whole.length;
+      if (stack.length > MAX_HTML_DEPTH) continue;
+      flush();
+      if (closing) {
+        const at = stack.map((e) => e.tag).lastIndexOf(tag);
+        if (at > 0) stack.length = at;
+        continue;
+      }
+      while (stack.length > 1 && closes(top().tag, tag)) stack.pop();
+      if (tag === 'pre') {
+        // Its text, to `</pre>`, wherever that is.
+        const end = /<\/pre\s*>/g;
+        end.lastIndex = j;
+        const found = end.exec(source);
+        const raw = source.slice(j, found ? found.index : source.length);
+        top().children.push({ t: 'pre', text: htmlText(raw).replace(/^\n/, '').replace(/\n$/, '') });
+        i = found ? found.index + found[0].length : source.length;
+        atStart = false;
+        jumped = true;
+        break;
+      }
+      const start = tag === 'ol' ? parseInt(attr(attrs, 'start') ?? '', 10) : NaN;
+      const el: HtmlElement = {
+        t: 'el',
+        tag,
+        align: tag === 'center' ? 'center' : alignOf(attrs),
+        open: tag === 'details' && attr(attrs, 'open') !== null,
+        start: Number.isFinite(start) && start >= 0 && start < 1e9 ? start : null,
+        children: [],
+      };
+      top().children.push(el);
+      if (tag !== 'hr') stack.push(el);
+    }
+    if (jumped) continue;
+    if (nl >= 0) md += '\n';
+    i = lineEnd + 1;
+    atStart = true;
+  }
+  flush();
+  return root.children;
+}
+
+const TABLE_PARTS = new Set(['thead', 'tbody', 'tfoot']);
+
+/** HTML nodes as React nodes. `flow`: what an item, a cell or a summary
+ *  holds; a single paragraph of it shows as its text, without paragraph spacing. */
+function renderHtml(nodes: HtmlNode[], key: string, flow = false): ReactNode[] {
+  return nodes.map((node, n) => {
+    const k = `${key}-${n}`;
+    if (node.t === 'md') {
+      const blocks = parseBlocks(node.text.split('\n'), 'full');
+      return flow && blocks.length === 1 && blocks[0].t === 'p' ? (
+        <Fragment key={k}>{inline(blocks[0].text, 'full', k)}</Fragment>
+      ) : (
+        <Fragment key={k}>{renderBlocks(blocks, 'full', k)}</Fragment>
+      );
+    }
+    if (node.t === 'pre') {
+      return (
+        <pre key={k} className="md-code">
+          <code>{node.text}</code>
+        </pre>
+      );
+    }
+    return renderElement(node, k);
+  });
+}
+
+/** Only the elements among `nodes`: where text has no place (a table, a row, a list). */
+const elementsOf = (nodes: HtmlNode[]) => nodes.filter((c): c is HtmlElement => c.t === 'el');
+/** Text among elements where it has no place of its own is kept, in one. */
+const strayText = (nodes: HtmlNode[]) => nodes.filter((c) => c.t !== 'el' && (c.t === 'pre' || !blank(c.text)));
+
+function renderElement(el: HtmlElement, k: string): ReactNode {
+  const style = el.align ? { textAlign: el.align } : undefined;
+  const { tag, children } = el;
+  switch (tag) {
+    case 'details':
+      return (
+        <details key={k} className="md-details" open={el.open || undefined}>
+          {renderHtml(children, k)}
+        </details>
+      );
+    case 'summary':
+      return (
+        <summary key={k} className="md-summary">
+          {renderHtml(children, k, true)}
+        </summary>
+      );
+    case 'blockquote':
+      return <blockquote key={k}>{renderHtml(children, k)}</blockquote>;
+    case 'p':
+      return (
+        <div key={k} className="md-p" style={style}>
+          {renderHtml(children, k, true)}
+        </div>
+      );
+    case 'hr':
+      return <hr key={k} />;
+    case 'ul':
+    case 'ol': {
+      const items = children.map((c, n) =>
+        c.t === 'el' && c.tag === 'li' ? renderElement(c, `${k}-${n}`) : c.t === 'md' && blank(c.text) ? null : <li key={`${k}-${n}`}>{renderHtml([c], `${k}-${n}`, true)}</li>,
+      );
+      return tag === 'ol' ? (
+        <ol key={k} start={el.start ?? undefined}>
+          {items}
+        </ol>
+      ) : (
+        <ul key={k}>{items}</ul>
+      );
+    }
+    case 'li':
+    case 'dt':
+    case 'dd': {
+      const Item = tag as 'li';
+      return <Item key={k}>{renderHtml(children, k, true)}</Item>;
+    }
+    case 'dl':
+      return (
+        <dl key={k} className="md-dl">
+          {renderHtml(elementsOf(children), k)}
+        </dl>
+      );
+    case 'table': {
+      // Rows straight in the table go in a body of their own, as browsers put them.
+      const parts: ReactNode[] = [];
+      let rows: HtmlElement[] = [];
+      const body = () => {
+        if (rows.length) parts.push(<tbody key={`${k}-b${parts.length}`}>{rows.map((r, n) => renderRow(r, `${k}-b${parts.length}-${n}`))}</tbody>);
+        rows = [];
+      };
+      for (const c of elementsOf(children)) {
+        if (TABLE_PARTS.has(c.tag)) {
+          body();
+          const Part = c.tag as 'tbody';
+          parts.push(<Part key={`${k}-p${parts.length}`}>{elementsOf(c.children).map((r, n) => renderRow(r, `${k}-p${parts.length}-${n}`))}</Part>);
+        } else rows.push(c);
+      }
+      body();
+      return (
+        <Fragment key={k}>
+          {renderHtml(strayText(children), `${k}-text`)}
+          <div className="md-table">
+            <table>{parts}</table>
+          </div>
+        </Fragment>
+      );
+    }
+    case 'thead':
+    case 'tbody':
+    case 'tfoot':
+    case 'tr':
+      // Outside a table: what they hold, as blocks.
+      return <div key={k}>{renderHtml(children, k)}</div>;
+    case 'td':
+    case 'th':
+      return (
+        <div key={k} style={style}>
+          {renderHtml(children, k, true)}
+        </div>
+      );
+    default: {
+      if (/^h[1-6]$/.test(tag)) {
+        const level = Number(tag[1]);
+        const H = `h${Math.min(6, level + 2)}` as 'h3';
+        return (
+          <H key={k} className={`md-h md-h${level}`} style={style}>
+            {renderHtml(children, k, true)}
+          </H>
+        );
+      }
+      // div, center, picture, section, article, figure, figcaption.
+      return (
+        <div key={k} style={style}>
+          {renderHtml(children, k)}
+        </div>
+      );
+    }
+  }
+}
+
+/** A table row: its cells; anything else in it, in a cell of its own. */
+function renderRow(row: HtmlElement, k: string): ReactNode {
+  if (row.tag !== 'tr') {
+    return (
+      <tr key={k}>
+        <td>{renderElement(row, k)}</td>
+      </tr>
+    );
+  }
+  return (
+    <tr key={k}>
+      {row.children.map((c, n) => {
+        if (c.t === 'el' && (c.tag === 'td' || c.tag === 'th')) {
+          const Cell = c.tag as 'td';
+          return (
+            <Cell key={`${k}-${n}`} style={c.align ? { textAlign: c.align } : undefined}>
+              {renderHtml(c.children, `${k}-${n}`, true)}
+            </Cell>
+          );
+        }
+        return c.t === 'md' && blank(c.text) ? null : <td key={`${k}-${n}`}>{renderHtml([c], `${k}-${n}`, true)}</td>;
+      })}
+    </tr>
+  );
+}
+
 /** `text` as rich text. Links open in the default browser. */
 export function Markdown({ text, flavour, className }: { text: string; flavour: Flavour; className?: string }) {
   const ctx = useApp();
@@ -580,6 +993,8 @@ export function Markdown({ text, flavour, className }: { text: string; flavour: 
     // HTML comments (pull request templates are full of them) are left out.
     const source = flavour === 'full' ? withoutComments(unix) : unix;
     if (source.length > MAX_TEXT) return [<p key="plain">{source}</p>];
+    // Pull request text: its HTML blocks, with Markdown in and around them.
+    if (flavour === 'full') return renderHtml(htmlTree(source), 'b');
     return renderBlocks(parseBlocks(source.split('\n'), flavour), flavour, 'b');
   }, [text, flavour]);
   // Links are opened from here, by the address they carry.

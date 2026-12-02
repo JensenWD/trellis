@@ -1353,6 +1353,72 @@ button.side-group:hover {
   gap: 4px;
 }
 
+/* HTML in pull request text (bots like CodeRabbit write a lot of it). */
+.markdown .md-p {
+  margin: 0 0 0.7em;
+  white-space: pre-line;
+}
+
+.markdown .md-details {
+  margin: 0 0 0.7em;
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.markdown .md-details[open] {
+  padding-bottom: 8px;
+}
+
+.markdown .md-summary {
+  margin: 0 -10px;
+  padding: 4px 10px;
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: pre-line;
+}
+
+.markdown .md-details[open] > .md-summary {
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.markdown .md-details > blockquote {
+  padding-left: 0;
+  border-left: none;
+  color: inherit;
+}
+
+.markdown kbd {
+  padding: 0.05em 0.4em;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 0.85em;
+}
+
+.markdown mark {
+  padding: 0 0.15em;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+  color: inherit;
+}
+
+.markdown sub,
+.markdown sup {
+  font-size: 0.8em;
+}
+
+.markdown .md-dl dt {
+  font-weight: 600;
+}
+
+.markdown .md-dl dd {
+  margin: 0 0 0.4em 1.2em;
+}
+
 .meta {
   display: grid;
   grid-template-columns: auto 1fr;
