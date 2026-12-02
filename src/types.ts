@@ -297,7 +297,7 @@ export type FileTab = 'history' | 'blame';
 /** What covers the graph: a diff, a conflicted file being resolved, or a
  *  file's history / blame (`rev` null: from HEAD, or the working copy). */
 export type Overlay =
-  | { kind: 'diff'; spec: DiffSpec }
+  | { kind: 'diff'; spec: DiffSpec; siblings?: DiffSpec[] }
   | { kind: 'conflict'; path: string }
   | { kind: 'file'; path: string; rev: string | null; tab: FileTab }
   | { kind: 'pr'; number: number };

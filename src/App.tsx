@@ -2,11 +2,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { FolderGit2, FolderOpen, Plus, X } from 'lucide-react';
-import { attentionRoots, core, inTauri, initialRepo, onAttention, pickDirectory } from './api.ts';
+import { attentionRoots, core, inTauri, initialRepo, onAttention, onFolderDrop, pickDirectory } from './api.ts';
 import { RepoView } from './RepoView.tsx';
 import type { Shell } from './RepoView.tsx';
 import type { Queued, RepoInfo } from './types.ts';
-import { AttentionBadge, arrivalMessage } from './workspaces.ts';
+import { AttentionBadge, arrivalMessage, attentionWords } from './workspaces.ts';
 import { ContextMenu, Dialog, Toasts, Tooltips, baseName, readJson, writeJson } from './ui.tsx';
 import type { Answers, AskConfig, MenuItem, Toast, ToastMessage } from './ui.tsx';
 
@@ -19,6 +19,9 @@ const DRAG_THRESHOLD = 4;
 /** How often the attention queue is read where the app shell can't (a browser). */
 const ATTENTION_EVERY = 10_000;
 const NO_QUEUE: Queued[] = [];
+/** With no repository open, this many recent ones have their agents read. */
+const RECENT_WATCHED = 8;
+const MOD_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 
 /** A reading of the attention queue. The core decides what arrived and how
  *  many count on the badge, for the app shell and this page alike. */
@@ -276,12 +279,15 @@ export function App() {
     writeJson(TABS_KEY, { paths: tabs.map((t) => t.path), active: tabs.find((t) => t.id === activeId)?.path ?? null });
   }, [booted, tabs, activeId]);
 
-  // Tab shortcuts: ⌘/Ctrl+T opens, ⌘/Ctrl+1…9 jumps, Ctrl+Tab cycles.
+  // A folder dropped on the window opens in a tab (the desktop app only).
+  useEffect(() => onFolderDrop((paths) => paths.slice(0, 4).forEach((p) => void openRepo(p))), [openRepo]);
+
+  // Tab shortcuts: ⌘/Ctrl+T or O opens, ⌘/Ctrl+1…9 jumps, Ctrl+Tab cycles.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const list = tabsRef.current;
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === 't') {
+      if (mod && !e.shiftKey && !e.altKey && ['t', 'o'].includes(e.key.toLowerCase())) {
         e.preventDefault();
         void chooseRepo();
       } else if (mod && /^[1-9]$/.test(e.key)) {
@@ -312,7 +318,11 @@ export function App() {
   // Each repository's entries, kept as the same array while they don't
   // change, so a change in one repository re-renders only its tab.
   const [queueByRoot, setQueueByRoot] = useState<Map<string, Queued[]>>(new Map());
-  const roots = useMemo(() => [...new Set(tabs.map((t) => t.path))], [tabs]);
+  // With nothing open, the welcome screen shows the recent repositories' agents.
+  const roots = useMemo(
+    () => (tabs.length ? [...new Set(tabs.map((t) => t.path))] : recent.slice(0, RECENT_WATCHED)),
+    [tabs, recent],
+  );
   const rootsKey = roots.join('\n');
   const seen = useRef<unknown>(undefined);
   const reading = useCallback(
@@ -608,11 +618,14 @@ export function App() {
         {booted && tabs.length === 0 && (
           <div className="welcome">
             <div className="welcome-card">
-              <h1>Trellis</h1>
-              <p>A fast visual Git client. Open a repository to see its history.</p>
-              <button className="btn primary" onClick={() => void chooseRepo()}>
-                <FolderOpen size={15} /> Open repository…
-              </button>
+              <div className="welcome-start">
+                <h1>Trellis</h1>
+                <p>See your history, and what your agents are waiting on.</p>
+                <button className="btn primary" onClick={() => void chooseRepo()}>
+                  <FolderOpen size={15} /> Open repository… <kbd>{MOD_KEY}O</kbd>
+                </button>
+                {inTauri && <p className="welcome-drop">Or drop a folder anywhere in this window.</p>}
+              </div>
               {recent.length > 0 && (
                 <div className="recent">
                   <h2>Recent</h2>
@@ -620,6 +633,14 @@ export function App() {
                     <button key={p} className="recent-item" onClick={() => void openRepo(p)}>
                       <strong>{aliasOf(aliases, p) ?? baseName(p)}</strong>
                       <span>{p}</span>
+                      {/* The most pressing group only. */}
+                      {attentionWords(queueByRoot.get(p) ?? NO_QUEUE)
+                        .slice(0, 1)
+                        .map((b) => (
+                        <em key={b.bucket} className={`chip recent-attn ${b.bucket}`}>
+                          {b.text}
+                        </em>
+                      ))}
                     </button>
                   ))}
                 </div>

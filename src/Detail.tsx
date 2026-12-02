@@ -23,7 +23,7 @@ import { core } from './api.ts';
 import { Avatar, avatarsEnabled } from './Avatar.tsx';
 import { Markdown } from './markdown.tsx';
 import { Splitter } from './panes.tsx';
-import type { CommitDetail, CommitInfo, FileStatus } from './types.ts';
+import type { CommitDetail, CommitInfo, DiffSpec, FileStatus } from './types.ts';
 import { FilePath, StatusBadge, formatDate, shortSha, useApp } from './ui.tsx';
 import type { Ctx, MenuItem } from './ui.tsx';
 import { WorkspacePanel } from './WorkspacePanel.tsx';
@@ -589,14 +589,13 @@ function CommitPanel({ sha }: { sha: string }) {
           </span>
         </header>
         <div className="file-list">
-          {detail.files.map((f) => {
+          {detail.files.map((f, _, all) => {
             // A stash's untracked files live in a commit of their own.
-            const open = () =>
-              ctx.openDiff(
-                f.source
-                  ? { kind: 'commit', sha: f.source, parent: null, path: f.path }
-                  : { kind: 'commit', sha, parent: detail.parents[0] ?? null, path: f.path, orig: f.orig },
-              );
+            const specOf = (x: typeof f): DiffSpec =>
+              x.source
+                ? { kind: 'commit', sha: x.source, parent: null, path: x.path }
+                : { kind: 'commit', sha, parent: detail.parents[0] ?? null, path: x.path, orig: x.orig };
+            const open = () => ctx.openDiff(specOf(f), all.map(specOf));
             const inHistory = !f.source;
             return (
               <div

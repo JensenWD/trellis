@@ -9,7 +9,7 @@ import { core } from './api.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { Splitter } from './panes.tsx';
 import { ciLabel } from './pulls.ts';
-import type { AttentionBucket, WorkspaceReview, Worktree } from './types.ts';
+import type { AttentionBucket, DiffSpec, WorkspaceReview, Worktree } from './types.ts';
 import { FilePath, StatusBadge, baseName, formatDate, plural, shortSha, useApp } from './ui.tsx';
 import {
   LIVENESS_LABEL,
@@ -358,13 +358,12 @@ export function WorkspacePanel({ path }: { path: string }) {
           {error && <div className="side-empty side-error">{error}</div>}
           {missing && <div className="side-empty">The workspace's folder is missing.</div>}
           {review &&
-            files.map((f) => {
-              const open = () =>
-                ctx.openDiff(
-                  f.untracked
-                    ? { kind: 'untracked', root: path, path: f.path, label: 'Untracked' }
-                    : { kind: 'base', root: path, sha: review.from, path: f.path, orig: f.orig, label: base ? `Since ${base}` : 'Uncommitted' },
-                );
+            files.map((f, _, all) => {
+              const specOf = (x: typeof f): DiffSpec =>
+                x.untracked
+                  ? { kind: 'untracked', root: path, path: x.path, label: 'Untracked' }
+                  : { kind: 'base', root: path, sha: review.from, path: x.path, orig: x.orig, label: base ? `Since ${base}` : 'Uncommitted' };
+              const open = () => ctx.openDiff(specOf(f), all.map(specOf));
               return (
                 <div
                   key={f.path}

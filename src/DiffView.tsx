@@ -4,12 +4,12 @@
 // lines, at a time.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronUp, X } from 'lucide-react';
 import { core } from './api.ts';
 import { languageOf, lineHtml, loadHighlighter, wordDiff } from './highlight.ts';
 import type { Highlighter, Range, Segment } from './highlight.ts';
 import type { DiffSpec } from './types.ts';
-import { plural, shortSha, useApp } from './ui.tsx';
+import { baseName, plural, shortSha, useApp } from './ui.tsx';
 
 const MAX_LINES = 6000;
 /** Appended by the core when it cuts a diff short. */
@@ -188,10 +188,28 @@ function decorate(parsed: Parsed, hl: Highlighter | null, language: string | nul
   return out;
 }
 
-/** `embedded`: shown inside another view (file history), which owns closing. */
-export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?: boolean }) {
+/** `embedded`: shown inside another view (file history), which owns closing.
+ *  `siblings`: the list the file was opened from, to step through. */
+export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec; embedded?: boolean; siblings?: DiffSpec[] }) {
   const ctx = useApp();
   const { snap } = ctx;
+  // The files to step through: the list it was opened from, or (for this
+  // checkout's own changes) the staged or unstaged list as it is now.
+  const files = useMemo<DiffSpec[]>(() => {
+    if (embedded) return [];
+    if (siblings) return siblings;
+    if (spec.root || spec.kind === 'commit' || spec.kind === 'base') return [];
+    return spec.kind === 'staged'
+      ? snap.files.filter((f) => f.x !== '.' && !f.conflicted).map((f) => ({ kind: 'staged', path: f.path, orig: f.orig }))
+      : snap.files
+          .filter((f) => f.y !== '.' && !f.conflicted)
+          .map((f) => ({ kind: f.untracked ? 'untracked' : 'unstaged', path: f.path, orig: null }));
+  }, [embedded, siblings, spec.root, spec.kind, snap.files]);
+  const at = files.findIndex((f) => f.path === spec.path);
+  const step = (by: number) => {
+    const next = files[at + by];
+    if (next) ctx.openDiff(next, siblings);
+  };
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** True once the text on screen is the answer to the latest request. */
@@ -532,12 +550,53 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
   const n = selected.size;
   const staged = spec.kind === 'staged';
 
+  // Lines added and removed, when the whole diff is on screen.
+  const whole = parsed && !parsed.binary && !parsed.clipped && parsed.hunks.every((h) => h.complete);
+  const count = (type: Line['type']) => parsed?.hunks.reduce((sum, h) => sum + h.lines.filter((l) => l.type === type).length, 0) ?? 0;
+
   return (
     <div className="diff">
       <header>
+        {!embedded && (
+          <button className="diff-back" data-tip="Back to the history (Esc)" onClick={() => ctx.openDiff(null)}>
+            <ChevronLeft size={14} />
+            History
+          </button>
+        )}
         <span className="chip">{source}</span>
         <span className="diff-path">{spec.orig ? `${spec.orig} → ${spec.path}` : spec.path}</span>
+        {whole && parsed.hunks.length > 0 && (
+          <span className="diff-stat" aria-label={`${plural(count('add'), 'line')} added, ${count('del')} removed`}>
+            <span className="add">+{count('add')}</span>
+            <span className="del">−{count('del')}</span>
+          </span>
+        )}
         <span className="spacer" />
+        {at >= 0 && files.length > 1 && (
+          <div className="diff-nav">
+            <button
+              className="icon-btn"
+              aria-label="Previous file"
+              data-tip={at > 0 ? `Previous file: ${baseName(files[at - 1].path)}` : 'Previous file'}
+              disabled={at === 0}
+              onClick={() => step(-1)}
+            >
+              <ChevronUp size={15} />
+            </button>
+            <span className="diff-nav-count">
+              {at + 1} of {files.length}
+            </span>
+            <button
+              className="icon-btn"
+              aria-label="Next file"
+              data-tip={at < files.length - 1 ? `Next file: ${baseName(files[at + 1].path)}` : 'Next file'}
+              disabled={at === files.length - 1}
+              onClick={() => step(1)}
+            >
+              <ChevronDown size={15} />
+            </button>
+          </div>
+        )}
         <div className="segmented" role="group" aria-label="Diff layout">
           {(['inline', 'split'] as const).map((l) => (
             <button key={l} aria-pressed={layout === l} className={layout === l ? 'on' : ''} onClick={() => changeLayout(l)}>

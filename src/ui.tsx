@@ -116,7 +116,8 @@ export interface Ctx {
   menu(e: MouseEvent, items: MenuItem[]): void;
   select(id: string | null, reveal?: boolean): void;
   /** Shows a diff over the graph; `null` closes whatever covers it. */
-  openDiff(spec: DiffSpec | null): void;
+  /** `siblings`: the list the file was opened from, to step through. */
+  openDiff(spec: DiffSpec | null, siblings?: DiffSpec[]): void;
   openConflict(path: string): void;
   /** File history or blame, at `rev` (null: HEAD / the working copy). */
   openFile(path: string, tab: FileTab, rev?: string | null): void;
@@ -169,9 +170,19 @@ const thisYearFormat = new Intl.DateTimeFormat(undefined, {
 const otherYearFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const currentYear = new Date().getFullYear();
 /** Compact date for table columns: time for this year's commits, year for older ones. */
-export function formatShortDate(seconds: number): string {
+export function formatShortDate(seconds: number, now = Date.now()): string {
   if (!seconds) return '';
   const date = new Date(seconds * 1000);
+  // The last week reads as an age; the full date is in the tooltip.
+  const age = Math.floor(now / 1000) - seconds;
+  if (age >= 0 && age < 7 * 86400) {
+    if (age < 60) return 'Just now';
+    if (age < 3600) return `${Math.floor(age / 60)}m ago`;
+    if (age < 86400) return `${Math.floor(age / 3600)}h ago`;
+    const midnight = new Date(now).setHours(0, 0, 0, 0);
+    const days = Math.ceil((midnight - date.getTime()) / 86_400_000);
+    return days <= 1 ? 'Yesterday' : `${days}d ago`;
+  }
   return (date.getFullYear() === currentYear ? thisYearFormat : otherYearFormat).format(date);
 }
 export const shortSha = (sha: string) => sha.slice(0, 7);

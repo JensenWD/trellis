@@ -1,7 +1,7 @@
 // Bridge to the Rust core. Inside the desktop app this is Tauri IPC; in a
 // plain browser (dev server) the same commands go over HTTP.
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { TauriEvent, listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 
 export const inTauri = '__TAURI_INTERNALS__' in window;
@@ -36,6 +36,13 @@ export async function pickDirectory(title: string): Promise<string | null> {
     return typeof picked === 'string' ? picked : null;
   }
   return window.prompt(`${title} (absolute path)`);
+}
+
+/** Folders dropped on the window (the desktop app only). */
+export function onFolderDrop(cb: (paths: string[]) => void): () => void {
+  if (!inTauri) return () => undefined;
+  const pending = listen<{ paths?: string[] }>(TauriEvent.DRAG_DROP, (e) => cb(e.payload.paths ?? []));
+  return () => void pending.then((off) => off());
 }
 
 export async function initialRepo(): Promise<string | null> {

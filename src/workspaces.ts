@@ -68,6 +68,13 @@ const BADGES: [AttentionBucket, string][] = [
   ['working', 'working'],
 ];
 
+/** The same groups in words, for a list of repositories: `1 waiting for you`. */
+export function attentionWords(items: Queued[]): { bucket: AttentionBucket; text: string }[] {
+  return BADGES.map(([bucket, words]) => ({ bucket, text: `${items.filter((q) => q.attention === bucket).length} ${words}` })).filter(
+    (b) => !b.text.startsWith('0 '),
+  );
+}
+
 export function AttentionBadge({ items }: { items: Queued[] }) {
   const badges = BADGES.map(([bucket, words]) => [bucket, items.filter((q) => q.attention === bucket).length, words] as const).filter(([, n]) => n > 0);
   if (!badges.length) return null;
