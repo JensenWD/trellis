@@ -42,6 +42,22 @@ const FIRST_PAGE = 400;
  *  the last read a reload may read them again. */
 const WORKSPACE_POLL = 10_000;
 const WORKSPACE_GAP = 2_000;
+/** Below this window width the detail panel is a drawer over the graph,
+ *  open while something is selected, instead of a third column. */
+const DRAWER_QUERY = '(max-width: 1049px)';
+
+function useMedia(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const list = window.matchMedia(query);
+    const change = () => setMatches(list.matches);
+    change();
+    list.addEventListener('change', change);
+    return () => list.removeEventListener('change', change);
+  }, [query]);
+  return matches;
+}
+
 const UNDO_KEYS = keys('⌘Z', 'Ctrl+Z');
 const REDO_KEYS = keys('⇧⌘Z', 'Ctrl+Shift+Z');
 
@@ -129,6 +145,12 @@ export function RepoView({
   const [selectedFrom, setSelectedFrom] = useState<string | null>(null);
   const [revealRequest, setRevealRequest] = useState<{ id: string; n: number } | null>(null);
   const [overlay, setOverlay] = useState<Overlay | null>(null);
+  // The drawer (narrow windows): opened by selecting, closed by Escape or a
+  // click elsewhere. `selections` counts selections, to tell a click that
+  // selected something (which shows it) from one that only went elsewhere.
+  const narrow = useMedia(DRAWER_QUERY);
+  const [drawer, setDrawer] = useState(false);
+  const selections = useRef(0);
   const [busy, setBusy] = useState(0);
   const [draft, setDraft] = useState<Draft>({ message: '', amend: false });
   // Remembered per repository; read before the first snapshot so the first
@@ -417,6 +439,8 @@ export function RepoView({
   );
 
   const select = useCallback((id: string | null, reveal = false, from?: string) => {
+    selections.current++;
+    setDrawer(id !== null);
     setSelected(id);
     setSelectedFrom(from ?? null);
     setOverlay(null);
@@ -596,6 +620,38 @@ export function RepoView({
     return () => window.removeEventListener('keydown', key);
   }, [active, op, searchSlot]);
 
+  // The drawer closes on Escape (unless something else used it: a field, a
+  // menu, a selection of files to clear) and on a click outside it that
+  // selects nothing. A diff or a pull request hides it until it is closed.
+  const drawerShown = narrow && drawer && !overlay;
+  useEffect(() => {
+    if (!active || !drawerShown) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const el = e.target as HTMLElement;
+      if (el.closest?.('input, textarea, select, [contenteditable]') || document.querySelector('.overlay, .menu')) return;
+      // After every other listener has had the key.
+      window.setTimeout(() => !e.defaultPrevented && setDrawer(false));
+    };
+    let mark: number | null = null;
+    const down = (e: PointerEvent) => {
+      const el = e.target as Element;
+      mark = el.closest?.('.detail-drawer, .menu, .overlay, .toast') ? null : selections.current;
+    };
+    const click = () => {
+      if (mark !== null && selections.current === mark) setDrawer(false);
+      mark = null;
+    };
+    window.addEventListener('keydown', key);
+    window.addEventListener('pointerdown', down, true);
+    window.addEventListener('click', click);
+    return () => {
+      window.removeEventListener('keydown', key);
+      window.removeEventListener('pointerdown', down, true);
+      window.removeEventListener('click', click);
+    };
+  }, [active, drawerShown]);
+
   if (!snap || !ctx) return <div className="app" hidden={!active} />;
 
   const isBusy = busy > 0 || snap.partial;
@@ -771,7 +827,7 @@ export function RepoView({
           </div>
         )}
         {/* A pull request takes the detail panel's room too. */}
-        <div className={`main ${overlay?.kind === 'pr' ? 'wide' : ''}`}>
+        <div className={`main ${overlay?.kind === 'pr' ? 'wide' : ''} ${narrow ? 'narrow' : ''}`}>
           <Sidebar />
           <div className="center">
             <Splitter
@@ -781,7 +837,7 @@ export function RepoView({
               label="Sidebar width"
               room={(el) => sideRoom(el, 'detail')}
             />
-            {overlay?.kind !== 'pr' && (
+            {overlay?.kind !== 'pr' && !narrow && (
               <Splitter
                 id="detail"
                 axis="x"
@@ -807,7 +863,15 @@ export function RepoView({
               <FileView key={`${overlay.path}@${overlay.rev}`} path={overlay.path} rev={overlay.rev} tab={overlay.tab} />
             )}
           </div>
-          {overlay?.kind !== 'pr' && <Detail />}
+          {narrow ? (
+            drawerShown && (
+              <div className="detail-drawer">
+                <Detail />
+              </div>
+            )
+          ) : (
+            overlay?.kind !== 'pr' && <Detail />
+          )}
         </div>
       </div>
     </AppContext.Provider>

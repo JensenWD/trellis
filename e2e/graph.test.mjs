@@ -112,9 +112,16 @@ export default async function ({ page, port, work, check }) {
   await page.waitForTimeout(200);
   check(!(await heads()).includes('Author'), 'a user hide wins over the automatic layout');
   check((await heads()).includes('Date'), 'date shown when there is room');
-  await page.setViewportSize({ width: 1000, height: 950 });
+  // Narrow: the refs fold into the message first; the date goes only when
+  // the message still lacks room (here, once Author is shown again).
+  await page.setViewportSize({ width: 1100, height: 950 });
   await page.waitForTimeout(200);
-  check(!(await heads()).includes('Date'), 'narrow window still drops the date by itself');
+  check(!(await heads()).includes('Branch / Tag') && (await heads()).includes('Date'), 'narrow window folds the refs first', await heads());
+  await page.locator('.graph-head').click({ button: 'right' });
+  await page.click('.menu-item:text-is("Show Author column")');
+  check((await heads()).includes('Author') && !(await heads()).includes('Date'), 'then drops the date by itself', await heads());
+  await page.locator('.graph-head').click({ button: 'right' });
+  await page.click('.menu-item:text-is("Hide Author column")');
   await page.setViewportSize({ width: 1500, height: 950 });
   await page.waitForTimeout(200);
 

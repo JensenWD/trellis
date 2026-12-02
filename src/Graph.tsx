@@ -49,6 +49,10 @@ const DEFAULT_HIDDEN: ColumnId[] = ['sha'];
 const PREFS_VERSION = 2;
 /** Dropped first, in this order, when the panel is too narrow for the message. */
 const AUTO_HIDE: ColumnId[] = ['date', 'author'];
+/** Below this panel width (a window under about 1150px with both side
+ *  panels open) the Branch / Tag column folds into the message, as badges
+ *  ahead of it: the message is what shrinks last. */
+const FOLD_REFS_BELOW = 560;
 const COLUMNS_KEY = 'trellis.columns';
 
 interface ColumnPrefs {
@@ -257,6 +261,8 @@ interface RowProps {
   isHead: boolean;
   dim: boolean;
   fileCount: number;
+  /** The Branch / Tag column is folded: its badges lead the message. */
+  inlineRefs: boolean;
   /** The date column's text: an age for recent commits, so it changes with time. */
   when: string;
 }
@@ -274,6 +280,7 @@ const GraphRow = memo(function GraphRow({
   dim,
   fileCount,
   when,
+  inlineRefs,
 }: RowProps) {
   const ctx = useApp();
   const color = laneColor(row.color);
@@ -324,7 +331,13 @@ const GraphRow = memo(function GraphRow({
         );
       case 'subject':
         return (
-          <div key={c} className="cell subject">
+          <div key={c} className={`cell subject ${inlineRefs && refs?.length ? 'with-refs' : ''}`}>
+            {inlineRefs && !!refs?.length && (
+              <span className="inline-refs" data-tip={refs.length > 1 ? refs.map((p) => p.ref.short).join('\n') : undefined}>
+                <RefBadge pill={refs[0]} color={color} />
+                {refs.length > 1 && <span className="ref-more">+{refs.length - 1}</span>}
+              </span>
+            )}
             {row.kind === 'wip' ? (
               <span className="wip-label">
                 Uncommitted changes <span className="count">{fileCount}</span>
@@ -533,12 +546,15 @@ export function Graph({
   const width = (c: ColumnId) => prefs.widths[c] ?? (c === 'graph' ? autoGraph : COLUMNS[c].width);
   const graphWidth = width('graph');
 
-  // Columns the user shows, then the automatic hiding for narrow panels:
-  // date first, then author, until the message has room. A column the user
-  // hid stays hidden however wide the panel is. Memoized so rows only
-  // re-render when the columns really change.
+  // Columns the user shows, then the automatic folding and hiding for
+  // narrow panels: the refs fold into the message, then date, then author
+  // go, until the message has room. A column the user hid stays hidden
+  // however wide the panel is. Memoized so rows only re-render when the
+  // columns really change.
+  const shown = prefs.order.filter((c) => !prefs.hidden.includes(c));
+  const inlineRefs = shown.includes('refs') && size.w < FOLD_REFS_BELOW;
   const columnKey = (() => {
-    let list = prefs.order.filter((c) => !prefs.hidden.includes(c));
+    let list = inlineRefs ? shown.filter((c) => c !== 'refs') : shown;
     const fixed = (l: ColumnId[]) => l.filter((c) => c !== 'subject').reduce((sum, c) => sum + width(c), 0);
     for (const c of AUTO_HIDE) {
       if (size.w - fixed(list) >= COLUMNS.subject.min) break;
@@ -772,6 +788,7 @@ export function Graph({
                 isHead={row.id === snap.head}
                 dim={matchSet !== null && !matchSet.has(first + i)}
                 fileCount={snap.files.length}
+                inlineRefs={inlineRefs}
                 when={formatShortDate(row.date, now)}
               />
             ))}

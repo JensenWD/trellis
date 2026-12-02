@@ -237,6 +237,8 @@ function WipPanel() {
     const key = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
       if (e.key !== 'Escape' || el.closest('input, textarea') || document.querySelector('.overlay, .menu')) return;
+      // Used: a drawer holding this panel stays open.
+      e.preventDefault();
       setSel((s) => ({ staged: s.staged, paths: new Set() }));
     };
     window.addEventListener('keydown', key);

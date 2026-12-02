@@ -430,17 +430,46 @@ h2 {
   display: grid;
   /* The side panels take the widths they were dragged to while there is
      room; a narrower window shrinks them (not below 180 / 280 px) before the
-     graph goes under 360 px. */
+     graph goes under 520 px (MIN_CENTER in panes.tsx). Narrower still, the
+     detail panel is a drawer (.narrow). */
   grid-template-columns:
     minmax(180px, var(--pane-side, 264px))
-    minmax(360px, 1fr)
+    minmax(520px, 1fr)
     minmax(280px, var(--pane-detail, 384px));
   min-height: 0;
 }
 
 /* A pull request is shown without the detail panel, over its room too. */
-.main.wide {
-  grid-template-columns: minmax(180px, var(--pane-side, 264px)) minmax(360px, 1fr);
+.main.wide,
+.main.narrow {
+  grid-template-columns: minmax(180px, var(--pane-side, 264px)) minmax(520px, 1fr);
+}
+
+.main.narrow {
+  position: relative;
+}
+
+.main.narrow .center {
+  border-right: 0;
+}
+
+/* Narrow windows: the detail panel over the graph's right side, while
+   something is selected. */
+.detail-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  width: min(var(--pane-detail, 384px), calc(100% - 240px));
+  border-left: 1px solid var(--border);
+  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35);
+}
+
+.detail-drawer > .detail {
+  flex: 1;
 }
 
 .main.wide .center {
@@ -1133,6 +1162,22 @@ button.side-group:hover {
   justify-content: flex-end;
   gap: 4px;
   padding-right: 0;
+}
+
+/* The Branch / Tag column folded (narrow panels): its first badge, and a
+   count of the rest, ahead of the message. */
+.inline-refs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 60%;
+  margin-right: 8px;
+  vertical-align: middle;
+}
+
+.inline-refs .ref-badge {
+  max-width: 150px;
+  line-height: 18px;
 }
 
 .cell.author,
@@ -3902,6 +3947,13 @@ button.blame-tag:hover {
   }
 }
 
+@keyframes drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
 @keyframes rise-in {
   from {
     opacity: 0;
@@ -3966,6 +4018,10 @@ button.blame-tag:hover {
   .detail > *,
   .side-items {
     animation: settle-in var(--dur-2) var(--ease) backwards;
+  }
+
+  .detail-drawer {
+    animation: drawer-in var(--dur-3) var(--ease) backwards;
   }
 
   .diff,

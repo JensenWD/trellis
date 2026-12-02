@@ -28,7 +28,7 @@ export type PaneId = keyof typeof PANES;
 
 const KEY = 'trellis.panes';
 /** The graph always keeps at least this much width. */
-const MIN_CENTER = 360;
+const MIN_CENTER = 520;
 
 function saved(): Partial<Record<PaneId, number>> {
   const raw = readJson<unknown>(KEY, {});
