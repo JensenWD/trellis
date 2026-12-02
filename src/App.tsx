@@ -21,6 +21,8 @@ const ATTENTION_EVERY = 10_000;
 const NO_QUEUE: Queued[] = [];
 /** With no repository open, this many recent ones have their agents read. */
 const RECENT_WATCHED = 8;
+/** And how often: slower than the queue, as nothing is announced from it. */
+const RECENT_EVERY = 30_000;
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl+';
 
@@ -326,7 +328,10 @@ export function App() {
   const welcoming = booted && tabs.length === 0;
   const watched = recent.slice(0, RECENT_WATCHED).join('\n');
   useEffect(() => {
-    if (!welcoming || !watched) return;
+    if (!welcoming || !watched) {
+      setRecentQueue((old) => (old.size ? new Map() : old));
+      return;
+    }
     let live = true;
     const read = () =>
       void core<Reading>('attention', { roots: watched.split('\n') })
@@ -338,9 +343,11 @@ export function App() {
         })
         .catch(() => undefined);
     read();
+    const timer = window.setInterval(read, RECENT_EVERY);
     window.addEventListener('focus', read);
     return () => {
       live = false;
+      window.clearInterval(timer);
       window.removeEventListener('focus', read);
     };
   }, [welcoming, watched]);

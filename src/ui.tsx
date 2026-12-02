@@ -183,7 +183,9 @@ export function formatShortDate(seconds: number, now = Date.now()): string {
     if (age < 86400) return `${Math.floor(age / 3600)}h ago`;
     // Calendar days apart (rounded: a day is 23 or 25 hours when clocks change).
     const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(date).setHours(0, 0, 0, 0)) / 86_400_000);
-    return days <= 1 ? 'Yesterday' : `${days}d ago`;
+    // (and a 25-hour day can hold a commit that is a day old yet made today)
+    if (days <= 0) return `${Math.floor(age / 3600)}h ago`;
+    return days === 1 ? 'Yesterday' : `${days}d ago`;
   }
   return (date.getFullYear() === currentYear ? thisYearFormat : otherYearFormat).format(date);
 }
