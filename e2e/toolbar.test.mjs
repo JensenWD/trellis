@@ -1,7 +1,8 @@
 // The toolbar is one row: where you are as a breadcrumb, the actions with
 // their labels beside them, Stash and Pop in one menu, undo and redo in the
 // ••• menu, and the commit search at the right edge. The column header is
-// gone; a strip above the rows keeps its handles.
+// gone; a strip above the rows keeps its handles. The tab strip is the
+// title bar in the desktop app.
 import { open, undoLabel } from './lib.mjs';
 
 export default async function ({ page, port, work, check }) {
@@ -42,6 +43,16 @@ export default async function ({ page, port, work, check }) {
   check((await search.inputValue()) === '', 'Escape clears it');
   await page.keyboard.press('Escape');
   check(!(await search.evaluate((el) => el === document.activeElement)), 'and again leaves it');
+
+  // The title bar: on a Mac the desktop app's tab strip is it, with the
+  // window buttons inset at its left. Nothing of that in a browser.
+  const html = () => page.evaluate(() => document.documentElement.classList.contains('titlebar-overlay'));
+  const inset = () => page.locator('.tabs').evaluate((el) => getComputedStyle(el).paddingLeft);
+  check(!(await html()) && (await inset()) === '8px', 'no inset for window buttons in a browser', await inset());
+  check((await page.locator('.tabs > .tab-drag[data-tauri-drag-region]').count()) === 1, 'the rest of the strip drags the window');
+  await page.evaluate(() => document.documentElement.classList.add('titlebar-overlay'));
+  check((await inset()) === '78px', 'room for the window buttons where they are inset', await inset());
+  await page.evaluate(() => document.documentElement.classList.remove('titlebar-overlay'));
 
   // No column header: a few pixels to grab, the names kept for screen readers.
   const head = await page.locator('.graph-head').boundingBox();

@@ -651,8 +651,11 @@ export function App() {
           >
             <Plus size={16} />
           </button>
+          {/* The rest of the strip moves the window (it is the title bar). */}
+          <div className="tab-drag" data-tauri-drag-region />
         </div>
       )}
+      {tabs.length === 0 && <div className="titlebar-drag" data-tauri-drag-region />}
       <div className="views">
         {/* In the order the tabs were opened, not the tab order: reordering tabs
             must not move these (large) views around in the document. */}

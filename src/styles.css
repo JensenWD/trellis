@@ -286,6 +286,28 @@ h2 {
   display: none;
 }
 
+/* What is left of the strip after the tabs: it drags the window. */
+.tab-drag {
+  flex: 1 0 48px;
+  align-self: stretch;
+}
+
+/* On a Mac the strip is the title bar: room for the window buttons at its
+   left, and a strip to drag the window by while no tab is open. */
+.titlebar-overlay .tabs {
+  padding-left: 78px;
+}
+
+.titlebar-drag {
+  display: none;
+}
+
+.titlebar-overlay .titlebar-drag {
+  display: block;
+  height: 38px;
+  flex: none;
+}
+
 .tab {
   position: relative;
   display: flex;
