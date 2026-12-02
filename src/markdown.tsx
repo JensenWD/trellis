@@ -15,7 +15,7 @@
 // GitHub's flavour for pull request descriptions: headings, lists with
 // checkboxes, quotes, fenced and indented code, tables and rules.
 import { Fragment, useMemo } from 'react';
-import type { ReactNode } from 'react';
+import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { Image } from 'lucide-react';
 import { openLink } from './pulls.ts';
 import { useApp } from './ui.tsx';
@@ -42,6 +42,8 @@ const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const QUOTE = /^ {0,3}> ?/;
+/** The underline of a heading: `===` or `---` under a paragraph. */
+const SETEXT = /^ {0,3}(=+|-+)[ \t]*$/;
 const ITEM = /^( {0,12})([-*+]|\d{1,9}[.)])(?:([ \t]+)(.*))?$/;
 const TABLE_RULE = /^ {0,3}\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?[ \t]*)?\|?[ \t]*$|^ {0,3}\|?[ \t]*:?-+:?[ \t]*\|?[ \t]*$/;
 
@@ -80,6 +82,8 @@ function interrupts(line: string, flavour: Flavour): boolean {
 }
 
 function parseBlocks(lines: string[], flavour: Flavour, depth = 0): Block[] {
+  // Quotes and lists nest by recursion: past this depth, plain text.
+  if (depth > 20) return [{ t: 'p', text: lines.join('\n') }];
   const out: Block[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -124,7 +128,7 @@ function parseBlocks(lines: string[], flavour: Flavour, depth = 0): Block[] {
         body.push(lines[i].replace(QUOTE, ''));
         i++;
       }
-      out.push({ t: 'quote', children: depth > 20 ? [{ t: 'p', text: body.join('\n') }] : parseBlocks(body, flavour, depth + 1) });
+      out.push({ t: 'quote', children: parseBlocks(body, flavour, depth + 1) });
       continue;
     }
     if ((m = ITEM.exec(line)) && m[4] !== undefined && indentOf(line) < 4) {
@@ -168,11 +172,11 @@ function parseBlocks(lines: string[], flavour: Flavour, depth = 0): Block[] {
     i++;
     while (i < lines.length && !blank(lines[i]) && !interrupts(lines[i], flavour)) {
       // Underlined headings, in pull requests only.
-      if (flavour === 'full' && /^ {0,3}(=+|-+)[ \t]*$/.test(lines[i])) break;
+      if (flavour === 'full' && SETEXT.test(lines[i])) break;
       para.push(lines[i]);
       i++;
     }
-    if (flavour === 'full' && i < lines.length && /^ {0,3}(=+|-+)[ \t]*$/.test(lines[i])) {
+    if (flavour === 'full' && i < lines.length && SETEXT.test(lines[i])) {
       out.push({ t: 'h', level: lines[i].trim().startsWith('=') ? 1 : 2, text: para.map((l) => l.trim()).join(' ') });
       i++;
       continue;
@@ -223,7 +227,7 @@ function parseList(lines: string[], start: number, flavour: Flavour, depth: numb
       task = box[1] !== ' ';
       body[0] = body[0].slice(box[0].length);
     }
-    const children = depth > 20 ? [{ t: 'p' as const, text: body.join('\n') }] : parseBlocks(body, flavour, depth + 1);
+    const children = parseBlocks(body, flavour, depth + 1);
     items.push({ task, children });
     // Blank lines between items are fine; anything else ends the list.
     let j = i;
@@ -235,8 +239,6 @@ function parseList(lines: string[], start: number, flavour: Flavour, depth: numb
 }
 
 // ---- inline ----------------------------------------------------------------------
-
-type Link = (url: string, label: ReactNode, key: string, image?: boolean) => ReactNode;
 
 const SAFE_URL = /^https?:\/\/[^\s<>"]+$/i;
 const PUNCT = /[!-/:-@[-`{-~]/;
@@ -250,8 +252,19 @@ const CLOSES_BEFORE = /[\s.,;:!?)\]}"'*_~-]/;
 const DROPPED_TAG = /^<\/?(?:details|summary|p|div|span|sub|sup|kbd|ins|small|center|picture|source)(?:\s[^<>]*)?\/?>/i;
 const BREAK_TAG = /^<br\s*\/?>/i;
 
-/** Inline Markdown in `text` as React nodes. */
-function inline(text: string, flavour: Flavour, link: Link, key = 'i', depth = 0): ReactNode[] {
+/** A link to a web page. It has no handler of its own: the `Markdown`
+ *  around it opens `data-href` in the browser (never in the app's window). */
+function link(url: string, label: ReactNode, key: string, image = false): ReactNode {
+  return (
+    <a key={key} className={`md-link ${image ? 'md-image' : ''}`} role="link" tabIndex={0} data-href={url} data-tip={url}>
+      {image && <Image size={12} aria-hidden="true" />}
+      {label}
+    </a>
+  );
+}
+
+/** Inline Markdown in `text` as React nodes (the same in both flavours). */
+function inline(text: string, key = 'i', depth = 0): ReactNode[] {
   if (text.length > MAX_INLINE || depth > 12) return [text];
   const out: ReactNode[] = [];
   let plain = '';
@@ -265,7 +278,7 @@ function inline(text: string, flavour: Flavour, link: Link, key = 'i', depth = 0
     out.push(node);
   };
   const k = () => `${key}.${n++}`;
-  const sub = (s: string) => inline(s, flavour, link, `${key}.${n}`, depth + 1);
+  const sub = (s: string) => inline(s, `${key}.${n}`, depth + 1);
   // Emphasis closes on the same marker with non-space just inside it.
   const span = (marker: string, at: number): [string, number] | null => {
     const after = text[at + marker.length];
@@ -290,7 +303,8 @@ function inline(text: string, flavour: Flavour, link: Link, key = 'i', depth = 0
   let i = 0;
   while (i < text.length) {
     const c = text[i];
-    const rest = text.slice(i, i + 2048);
+    // What follows, for the patterns below (only built where one may match).
+    const rest = () => text.slice(i, i + 2048);
     let m: RegExpExecArray | null;
     if (c === '\\' && i + 1 < text.length && PUNCT.test(text[i + 1])) {
       plain += text[i + 1];
@@ -298,7 +312,7 @@ function inline(text: string, flavour: Flavour, link: Link, key = 'i', depth = 0
       continue;
     }
     if (c === '`') {
-      const run = /^`+/.exec(rest)![0];
+      const run = /^`+/.exec(rest())![0];
       const close = text.indexOf(run, i + run.length);
       // The closing run must be exactly as long.
       let end = close;
@@ -314,41 +328,42 @@ function inline(text: string, flavour: Flavour, link: Link, key = 'i', depth = 0
       continue;
     }
     if (c === '<') {
-      if ((m = /^<(https?:\/\/[^\s<>]+)>/i.exec(rest))) {
+      const r = rest();
+      if ((m = /^<(https?:\/\/[^\s<>]+)>/i.exec(r))) {
         push(link(m[1], m[1], k()));
         i += m[0].length;
         continue;
       }
       // Screenshots in pull requests: a link to the picture, never fetched.
-      if ((m = /^<img\s[^<>]*?\bsrc\s*=\s*["']?(https?:\/\/[^"'\s<>]+)["']?[^<>]*>/i.exec(rest))) {
+      if ((m = /^<img\s[^<>]*?\bsrc\s*=\s*["']?(https?:\/\/[^"'\s<>]+)["']?[^<>]*>/i.exec(r))) {
         const alt = /\balt\s*=\s*"([^"<>]*)"/i.exec(m[0])?.[1].trim();
         push(link(m[1], alt || 'image', k(), true));
         i += m[0].length;
         continue;
       }
-      if ((m = BREAK_TAG.exec(rest))) {
+      if ((m = BREAK_TAG.exec(r))) {
         plain += '\n';
         i += m[0].length;
         continue;
       }
-      if ((m = DROPPED_TAG.exec(rest))) {
+      if ((m = DROPPED_TAG.exec(r))) {
         i += m[0].length;
         continue;
       }
     }
-    if (c === '!' && text[i + 1] === '[' && (m = /^!\[([^\]\n]*)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"\n]*")?\s*\)/.exec(rest))) {
+    if (c === '!' && text[i + 1] === '[' && (m = /^!\[([^\]\n]*)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"\n]*")?\s*\)/.exec(rest()))) {
       const alt = m[1].trim() || 'image';
       push(SAFE_URL.test(m[2]) ? link(m[2], alt, k(), true) : <span key={k()}>{alt}</span>);
       i += m[0].length;
       continue;
     }
-    if (c === '[' && (m = /^\[((?:[^\[\]\n]|\[[^\[\]\n]*\])+)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"\n]*")?\s*\)/.exec(rest))) {
+    if (c === '[' && (m = /^\[((?:[^\[\]\n]|\[[^\[\]\n]*\])+)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"\n]*")?\s*\)/.exec(rest()))) {
       const label = sub(m[1]);
       push(SAFE_URL.test(m[2]) ? link(m[2], label, k()) : <Fragment key={k()}>{label}</Fragment>);
       i += m[0].length;
       continue;
     }
-    if ((c === 'h' || c === 'H') && !WORD.test(text[i - 1] ?? '') && (m = /^https?:\/\/[^\s<>"]+/i.exec(rest))) {
+    if ((c === 'h' || c === 'H') && !WORD.test(text[i - 1] ?? '') && (m = /^https?:\/\/[^\s<>"]+/i.exec(rest()))) {
       // Trailing punctuation belongs to the sentence, and a closing bracket
       // only to the URL when it has a matching opening one.
       let url = m[0].replace(/[.,:;!?'"*_~]+$/, '');
@@ -360,7 +375,8 @@ function inline(text: string, flavour: Flavour, link: Link, key = 'i', depth = 0
     if (c === '*' || c === '_' || c === '~') {
       const before = text[i - 1] ?? '';
       const opensWord = before === '' || OPENS_AFTER.test(before);
-      const runLength = new RegExp(`^\\${c}+`).exec(rest)![0].length;
+      let runLength = 1;
+      while (text[i + runLength] === c) runLength++;
       const triple = c !== '~' && opensWord && runLength >= 3 ? span(c.repeat(3), i) : null;
       if (triple) {
         push(
@@ -385,9 +401,8 @@ function inline(text: string, flavour: Flavour, link: Link, key = 'i', depth = 0
         continue;
       }
       // An unmatched run is text.
-      const run = new RegExp(`^\\${c}+`).exec(rest)![0];
-      plain += run;
-      i += run.length;
+      plain += c.repeat(runLength);
+      i += runLength;
       continue;
     }
     plain += c;
@@ -399,10 +414,10 @@ function inline(text: string, flavour: Flavour, link: Link, key = 'i', depth = 0
 
 // ---- rendering ---------------------------------------------------------------------
 
-function renderBlocks(blocks: Block[], flavour: Flavour, link: Link, key: string): ReactNode[] {
+function renderBlocks(blocks: Block[], key: string): ReactNode[] {
   return blocks.map((b, n) => {
     const k = `${key}-${n}`;
-    const text = (s: string) => inline(s, flavour, link, k);
+    const text = (s: string) => inline(s, k);
     switch (b.t) {
       case 'p':
         return <p key={k}>{text(b.text)}</p>;
@@ -421,7 +436,7 @@ function renderBlocks(blocks: Block[], flavour: Flavour, link: Link, key: string
           </pre>
         );
       case 'quote':
-        return <blockquote key={k}>{renderBlocks(b.children, flavour, link, k)}</blockquote>;
+        return <blockquote key={k}>{renderBlocks(b.children, k)}</blockquote>;
       case 'hr':
         return <hr key={k} />;
       case 'table':
@@ -432,7 +447,7 @@ function renderBlocks(blocks: Block[], flavour: Flavour, link: Link, key: string
                 <tr>
                   {b.head.map((c, j) => (
                     <th key={j} style={{ textAlign: b.align[j] ?? undefined }}>
-                      {inline(c, flavour, link, `${k}h${j}`)}
+                      {inline(c, `${k}h${j}`)}
                     </th>
                   ))}
                 </tr>
@@ -442,7 +457,7 @@ function renderBlocks(blocks: Block[], flavour: Flavour, link: Link, key: string
                   <tr key={r}>
                     {row.map((c, j) => (
                       <td key={j} style={{ textAlign: b.align[j] ?? undefined }}>
-                        {inline(c, flavour, link, `${k}r${r}c${j}`)}
+                        {inline(c, `${k}r${r}c${j}`)}
                       </td>
                     ))}
                   </tr>
@@ -457,8 +472,8 @@ function renderBlocks(blocks: Block[], flavour: Flavour, link: Link, key: string
             {item.task !== null && <input type="checkbox" checked={item.task} disabled readOnly aria-label={item.task ? 'Done' : 'Not done'} />}
             {/* A one-paragraph item shows its text without paragraph spacing. */}
             {item.children.length === 1 && item.children[0].t === 'p'
-              ? inline(item.children[0].text, flavour, link, `${k}.${j}`)
-              : renderBlocks(item.children, flavour, link, `${k}.${j}`)}
+              ? inline(item.children[0].text, `${k}.${j}`)
+              : renderBlocks(item.children, `${k}.${j}`)}
           </li>
         ));
         return b.ordered ? (
@@ -477,33 +492,22 @@ function renderBlocks(blocks: Block[], flavour: Flavour, link: Link, key: string
 export function Markdown({ text, flavour, className }: { text: string; flavour: Flavour; className?: string }) {
   const ctx = useApp();
   const nodes = useMemo(() => {
+    if (text.length > MAX_TEXT) return [<p key="plain">{text}</p>];
     // HTML comments (pull request templates are full of them) are left out.
     const source = text.replace(/\r\n?/g, '\n').replace(/<!--[\s\S]*?(?:-->|$)/g, '');
-    if (source.length > MAX_TEXT) return [<p key="plain">{source}</p>];
-    const link: Link = (url, label, key, image) => (
-      <a
-        key={key}
-        className={`md-link ${image ? 'md-image' : ''}`}
-        role="link"
-        tabIndex={0}
-        data-href={url}
-        data-tip={url}
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          openLink(ctx, url);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') openLink(ctx, url);
-        }}
-      >
-        {image && <Image size={12} aria-hidden="true" />}
-        {label}
-      </a>
-    );
-    return renderBlocks(parseBlocks(source.split('\n'), flavour), flavour, link, 'b');
-    // `ctx` only supplies openLink, which reads nothing that changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return renderBlocks(parseBlocks(source.split('\n'), flavour), 'b');
   }, [text, flavour]);
-  return <div className={`markdown md-${flavour} ${className ?? ''}`}>{nodes}</div>;
+  // Links are opened from here, by the address they carry.
+  const follow = (e: MouseEvent | KeyboardEvent) => {
+    const url = (e.target as Element).closest?.('[data-href]')?.getAttribute('data-href');
+    if (!url || ('key' in e && e.key !== 'Enter')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openLink(ctx, url);
+  };
+  return (
+    <div className={`markdown md-${flavour} ${className ?? ''}`} onClick={follow} onKeyDown={follow}>
+      {nodes}
+    </div>
+  );
 }

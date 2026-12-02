@@ -4,21 +4,21 @@
 // was pushed to); these fill in for every operation that gives none, and
 // title every failure, with git's own words underneath.
 import type { Snapshot } from './types.ts';
+import { shortSha } from './ui.tsx';
 
 export interface OpWords {
-  /** Past tense, for a success. */
-  done: string;
+  /** Past tense, for a success; `null`: no notice, either because the core
+   *  always words it, or because the result is plain to see where it happened. */
+  done: string | null;
   /** For a failure: "Couldn't …". */
   failed: string;
-  /** No notification on success: the result is plain to see where it happened. */
-  quiet?: boolean;
   /** For a stop on conflicts: "Merging … stopped on conflicts". */
   conflict?: string;
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const short = (v: unknown) => str(v).replace(/^refs\/(heads|remotes|tags)\//, '');
-const sha7 = (v: unknown) => str(v).slice(0, 7);
+const sha7 = (v: unknown) => shortSha(str(v));
 const quote = (s: string, max = 60) => `“${s.length > max ? `${s.slice(0, max - 1)}…` : s}”`;
 
 function files(p: Record<string, unknown>, all = 'all changes'): string {
@@ -27,8 +27,6 @@ function files(p: Record<string, unknown>, all = 'all changes'): string {
   return paths.length === 1 ? paths[0] : `${paths.length} files`;
 }
 
-const OP_NAME: Record<string, string> = { merge: 'merge', rebase: 'rebase', 'cherry-pick': 'cherry-pick', revert: 'revert' };
-
 /** What `op` with `params` does, in words, for the repository in `snap`. */
 export function describeOp(op: string, p: Record<string, unknown>, snap: Snapshot | null): OpWords {
   const branch = snap?.branch ?? (snap?.head ? `detached HEAD (${snap.head.slice(0, 7)})` : 'HEAD');
@@ -36,26 +34,26 @@ export function describeOp(op: string, p: Record<string, unknown>, snap: Snapsho
     const s = snap?.stashes.find((x) => x.sha === sha);
     return s ? `stash ${quote(s.message)}` : sha ? 'the stash' : 'the latest stash';
   };
-  const running = snap?.opState ? OP_NAME[snap.opState] ?? snap.opState : 'operation';
-  const w = (done: string, failed: string, quiet = false): OpWords => ({ done, failed, quiet });
+  const running = snap?.opState ?? 'operation';
+  const w = (done: string | null, failed: string): OpWords => ({ done, failed });
   const stops = (words: OpWords, doing: string): OpWords => ({ ...words, conflict: `${doing} stopped on conflicts` });
   switch (op) {
     case 'undo':
-      return w('Undone', `Couldn't undo ${snap?.journal.undo ? quote(snap.journal.undo) : 'the last action'}`);
+      return w(null, `Couldn't undo ${snap?.journal.undo ? quote(snap.journal.undo) : 'the last action'}`);
     case 'redo':
-      return w('Redone', `Couldn't redo ${snap?.journal.redo ? quote(snap.journal.redo) : 'the last undone action'}`);
+      return w(null, `Couldn't redo ${snap?.journal.redo ? quote(snap.journal.redo) : 'the last undone action'}`);
     case 'stage':
-      return w(`Staged ${files(p)}`, `Couldn't stage ${files(p)}`, true);
+      return w(null, `Couldn't stage ${files(p)}`);
     case 'unstage':
-      return w(`Unstaged ${files(p)}`, `Couldn't unstage ${files(p)}`, true);
+      return w(null, `Couldn't unstage ${files(p)}`);
     case 'discard':
       return w(`Discarded changes to ${files(p, 'the files')}`, `Couldn't discard changes to ${files(p, 'the files')}`);
     case 'discardAll':
       return w('Discarded all uncommitted changes', "Couldn't discard all uncommitted changes");
     case 'applyLines':
-      return w('Applied the selected lines', "Couldn't apply the selected lines", true);
+      return w(null, "Couldn't apply the selected lines");
     case 'resolveConflict':
-      return w(`Resolved ${str(p.path)}`, `Couldn't save the resolution of ${str(p.path)}`, true);
+      return w(null, `Couldn't save the resolution of ${str(p.path)}`);
     case 'takeSide':
       return w(
         `Resolved ${str(p.path)} with ${p.side === 'ours' ? 'our' : 'their'} version`,
@@ -68,11 +66,11 @@ export function describeOp(op: string, p: Record<string, unknown>, snap: Snapsho
         : w(`Committed to ${branch}: ${quote(subject)}`, `Couldn't commit to ${branch}`);
     }
     case 'restoreFile':
-      return w(`Restored ${str(p.path)}`, `Couldn't restore ${str(p.path)}`);
+      return w(null, `Couldn't restore ${str(p.path)}`);
     case 'ignore':
-      return w(`Ignored ${files(p, 'the files')}`, `Couldn't ignore ${files(p, 'the files')}`);
+      return w(null, `Couldn't ignore ${files(p, 'the files')}`);
     case 'untrack':
-      return w(`Stopped tracking ${files(p, 'the files')}`, `Couldn't stop tracking ${files(p, 'the files')}`);
+      return w(null, `Couldn't stop tracking ${files(p, 'the files')}`);
     case 'checkout':
       return w(`Checked out ${short(p.ref)}`, `Couldn't check out ${short(p.ref)}`);
     case 'checkoutCommit':
@@ -118,19 +116,19 @@ export function describeOp(op: string, p: Record<string, unknown>, snap: Snapsho
         `Couldn't fetch ${snap && snap.remotes.length === 1 ? snap.remotes[0] : 'from the remotes'}`,
       );
     case 'fetchRemote':
-      return w(`Fetched ${str(p.remote)}`, `Couldn't fetch ${str(p.remote)}`);
+      return w(null, `Couldn't fetch ${str(p.remote)}`);
     case 'pull':
-      return stops(w(`Pulled into ${branch}`, `Couldn't pull into ${branch}`), `Pulling into ${branch}`);
+      return stops(w(null, `Couldn't pull into ${branch}`), `Pulling into ${branch}`);
     case 'push': {
       const to = p.remote ? ` to ${str(p.remote)}` : snap?.upstream ? ` to ${snap.upstream}` : '';
-      return w(`Pushed ${branch}${to}`, `Couldn't ${p.force ? 'force-push' : 'push'} ${branch}${to}`);
+      return w(null, `Couldn't ${p.force ? 'force-push' : 'push'} ${branch}${to}`);
     }
     case 'remoteAdd':
-      return w(`Added remote ${str(p.name)}`, `Couldn't add remote ${str(p.name)}`);
+      return w(null, `Couldn't add remote ${str(p.name)}`);
     case 'remoteRename':
       return w(`Renamed remote ${str(p.name)} to ${str(p.to)}`, `Couldn't rename remote ${str(p.name)}`);
     case 'remoteRemove':
-      return w(`Removed remote ${str(p.name)}`, `Couldn't remove remote ${str(p.name)}`);
+      return w(null, `Couldn't remove remote ${str(p.name)}`);
     case 'remoteSetUrl':
       return w(`Changed the URL of ${str(p.name)} to ${str(p.url)}`, `Couldn't change the URL of ${str(p.name)}`);
     case 'setUpstream':
@@ -138,11 +136,11 @@ export function describeOp(op: string, p: Record<string, unknown>, snap: Snapsho
     case 'unsetUpstream':
       return w(`${str(p.branch)} no longer tracks a remote branch`, `Couldn't stop ${str(p.branch)} tracking its upstream`);
     case 'pushTag':
-      return w(`Pushed tag ${str(p.tag)} to ${str(p.remote)}`, `Couldn't push tag ${str(p.tag)} to ${str(p.remote)}`);
+      return w(null, `Couldn't push tag ${str(p.tag)} to ${str(p.remote)}`);
     case 'deleteRemoteBranch':
-      return w(`Deleted ${str(p.branch)} from ${str(p.remote)}`, `Couldn't delete ${str(p.branch)} from ${str(p.remote)}`);
+      return w(null, `Couldn't delete ${str(p.branch)} from ${str(p.remote)}`);
     case 'deleteRemoteTag':
-      return w(`Deleted tag ${str(p.tag)} from ${str(p.remote)}`, `Couldn't delete tag ${str(p.tag)} from ${str(p.remote)}`);
+      return w(null, `Couldn't delete tag ${str(p.tag)} from ${str(p.remote)}`);
     case 'stashPush': {
       const what = files(p, 'all uncommitted changes');
       return w(`Stashed ${what}${p.message ? ` as ${quote(str(p.message))}` : ''}`, `Couldn't stash ${what}`);
@@ -152,7 +150,7 @@ export function describeOp(op: string, p: Record<string, unknown>, snap: Snapsho
     case 'stashPop':
       return stops(w(`Applied and removed ${stash(p.sha)}`, `Couldn't pop ${stash(p.sha)}`), `Popping ${stash(p.sha)}`);
     case 'stashApplyFile':
-      return w(`Applied ${str(p.path)} from ${stash(p.sha)}`, `Couldn't apply ${str(p.path)} from ${stash(p.sha)}`);
+      return w(null, `Couldn't apply ${str(p.path)} from ${stash(p.sha)}`);
     case 'stashDrop':
       return w(`Dropped ${stash(p.sha)}`, `Couldn't drop ${stash(p.sha)}`);
     case 'createTag':
@@ -168,24 +166,12 @@ export function describeOp(op: string, p: Record<string, unknown>, snap: Snapsho
     case 'worktreePrune':
       return w('Pruned worktrees whose folders are gone', "Couldn't prune worktrees");
     case 'workspaceCreate':
-      return w(`Created workspace on ${str(p.branch)}`, `Couldn't create a workspace on ${str(p.branch)}`);
+      return w(null, `Couldn't create a workspace on ${str(p.branch)}`);
     case 'workspaceDiscard':
-      return w('Discarded the workspace', `Couldn't discard the workspace at ${str(p.path)}`);
+      return w(null, `Couldn't discard the workspace at ${str(p.path)}`);
     case 'workspaceReviewed':
-      return w('Marked as reviewed', `Couldn't mark the workspace at ${str(p.path)} as reviewed`);
+      return w(null, `Couldn't mark the workspace at ${str(p.path)} as reviewed`);
     default:
-      return w('Done', `Couldn't ${op.replace(/([A-Z])/g, ' $1').toLowerCase()}`);
+      return w(null, `Couldn't ${op.replace(/([A-Z])/g, ' $1').toLowerCase()}`);
   }
-}
-
-/** The notification for `op` failing with `error`, for callers that ran it
- *  quietly to look at the error first. */
-export function opFailure(op: string, p: Record<string, unknown>, snap: Snapshot | null, error: string) {
-  return { title: describeOp(op, p, snap).failed, detail: error };
-}
-
-/** A failure that stopped on conflicts rather than failing outright. */
-export function stoppedOnConflicts(error: string): boolean {
-  // git says "CONFLICT (content): …", "Automatic merge failed; fix conflicts…", "could not apply …".
-  return /\bconflicts?\b|could not apply/i.test(error);
 }

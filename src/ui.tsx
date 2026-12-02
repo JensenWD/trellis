@@ -1,9 +1,32 @@
 // Shared UI plumbing: app context, dialogs, context menus, toasts, formatting.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertCircle, CircleCheck, X } from 'lucide-react';
 import type { GraphFilter } from './filter.ts';
 import type { DiffSpec, FileTab, PullRequests, Queued, Snapshot, Workspaces } from './types.ts';
+
+/** `1 file`, `3 files`. */
+export const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+
+/** A remembered value from local storage, or `fallback`. */
+export function readJson<T>(key: string, fallback: T): T {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) ?? 'null');
+    return value ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Remembers a value in local storage (silently not, when it is unavailable). */
+export function writeJson(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* storage unavailable: it just won't be remembered */
+  }
+}
 
 export const LANE_COLORS = [
   '#5eead4',
@@ -53,6 +76,8 @@ export interface MenuItem {
 export interface OpResult {
   ok: boolean;
   error?: string;
+  /** On failure: what failed, in words ("Couldn't merge x into main"). */
+  failed?: string;
   /** The action went into the undo history. */
   recorded?: boolean;
   /** Anything else the operation handed back (a created workspace's path). */
@@ -82,9 +107,11 @@ export interface Ctx {
   selected: string | null;
   draft: Draft;
   setDraft(draft: Draft): void;
-  /** Runs an operation, then reloads. `root`: run it in another worktree
-   *  of this repository (pushing a workspace's branch). */
-  op(op: string, params?: Record<string, unknown>, opts?: { quiet?: boolean; root?: string }): Promise<OpResult>;
+  /** Runs an operation, says what happened, then reloads (unless `refresh`
+   *  is false). `root`: run it in another worktree of this repository
+   *  (pushing a workspace's branch). `quiet`: the caller says what a failure
+   *  means, from the result's `failed` (the op's own words) and `error`. */
+  op(op: string, params?: Record<string, unknown>, opts?: { quiet?: boolean; root?: string; refresh?: boolean }): Promise<OpResult>;
   ask(config: AskConfig): Promise<Answers | null>;
   menu(e: MouseEvent, items: MenuItem[]): void;
   select(id: string | null, reveal?: boolean): void;
@@ -405,11 +432,19 @@ export interface Toast {
   count: number;
 }
 
-/** Notifications, newest first, at the top of the window. Hovering one
- *  keeps it until the mouse leaves. */
+/** Notifications, newest first, at the top of the visible tab's graph area
+ *  (under its toolbar, between its side panels, whatever their widths), or of
+ *  the window when no repository is open. Hovering one keeps it until the
+ *  mouse leaves. */
 export function Toasts({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: number) => void }) {
-  return (
-    <div className="toasts" aria-live="polite">
+  const [host, setHost] = useState<Element | null>(null);
+  // Looked for after each render: switching tabs moves them along.
+  useLayoutEffect(() => {
+    const found = document.querySelector('.app:not([hidden]) .center');
+    if (found !== host) setHost(found);
+  });
+  const list = (
+    <div className={`toasts ${host ? 'in-graph' : ''}`} aria-live="polite">
       {[...toasts].reverse().map((t) => (
         <div key={t.id} data-toast={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
           <span className="toast-icon" aria-hidden="true">
@@ -429,6 +464,7 @@ export function Toasts({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: num
       ))}
     </div>
   );
+  return host ? createPortal(list, host) : list;
 }
 
 const STATUS_LABEL: Record<string, string> = {

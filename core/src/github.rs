@@ -101,6 +101,11 @@ fn gh_error(e: String) -> String {
     }
 }
 
+/// What `gh` printed, as JSON, or why there is none, in words.
+fn gh_json(answer: Result<String, String>) -> Result<Value, String> {
+    serde_json::from_str(&answer.map_err(gh_error)?).map_err(|_| "GitHub CLI gave an answer Trellis could not read".to_string())
+}
+
 fn str_at<'a>(v: &'a Value, pointer: &str) -> &'a str {
     v.pointer(pointer).and_then(Value::as_str).unwrap_or("")
 }
@@ -208,12 +213,9 @@ pub fn pull_requests(root: &Path) -> PullRequests {
         .collect();
     let mut out =
         PullRequests { repo: Some(slug), remote: Some(remote), default_branch, owners, ..PullRequests::default() };
-    match listed {
-        Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(list) => out.prs = parse(&list),
-            Err(_) => out.error = Some("GitHub CLI gave an answer Trellis could not read".into()),
-        },
-        Err(e) => out.error = Some(gh_error(e)),
+    match gh_json(listed) {
+        Ok(list) => out.prs = parse(&list),
+        Err(e) => out.error = Some(e),
     }
     out
 }
@@ -223,7 +225,7 @@ pub fn pull_requests(root: &Path) -> PullRequests {
 /// One comment on a pull request: on the conversation, a review, or a review
 /// comment on a line of the diff. Everything in it comes from GitHub and is
 /// only ever shown (as rich text built from React elements).
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Comment {
     /// `comment`, `review` or `inline`.
@@ -273,12 +275,7 @@ pub fn parse_conversation(view: &Value, inline: &Value) -> Vec<Comment> {
             body: str_at(c, "/body").to_string(),
             date: str_at(c, "/createdAt").to_string(),
             url: web_url(str_at(c, "/url")),
-            state: None,
-            path: None,
-            line: None,
-            hunk: None,
-            id: None,
-            reply_to: None,
+            ..Comment::default()
         });
     }
     for r in view.get("reviews").and_then(Value::as_array).into_iter().flatten() {
@@ -293,13 +290,8 @@ pub fn parse_conversation(view: &Value, inline: &Value) -> Vec<Comment> {
             author: login(r, "/author/login"),
             body,
             date: str_at(r, "/submittedAt").to_string(),
-            url: None,
             state: Some(state).filter(|s| !s.is_empty()),
-            path: None,
-            line: None,
-            hunk: None,
-            id: None,
-            reply_to: None,
+            ..Comment::default()
         });
     }
     for c in inline.as_array().into_iter().flatten() {
@@ -313,12 +305,12 @@ pub fn parse_conversation(view: &Value, inline: &Value) -> Vec<Comment> {
             body: str_at(c, "/body").to_string(),
             date: str_at(c, "/created_at").to_string(),
             url: web_url(str_at(c, "/html_url")),
-            state: None,
             path: text(c, "/path"),
             line: c.get("line").and_then(Value::as_u64),
             hunk: hunk.filter(|h| !h.is_empty()),
             id: c.get("id").and_then(Value::as_u64),
             reply_to: c.get("in_reply_to_id").and_then(Value::as_u64),
+            ..Comment::default()
         });
     }
     // ISO 8601 times in UTC sort as text.
@@ -341,11 +333,7 @@ pub fn conversation(root: &Path, number: u64) -> Conversation {
         let inline = s.spawn(|| git::run_program(&program, &["api", &api], TIMEOUT));
         (view.join().unwrap_or_else(|_| Err(String::new())), inline.join().unwrap_or_else(|_| Err(String::new())))
     });
-    let read = |r: Result<String, String>| -> Result<Value, String> {
-        let text = r.map_err(gh_error)?;
-        serde_json::from_str(&text).map_err(|_| "GitHub CLI gave an answer Trellis could not read".to_string())
-    };
-    let (view, inline) = (read(view), read(inline));
+    let (view, inline) = (gh_json(view), gh_json(inline));
     let error = match (&view, &inline) {
         (Err(e), _) => Some(e.clone()),
         (Ok(_), Err(e)) => Some(format!("Comments on the diff could not be read: {e}")),

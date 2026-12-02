@@ -72,7 +72,7 @@ fn discarding_files_can_be_undone_and_redone() {
     let status = f.status();
 
     let res = f.ok("discard", json!({ "tracked": ["README.md"], "untracked": ["notes.txt"] }));
-    assert!(res["message"].as_str().unwrap().contains("Undo"));
+    assert_eq!((res["message"].as_str(), res["recorded"].as_bool()), (Some("Discarded changes to 2 files"), Some(true)), "undoable, which the app says");
     assert_eq!(f.read("README.md").unwrap(), b"# Fixture\n");
     assert!(f.read("notes.txt").is_none());
     assert_eq!(f.undo_label().as_deref(), Some("Discard changes to 2 files"));

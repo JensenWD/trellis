@@ -81,9 +81,12 @@ The first two are counted on the *Workspaces* section's header (open or not), on
 the **dock icon's badge**, for every open repository. When a workspace moves into one of them, a
 notification says so if the window has focus; if it doesn't, the dock icon bounces once. The app
 reads the queue for all open tabs every 10 seconds (and when the window regains focus) on a thread
-of its own, so the badge stays current while the window is hidden. That reading is cheap: session
-records, process ids and git's own file times, no `git status`, except for agents that finished and
-weren't reviewed, whose worktrees are read to tell whether they left work. (Without a process id
+of its own, so the badge stays current while the window is hidden. That reading is cheap: a
+repository without any session record costs a few file looks and no git at all; one with records,
+a worktree listing and its refs, then records, process ids and git's own file times, read once
+however many tabs show it. Only agents that finished and weren't reviewed have their worktree read
+(`git status`), to tell whether they left work, and only again when their record, index or HEAD
+changes or a minute has passed. (Without a process id
 to check, that reading counts only git's own files as recent activity, so such an agent may show as
 stale there a little sooner than in the list.)
 

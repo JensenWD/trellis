@@ -99,7 +99,7 @@ export function ConflictView({ path }: { path: string }) {
     if (res.ok) {
       ctx.toast({ title: `Resolved ${path}`, detail: 'Saved with your choices and marked resolved (staged).' });
       ctx.openDiff(null);
-    } else ctx.toast({ title: `Couldn't save the resolution of ${path}`, detail: res.error ?? 'Unknown error' }, 'error');
+    } else ctx.toast({ title: res.failed!, detail: res.error ?? 'Unknown error' }, 'error');
   };
 
   const whole = async (side: 'ours' | 'theirs') => {

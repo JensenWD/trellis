@@ -6,7 +6,7 @@ import { reveal } from './actions.ts';
 import { createPullRequest, prForRef } from './pulls.ts';
 import type { Agent, AttentionBucket, PullRequest, Queued, RefInfo, WorkspaceLoss, WorkspaceState, Worktree } from './types.ts';
 import type { Ctx, MenuItem } from './ui.tsx';
-import { baseName } from './ui.tsx';
+import { baseName, plural } from './ui.tsx';
 
 /** Selection key of a workspace (the detail panel shows it). */
 export const wsKey = (path: string) => `ws:${path}`;
@@ -47,12 +47,26 @@ export const agentPresent = (agent: Agent | null | undefined) =>
 export const agentFinished = (agent: Agent | null | undefined) =>
   agent?.liveness === 'done' || agent?.liveness === 'failed' || agent?.liveness === 'stale';
 
+/** Whether its work can be marked reviewed (or already is). */
+export const canMarkReviewed = (agent: Agent | null | undefined) =>
+  !!agent && !agent.unreadable && (agentFinished(agent) || !!agent.reviewed);
+
 /** Where a worktree stands in the attention queue: from its full reading,
  *  else from the queue across repositories, else nowhere. */
 export function attentionOf(ctx: Ctx, path: string): AttentionBucket {
   const ws = stateOf(ctx, path);
   if (ws && !ws.pending) return ws.attention;
   return ctx.queue.find((q) => q.path === path)?.attention ?? ws?.attention ?? 'none';
+}
+
+/** How many of `items` need you or are ready to review: a badge on a tab
+ *  and on the Workspaces section's header (nothing when none do). */
+export function AttentionBadge({ items }: { items: Queued[] }) {
+  const needs = items.filter((q) => q.attention === 'needs-you').length;
+  const review = items.filter((q) => q.attention === 'review').length;
+  if (!needs && !review) return null;
+  const tip = [needs && `${needs} waiting for you`, review && `${review} ready to review`].filter(Boolean).join(', ');
+  return createElement('span', { className: `attn-badge ${needs ? 'needs-you' : 'review'}`, 'data-tip': `Workspaces: ${tip}` }, needs + review);
 }
 
 /** A queue entry in words, for a notification. */
@@ -76,7 +90,6 @@ export const STATUS_LABEL: Record<string, string> = {
   failed: 'failed',
 };
 
-const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 
 /** Compact age: `now`, `5m`, `3h`, `2d`. */
 export function age(seconds: number | null | undefined): string {
@@ -210,7 +223,8 @@ export async function mergeWorkspace(ctx: Ctx, wt: Worktree) {
 
 /** Takes a finished agent's work out of the review queue, or puts it back. */
 export async function markReviewed(ctx: Ctx, wt: Worktree, reviewed: boolean) {
-  const res = await ctx.op('workspaceReviewed', { path: wt.path, reviewed });
+  // Only the record changes: no need to read the repository again.
+  const res = await ctx.op('workspaceReviewed', { path: wt.path, reviewed }, { refresh: false });
   if (res.ok) void ctx.loadWorkspaces(true);
 }
 
@@ -367,7 +381,7 @@ export function workspaceItems(ctx: Ctx, wt: Worktree): MenuItem[] {
         : { label: 'Create pull request…', onClick: () => void workspacePullRequest(ctx, wt) },
     );
   }
-  if (ws?.agent && !ws.agent.unreadable && (agentFinished(ws.agent) || ws.agent.reviewed)) {
+  if (ws?.agent && canMarkReviewed(ws.agent)) {
     items.push(
       ws.agent.reviewed
         ? { label: 'Put back in the review queue', onClick: () => void markReviewed(ctx, wt, false) }

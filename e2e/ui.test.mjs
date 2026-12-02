@@ -150,6 +150,7 @@ export default async function ({ page, port, work, check, ghState }) {
   check((await pr.locator('li.md-task input:checked').count()) === 1 && (await pr.locator('li.md-task input').count()) === 2, 'task list');
   check((await pr.locator('table th').count()) === 2 && (await pr.locator('table td').nth(1).getAttribute('style'))?.includes('center'), 'table, aligned');
   check((await pr.locator('blockquote').textContent()) === 'quoted', 'quote');
+  check(!/mono|Menlo|Consolas/i.test(await pr.locator('table td').first().evaluate((td) => getComputedStyle(td).fontFamily)), "a table in text isn't styled as a diff");
   check((await pr.locator('.md-image').textContent()) === 'the form', 'a picture is a link to it, never fetched');
   check((await pr.locator('img').count()) === 0, 'no image element');
   check((await pr.textContent()).includes('<a href="javascript:alert(1)" onclick="window.__prXss=1">click</a>'), 'raw links shown as text');

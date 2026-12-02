@@ -9,7 +9,7 @@ import { core } from './api.ts';
 import { languageOf, lineHtml, loadHighlighter, wordDiff } from './highlight.ts';
 import type { Highlighter, Range, Segment } from './highlight.ts';
 import type { DiffSpec } from './types.ts';
-import { shortSha, useApp } from './ui.tsx';
+import { plural, shortSha, useApp } from './ui.tsx';
 
 const MAX_LINES = 6000;
 /** Appended by the core when it cuts a diff short. */
@@ -102,7 +102,6 @@ export function parse(diff: string): Parsed {
 
 const keyOf = (l: { hunk: number; body: number }) => `${l.hunk}:${l.body}`;
 const isChange = (l: Line) => l.type === 'add' || l.type === 'del';
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 type Layout = 'inline' | 'split';
 const LAYOUT_KEY = 'trellis.diffLayout';
@@ -391,12 +390,11 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
       recorded &&= !!res.recorded;
       if (!res.ok) {
         const verb = mode === 'stage' ? 'Staged' : mode === 'unstage' ? 'Unstaged' : 'Discarded';
-        const action = mode === 'stage' ? 'stage' : mode === 'unstage' ? 'unstage' : 'discard';
         ctx.toast(
           {
             title: done
               ? `${verb} ${done} of ${ordered.length} changes in ${spec.path}, then stopped`
-              : `Couldn't ${action} the selected changes in ${spec.path}`,
+              : `Couldn't ${mode} the selected changes in ${spec.path}`,
             detail: res.error ?? 'Unknown error',
           },
           'error',

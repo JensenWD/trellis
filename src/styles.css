@@ -364,10 +364,6 @@ h2 {
   border-right: 0;
 }
 
-.main.wide .pane-split.edge-right {
-  display: none;
-}
-
 /* ---- pane handles (panes.tsx) ---- */
 
 .pane-split {
@@ -1322,20 +1318,14 @@ button.side-group:hover {
   overflow-x: auto;
 }
 
-.markdown table,
-.diff .markdown table {
+.markdown table {
   border-collapse: collapse;
-  min-width: 0;
-  font: inherit;
   font-size: 0.95em;
 }
 
 .markdown th,
-.markdown td,
-.diff .markdown th,
-.diff .markdown td {
+.markdown td {
   padding: 4px 9px;
-  white-space: pre-line;
   border: 1px solid var(--border);
   text-align: left;
 }
@@ -1642,19 +1632,19 @@ button.side-group:hover {
   flex: none;
 }
 
-.diff table {
+.diff-body table {
   border-collapse: collapse;
   min-width: 100%;
   font: 13px/1.6 var(--mono);
 }
 
-.diff td {
+.diff-body td {
   padding: 0 8px;
   white-space: pre;
   vertical-align: top;
 }
 
-.diff .ln {
+.diff-body .ln {
   width: 1%;
   min-width: 38px;
   text-align: right;
@@ -1663,7 +1653,7 @@ button.side-group:hover {
   -webkit-user-select: none;
 }
 
-.diff .sign {
+.diff-body .sign {
   width: 1%;
   padding: 0 2px 0 8px;
   user-select: none;
@@ -1753,70 +1743,70 @@ button.side-group:hover {
 }
 
 /* Side-by-side layout: cells carry the add/del colouring. */
-.diff table.split {
+.diff-body table.split {
   table-layout: fixed;
   width: 100%;
   min-width: 0;
 }
 
-.diff table.split col.col-ln {
+.diff-body table.split col.col-ln {
   width: 52px;
 }
 
-.diff table.split col.col-sign {
+.diff-body table.split col.col-sign {
   width: 24px;
 }
 
-.diff table.split td.code {
+.diff-body table.split td.code {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.diff tr.sl td:nth-child(4) {
+.diff-body tr.sl td:nth-child(4) {
   border-left: 1px solid var(--border);
 }
 
-.diff td.add {
+.diff-body td.add {
   background: rgba(122, 217, 143, 0.13);
 }
 
-.diff td.del {
+.diff-body td.del {
   background: rgba(242, 118, 126, 0.13);
 }
 
-.diff td.sign.add {
+.diff-body td.sign.add {
   color: var(--add);
 }
 
-.diff td.sign.del {
+.diff-body td.sign.del {
   color: var(--del);
 }
 
-.diff td.filler {
+.diff-body td.filler {
   background: repeating-linear-gradient(-45deg, transparent 0 5px, rgba(255, 255, 255, 0.025) 5px 10px);
 }
 
-.diff td.pick.ln,
-.diff td.pick.sign {
+.diff-body td.pick.ln,
+.diff-body td.pick.sign {
   cursor: pointer;
 }
 
-.diff tr.sl td.pick.ln:hover,
-.diff tr.sl td.pick.sign:hover {
+.diff-body tr.sl td.pick.ln:hover,
+.diff-body tr.sl td.pick.sign:hover {
   color: var(--text);
 }
 
-.diff td.ln.sel,
-.diff td.sign.sel {
+.diff-body td.ln.sel,
+.diff-body td.sign.sel {
   background: rgba(94, 234, 212, 0.28);
   color: var(--text);
 }
 
-.diff td.code.add.sel {
+.diff-body td.code.add.sel {
   background: rgba(122, 217, 143, 0.26);
 }
 
-.diff td.code.del.sel {
+.diff-body td.code.del.sel {
   background: rgba(242, 118, 126, 0.26);
 }
 
@@ -2100,22 +2090,28 @@ td.del .wd {
   background: var(--border);
 }
 
-/* Notifications drop in at the top, newest first: just under the tabs and
-   the toolbar (so they never cover its buttons), centred over the graph
-   (so they never cover the side panels' buttons). Only the notifications
-   themselves take clicks. */
+/* Notifications drop in at the top, newest first: inside the visible tab's
+   graph area (`.in-graph`: under the toolbar, between the side panels, so
+   they cover none of their buttons), or the window's when no repository is
+   open. Only the notifications themselves take clicks. */
 .toasts {
-  --graph-w: calc(100vw - var(--pane-side, 264px) - var(--pane-detail, 384px));
   position: fixed;
-  top: 108px;
-  left: max(14px, calc(var(--pane-side, 264px) + var(--graph-w) / 2 - min(560px, max(300px, var(--graph-w) - 24px)) / 2));
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
   z-index: 70;
-  width: min(560px, max(300px, calc(var(--graph-w) - 24px)), calc(100vw - 28px));
+  width: min(560px, calc(100vw - 28px));
   pointer-events: none;
+}
+
+.toasts.in-graph {
+  position: absolute;
+  top: 10px;
+  width: min(560px, calc(100% - 24px));
 }
 
 .toast {
@@ -3129,8 +3125,7 @@ button.blame-tag:hover {
 
 /* Counts of workspaces that need you or are ready to review: on the
    Workspaces section's header (open or not) and on each tab. */
-.attn-badge,
-.tab-attention {
+.attn-badge {
   flex: none;
   min-width: 17px;
   padding: 0 5px;
@@ -3144,8 +3139,7 @@ button.blame-tag:hover {
   background: var(--accent);
 }
 
-.attn-badge.needs-you,
-.tab-attention.needs-you {
+.attn-badge.needs-you {
   background: var(--warn);
 }
 

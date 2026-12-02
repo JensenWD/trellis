@@ -314,7 +314,7 @@ fn flag(p: &Value, key: &str) -> bool {
     p.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
-fn list<'a>(p: &'a Value, key: &str) -> Vec<&'a str> {
+pub(crate) fn list<'a>(p: &'a Value, key: &str) -> Vec<&'a str> {
     p.get(key)
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_str).collect())
@@ -433,7 +433,7 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
                 Ok(())
             })?;
             if entry.is_some() {
-                message = Some(format!("{}. Undo with ⌘Z.", label.replacen("Discard", "Discarded", 1)));
+                message = Some(label.replacen("Discard", "Discarded", 1));
             }
             entry
         }
@@ -528,7 +528,7 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             }
             kept.map(|(head, sha)| {
                 forget(root, &sha);
-                message = Some("Discarded all changes. Undo with ⌘Z.".into());
+                message = Some("Discarded all changes".into());
                 Entry { label: "Discard all changes".into(), action: Action::DiscardAll { sha, head } }
             })
         }
@@ -579,7 +579,7 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
                 git::write(root, &with_paths(&["restore", &source, "--worktree"], &[path])).map(drop)
             })?;
             message = Some(match entry {
-                Some(_) => format!("Restored {path} from {}. Undo with ⌘Z.", short(&commit)),
+                Some(_) => format!("Restored {path} from {}", short(&commit)),
                 None => format!("{path} already matches {}", short(&commit)),
             });
             entry
@@ -799,19 +799,15 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
                 .as_deref()
                 .ok_or("HEAD is detached; check out a branch before pulling")?;
             let upstream = format!("{branch}@{{upstream}}");
-            if git::try_read(root, &["rev-parse", "--abbrev-ref", &upstream]).is_none() {
-                return Err(format!(
-                    "{branch} has no upstream branch. Push it first to set one."
-                ));
-            }
+            let Some(from) = git::try_read(root, &["rev-parse", "--abbrev-ref", &upstream]) else {
+                return Err(format!("{branch} has no upstream branch. Push it first to set one."));
+            };
             let args: &[&str] = match opt_text(p, "mode").unwrap_or("ff") {
                 "ff-only" => &["pull", "--ff-only"],
                 "rebase" => &["pull", "--rebase"],
                 _ => &["pull", "--no-rebase", "--ff", "--no-edit"],
             };
             let out = git::network(root, args)?;
-            let from = git::try_read(root, &["rev-parse", "--abbrev-ref", &format!("{branch}@{{upstream}}")])
-                .unwrap_or_else(|| "its upstream".into());
             message = Some(if out.contains("Already up to date") {
                 format!("{branch} is already up to date with {from}")
             } else {
@@ -830,14 +826,13 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
                 .as_deref()
                 .ok_or("HEAD is detached; check out a branch before pushing")?;
             let upstream = format!("{branch}@{{upstream}}");
-            let has_upstream =
-                git::try_read(root, &["rev-parse", "--abbrev-ref", &upstream]).is_some();
+            let tracked = git::try_read(root, &["rev-parse", "--abbrev-ref", &upstream]);
             let mut args = vec!["push"];
             if flag(p, "force") {
                 args.push("--force-with-lease");
             }
             let remote;
-            if !has_upstream {
+            if tracked.is_none() {
                 let remotes = read::remotes(root);
                 remote = match opt_text(p, "remote") {
                     Some(r) => safe(r)?.to_string(),
@@ -847,12 +842,14 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
                 args.extend(["-u", &remote, branch]);
             }
             git::network(root, &args)?;
-            let to = git::try_read(root, &["rev-parse", "--abbrev-ref", &upstream]).unwrap_or_else(|| "its remote".into());
             let verb = if flag(p, "force") { "Force-pushed" } else { "Pushed" };
-            message = Some(if has_upstream {
-                format!("{verb} {branch} to {to}")
-            } else {
-                format!("{verb} {branch} to {to} (new branch on the remote; {branch} now tracks it)")
+            message = Some(match tracked {
+                Some(to) => format!("{verb} {branch} to {to}"),
+                // `-u` just set the upstream: read it now.
+                None => {
+                    let to = git::try_read(root, &["rev-parse", "--abbrev-ref", &upstream]).unwrap_or_else(|| "its remote".into());
+                    format!("{verb} {branch} to {to} (new branch on the remote; {branch} now tracks it)")
+                }
             });
             None
         }

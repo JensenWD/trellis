@@ -97,7 +97,7 @@ export default async function ({ page, port, work, check }) {
   await refresh(page);
   await page.waitForFunction(() => document.documentElement.dataset.attention === '1');
   check((await page.locator('.sidebar [data-section="worktrees"] .attn-badge.needs-you').textContent()) === '1', 'section header counts it');
-  check((await page.locator('.tab.active .tab-attention.needs-you').textContent()) === '1', 'so does the tab');
+  check((await page.locator('.tab.active .attn-badge.needs-you').textContent()) === '1', 'so does the tab');
   check((await page.locator('.toast:has-text("claude-code is waiting for you in work-agent")').count()) === 1, 'a notice when it starts waiting');
 
   // A session that ends keeps its record: finished, ready to review.
@@ -111,7 +111,7 @@ export default async function ({ page, port, work, check }) {
   check((await page.locator('.ws-panel .detail-title .ws-pill').textContent()) === 'Finished', 'finished');
   await refresh(page);
   await page.waitForFunction(() => document.documentElement.dataset.attention === '1');
-  check((await page.locator('.tab.active .tab-attention.review').count()) === 1, 'still counted, as work to review');
+  check((await page.locator('.tab.active .attn-badge.review').count()) === 1, 'still counted, as work to review');
   // Marking it reviewed takes it out; putting it back returns it.
   await page.click('.ws-panel .ws-attention.review button:has-text("Mark reviewed")');
   await page.waitForSelector(`.sidebar .ws-item[data-worktree="${agent}"][data-attention="quiet"]`);

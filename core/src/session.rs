@@ -300,18 +300,11 @@ pub fn update(cwd: &Path, status: &str, task: Option<&str>) -> Result<Value, Str
     if !STATUSES.contains(&status) {
         return Err(format!("--status must be one of {}", STATUSES.join(", ")));
     }
-    let bytes = match read_bytes(&path) {
-        None => return Err("There is no session record in this worktree. Start one with: trellis session start".into()),
-        Some((bytes, _)) => bytes.map_err(|why| format!("The session record can't be updated: {why}"))?,
+    let mut record = match load(&path) {
+        Ok(Some(record)) => record,
+        Ok(None) => return Err("There is no session record in this worktree. Start one with: trellis session start".into()),
+        Err(why) => return Err(format!("The session record can't be updated: {why}. Start a new session.")),
     };
-    let mut record = match serde_json::from_slice::<Value>(&bytes) {
-        Ok(Value::Object(map)) => map,
-        _ => return Err("The session record can't be updated: it is not a JSON object. Start a new session.".into()),
-    };
-    match record.get("version").and_then(Value::as_u64) {
-        Some(RECORD_VERSION) => {}
-        _ => return Err(format!("The session record is not format version {RECORD_VERSION}. Start a new session.")),
-    }
     record.insert("status".into(), json!(status));
     if let Some(task) = task {
         record.insert("task".into(), json!(required("task", task, 200)?));
@@ -334,7 +327,8 @@ fn load(path: &Path) -> Result<Option<Map<String, Value>>, String> {
     };
     match serde_json::from_slice::<Value>(&bytes) {
         Ok(Value::Object(map)) if map.get("version").and_then(Value::as_u64) == Some(RECORD_VERSION) => Ok(Some(map)),
-        _ => Err(format!("it is not a format version {RECORD_VERSION} record")),
+        Ok(Value::Object(_)) => Err(format!("it is not format version {RECORD_VERSION}")),
+        _ => Err("it is not a JSON object".into()),
     }
 }
 

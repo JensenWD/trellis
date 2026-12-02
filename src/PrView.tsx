@@ -3,7 +3,7 @@
 // on its diff, read from GitHub when it is shown) and its checks. Everything
 // shown comes from GitHub: descriptions and comments are rich text built as
 // React elements (see markdown.tsx), never as HTML; the rest is text.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ExternalLink, FileCode, GitBranch, GitPullRequest, MessageSquare, RefreshCw, X } from 'lucide-react';
 import { core } from './api.ts';
 import type { PrComment, PrConversation } from './types.ts';
@@ -11,7 +11,7 @@ import { CiIcon } from './CiIcon.tsx';
 import { Markdown } from './markdown.tsx';
 import { Splitter } from './panes.tsx';
 import { canCheckout, checkoutPr, checksSummary, ciLabel, openLink } from './pulls.ts';
-import { formatDate, useApp } from './ui.tsx';
+import { formatDate, plural, useApp } from './ui.tsx';
 
 const REVIEW: Record<string, string> = {
   APPROVED: 'Approved',
@@ -81,26 +81,29 @@ function Conversation({ number, reloads }: { number: number; reloads: number }) 
     };
   }, [root, number, reloads]);
 
-  if (!data && !error) return <div className="pr-conversation dim">Reading comments…</div>;
-  const comments = data?.comments ?? [];
   // Threads of review comments: each reply joins the comment it answers.
-  const threads = new Map<number, Thread>();
-  const items: ({ kind: 'one'; c: PrComment } | { kind: 'thread'; t: Thread })[] = [];
-  for (const c of comments) {
-    if (c.kind === 'inline' && c.replyTo !== null && threads.has(c.replyTo)) {
-      threads.get(c.replyTo)!.replies.push(c);
-      if (c.id !== null) threads.set(c.id, threads.get(c.replyTo)!);
-    } else if (c.kind === 'inline') {
-      const t = { first: c, replies: [] };
-      if (c.id !== null) threads.set(c.id, t);
-      items.push({ kind: 'thread', t });
-    } else items.push({ kind: 'one', c });
-  }
-  const count = comments.length;
+  const items = useMemo(() => {
+    const threads = new Map<number, Thread>();
+    const out: ({ kind: 'one'; c: PrComment } | { kind: 'thread'; t: Thread })[] = [];
+    for (const c of data?.comments ?? []) {
+      const thread = c.kind === 'inline' && c.replyTo !== null ? threads.get(c.replyTo) : undefined;
+      if (thread) {
+        thread.replies.push(c);
+        if (c.id !== null) threads.set(c.id, thread);
+      } else if (c.kind === 'inline') {
+        const t = { first: c, replies: [] };
+        if (c.id !== null) threads.set(c.id, t);
+        out.push({ kind: 'thread', t });
+      } else out.push({ kind: 'one', c });
+    }
+    return out;
+  }, [data]);
+  if (!data && !error) return <div className="pr-conversation dim">Reading comments…</div>;
+  const count = data?.comments.length ?? 0;
   return (
     <section className="pr-conversation" aria-label="Conversation">
       <h3>
-        <MessageSquare size={14} /> {count ? `${count} comment${count === 1 ? '' : 's'}` : 'No comments yet'}
+        <MessageSquare size={14} /> {count ? plural(count, 'comment') : 'No comments yet'}
       </h3>
       {(error ?? data?.error) && <div className="pr-conversation-error">{error ?? data?.error}</div>}
       {items.map((item, i) =>
@@ -154,7 +157,6 @@ export function PrView({ number }: { number: number }) {
   }, [ctx]);
 
   const loaded = !!pr?.headSha && ctx.snap.rows.some((r) => r.id === pr.headSha);
-  const updated = pr ? Date.parse(pr.updatedAt) / 1000 : 0;
 
   return (
     <div className="diff pr-view">
@@ -192,7 +194,7 @@ export function PrView({ number }: { number: number }) {
                 <strong>{pr.author}</strong> wants to merge <code>{pr.crossRepository ? `${pr.headOwner}:${pr.head}` : pr.head}</code>{' '}
                 into <code>{pr.base}</code>
               </span>
-              {updated > 0 && <span className="dim">Updated {formatDate(updated)}</span>}
+              {pr.updatedAt && when(pr.updatedAt) && <span className="dim">Updated {when(pr.updatedAt)}</span>}
             </div>
             <div className="pr-actions">
               <button className="btn small" disabled={ctx.busy || !canCheckout(ctx, pr)} onClick={() => void checkoutPr(ctx, pr)}

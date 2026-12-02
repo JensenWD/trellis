@@ -302,10 +302,18 @@ fn has_work(ws: &Workspace) -> Option<bool> {
     match (ws.changed, ws.ahead) {
         (Some(c), _) if c > 0 => Some(true),
         (_, Some(a)) if a > 0 => Some(true),
+        (Some(0), Some(0)) => Some(false),
         // No base to be ahead of: only uncommitted files count.
-        (Some(0), Some(0)) | (Some(0), None) if ws.base.is_none() || ws.ahead.is_some() => Some(false),
+        (Some(0), None) if ws.base.is_none() => Some(false),
         _ => None,
     }
+}
+
+/// The latest change git itself made in a worktree's git directory.
+const GIT_FILES: [&str; 3] = ["index", "logs/HEAD", "HEAD"];
+
+fn git_activity(admin: Option<&Path>, since: Option<i64>) -> Option<i64> {
+    GIT_FILES.iter().map(|f| admin.and_then(|a| modified(&a.join(f)))).fold(since, Option::max)
 }
 
 // ---- refs, base and default branch -----------------------------------------------
@@ -455,10 +463,7 @@ fn inspect(job: &Job, now: i64) -> Workspace {
         op_state: job.admin.as_deref().and_then(|a| a.to_str()).and_then(read::op_state),
         ..Workspace::default()
     };
-    let mut activity = job.commit_time;
-    for file in ["index", "logs/HEAD", "HEAD"] {
-        activity = activity.max(job.admin.as_deref().and_then(|a| modified(&a.join(file))));
-    }
+    let mut activity = git_activity(job.admin.as_deref(), job.commit_time);
     if wt.prunable || !dir.is_dir() {
         ws.error = Some("The worktree's folder is missing.".into());
     } else {
@@ -612,7 +617,6 @@ pub struct Queued {
     pub task: Option<String>,
     pub session: Option<String>,
     pub liveness: &'static str,
-    pub reason: String,
 }
 
 /// How long a finished workspace's "did it leave work?" answer is trusted
@@ -620,71 +624,152 @@ pub struct Queued {
 /// show there).
 const FINISHED_RECHECK: i64 = 60;
 
-/// Finished workspaces' last full readings, by worktree path: `(when, git
-/// files' times, the reading)`.
-fn finished_cache() -> &'static Mutex<HashMap<String, (i64, Vec<Option<i64>>, Workspace)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (i64, Vec<Option<i64>>, Workspace)>>> = OnceLock::new();
+/// A finished workspace's last full reading: when, its git files' and
+/// record's times then, and what it found (the agent and its place).
+type Finished = (i64, Vec<Option<i64>>, Agent, &'static str);
+
+fn finished_cache() -> &'static Mutex<HashMap<String, Finished>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Finished>>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
+}
+
+/// Whether any worktree of the repository whose common git directory is
+/// `common` has a session record: a file look per worktree, no git.
+fn has_records(common: &Path) -> bool {
+    let has = |dir: &Path| std::fs::symlink_metadata(dir.join(RECORD_FILE)).is_ok();
+    has(common) || std::fs::read_dir(common.join("worktrees")).is_ok_and(|d| d.flatten().any(|e| has(&e.path())))
 }
 
 /// The agents in every worktree of the repositories at `roots`, for the
 /// attention queue (the dock badge, notifications, tab badges). Cheap enough
-/// to run every few seconds: records, process ids and file times only, no
-/// git status, except for agents that finished and weren't reviewed, whose
-/// worktrees are read to tell whether they left work (again only when their
-/// record, index or HEAD changed, or a minute has passed). Worktrees without
-/// an agent are left out. A worktree shared by several roots (two tabs on one
-/// repository) is listed under each; count it once by its path.
+/// to run every few seconds: a repository with no session record costs a
+/// few file looks and no git at all; one with records, a worktree listing
+/// and its refs, then records, process ids and file times. Only agents that
+/// finished and weren't reviewed have their worktree read (git status), to
+/// tell whether they left work, and only again when its record, index or
+/// HEAD changed or a minute has passed. Each repository is read once however
+/// many roots (tabs) show it, and its worktrees listed under each root;
+/// count a worktree once by its path.
 ///
 /// Without a process id to check, "recent activity" here only counts git's
 /// own files (not changed files' times), so such an agent may read as stale
 /// a little sooner than in the full listing.
 pub fn attention(roots: &[String]) -> Vec<Queued> {
     let now = now();
+    let mut by_repo: HashMap<String, Vec<Queued>> = HashMap::new();
+    let mut finished = HashSet::new();
     let mut out = Vec::new();
     for root in roots {
-        let Ok(repo) = read::resolve(Path::new(root)) else { continue };
-        let (jobs, _) = jobs(&repo, GIT_TIMEOUT);
-        for job in jobs {
-            let times: Vec<Option<i64>> = ["index", "logs/HEAD", "HEAD", RECORD_FILE]
-                .iter()
-                .map(|f| job.admin.as_deref().and_then(|a| modified(&a.join(f))))
-                .collect();
-            let activity = times[..3].iter().copied().fold(job.commit_time, Option::max);
-            let Some(mut agent) = agent(job.admin.as_deref(), activity, now) else { continue };
-            let mut attention = bucket(Some(&agent), None);
-            if attention == "review" {
-                // Finished: did it leave anything? Read the worktree for real,
-                // unless a recent reading still holds.
-                let key = job.wt.path.clone();
-                let cached = {
-                    let cache = finished_cache().lock().unwrap_or_else(|e| e.into_inner());
-                    cache.get(&key).filter(|(at, t, _)| *t == times && now - at < FINISHED_RECHECK).map(|(_, _, ws)| ws.clone())
-                };
-                let ws = cached.unwrap_or_else(|| {
-                    let ws = inspect(&job, now);
-                    finished_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key, (now, times.clone(), ws.clone()));
-                    ws
-                });
-                if let Some(full) = ws.agent {
-                    agent = full;
-                    attention = ws.attention;
-                }
+        let path = Path::new(root);
+        let Some(info) = read::locate(path).or_else(|| read::resolve(path).ok()) else { continue };
+        let found = by_repo.entry(read::canonical(&info.common_dir)).or_insert_with(|| {
+            if has_records(Path::new(&info.common_dir)) {
+                queue_of(path, now, &mut finished)
+            } else {
+                Vec::new()
             }
-            out.push(Queued {
-                root: root.clone(),
-                path: job.wt.path.clone(),
-                branch: job.wt.branch.clone(),
-                attention,
-                agent: agent.name,
-                task: agent.task,
-                session: agent.session,
-                liveness: agent.liveness,
-                reason: agent.reason,
-            });
+        });
+        out.extend(found.iter().map(|q| Queued { root: root.clone(), ..q.clone() }));
+    }
+    // Forget finished workspaces that are gone, reviewed or back at work.
+    finished_cache().lock().unwrap_or_else(|e| e.into_inner()).retain(|path, _| finished.contains(path));
+    out
+}
+
+/// The agents in the worktrees of the repository at `root`; `finished`
+/// collects the paths of finished ones.
+fn queue_of(root: &Path, now: i64, finished: &mut HashSet<String>) -> Vec<Queued> {
+    let Ok(repo) = read::resolve(root) else { return Vec::new() };
+    let mut out = Vec::new();
+    for job in jobs(&repo, GIT_TIMEOUT).0 {
+        let admin = job.admin.as_deref();
+        let activity = git_activity(admin, job.commit_time);
+        let Some(mut agent) = agent(admin, activity, now) else { continue };
+        let mut attention = bucket(Some(&agent), None);
+        if attention == "review" {
+            // Finished: did it leave anything? Read the worktree for real,
+            // unless a recent reading still holds.
+            let key = job.wt.path.clone();
+            finished.insert(key.clone());
+            let times: Vec<Option<i64>> =
+                GIT_FILES.iter().chain([&RECORD_FILE]).map(|f| admin.and_then(|a| modified(&a.join(f)))).collect();
+            let mut cache = finished_cache().lock().unwrap_or_else(|e| e.into_inner());
+            let fresh = cache.get(&key).filter(|(at, t, ..)| *t == times && now - at < FINISHED_RECHECK);
+            if let Some((.., cached, place)) = fresh {
+                (agent, attention) = (cached.clone(), place);
+            } else {
+                drop(cache);
+                let ws = inspect(&job, now);
+                if let Some(full) = ws.agent {
+                    (agent, attention) = (full, ws.attention);
+                }
+                cache = finished_cache().lock().unwrap_or_else(|e| e.into_inner());
+                cache.insert(key, (now, times, agent.clone(), attention));
+            }
         }
+        out.push(Queued {
+            root: repo.root.clone(),
+            path: job.wt.path,
+            branch: job.wt.branch,
+            attention,
+            agent: agent.name,
+            task: agent.task,
+            session: agent.session,
+            liveness: agent.liveness,
+        });
     }
     out
+}
+
+/// The first two places in the queue: an agent waiting for you, work ready
+/// to review. The dock badge counts these, and arriving in them is news.
+pub fn urgent(q: &Queued) -> bool {
+    ATTENTION[..2].contains(&q.attention)
+}
+
+/// How many worktrees need you or are ready to review, each counted once
+/// (two tabs on one repository list it twice).
+pub fn urgent_count(items: &[Queued]) -> usize {
+    items.iter().filter(|q| urgent(q)).map(|q| q.path.as_str()).collect::<HashSet<_>>().len()
+}
+
+/// One entry per agent session: a new session in the same worktree is new.
+fn session_key(q: &Queued) -> String {
+    format!("{}\n{}", q.path, q.session.as_deref().unwrap_or(""))
+}
+
+/// What a reading saw, to tell the next one what is new.
+#[derive(Serialize, serde::Deserialize, Debug, Default, Clone, PartialEq)]
+pub struct Seen {
+    /// Each session's place in the queue.
+    pub places: HashMap<String, String>,
+    /// The roots that were read.
+    pub roots: HashSet<String>,
+}
+
+impl Seen {
+    pub fn of(roots: &[String], items: &[Queued]) -> Seen {
+        Seen {
+            places: items.iter().map(|q| (session_key(q), q.attention.to_string())).collect(),
+            roots: roots.iter().cloned().collect(),
+        }
+    }
+}
+
+/// The workspaces that moved into the first two places since `before`, each
+/// once. Nothing arrives without an earlier reading, nor from a repository
+/// that was not read last time: those were already there.
+pub fn arrivals<'a>(before: Option<&Seen>, now: &'a [Queued]) -> Vec<&'a Queued> {
+    let Some(before) = before else { return Vec::new() };
+    let mut seen = HashSet::new();
+    now.iter()
+        .filter(|q| urgent(q))
+        .filter(|q| match before.places.get(&session_key(q)) {
+            Some(was) => was != q.attention,
+            None => before.roots.contains(&q.root),
+        })
+        .filter(|q| seen.insert(session_key(q)))
+        .collect()
 }
 
 /// Marks the work of the agent in the worktree at `path` as reviewed, which
@@ -951,6 +1036,33 @@ mod tests {
         assert_eq!(has_work(&ws(Some(0), None, None)), Some(false), "no base: only uncommitted files count");
         assert_eq!(has_work(&ws(Some(0), None, Some("main"))), None, "the count failed");
         assert_eq!(has_work(&ws(None, None, None)), None);
+    }
+
+    #[test]
+    fn arrivals_are_moves_into_the_first_two_places() {
+        let q = |path: &str, session: &str, attention: &'static str| Queued {
+            root: "/r".into(),
+            path: path.into(),
+            branch: None,
+            attention,
+            agent: None,
+            task: None,
+            session: Some(session.into()),
+            liveness: "",
+        };
+        let roots = ["/r".to_string()];
+        let before = Seen::of(&roots, &[q("/a", "1", "working"), q("/b", "1", "needs-you")]);
+        let now = [q("/a", "1", "needs-you"), q("/b", "1", "needs-you"), q("/c", "1", "review"), q("/d", "1", "working")];
+        let got: Vec<&str> = arrivals(Some(&before), &now).iter().map(|x| x.path.as_str()).collect();
+        assert_eq!(got, ["/a", "/c"], "moved in, or new in an open repository; not already there");
+        assert!(arrivals(None, &now).is_empty(), "nothing arrives on the first reading");
+        assert!(arrivals(Some(&Seen::of(&[], &[])), &now[2..3]).is_empty(), "a repository just opened brings nothing new");
+        assert_eq!(arrivals(Some(&before), &[q("/b", "2", "needs-you")]).len(), 1, "a new session waiting is new");
+        let mut twice = q("/c", "1", "review");
+        twice.root = "/r2".into();
+        let both = [q("/c", "1", "review"), twice];
+        assert_eq!(arrivals(Some(&before), &both).len(), 1, "two tabs on one repository: one arrival");
+        assert_eq!(urgent_count(&both), 1, "and counted once");
     }
 
     #[cfg(unix)]

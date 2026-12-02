@@ -1,7 +1,6 @@
 // User-facing actions: prompts and confirmations in front of core operations.
 import { pickDirectory, core } from './api.ts';
 import { isHidden, isSoloed, toggleHidden, toggleSolo } from './filter.ts';
-import { opFailure } from './describe.ts';
 import { createPullRequest, prForRef } from './pulls.ts';
 import type { FileStatus, RefInfo, Row, Stash } from './types.ts';
 import type { CoAuthor, Ctx, MenuItem, OpResult } from './ui.tsx';
@@ -58,7 +57,7 @@ export async function deleteBranch(ctx: Ctx, ref: RefInfo) {
       danger: true,
     });
     if (force) await ctx.op('deleteBranch', { name: ref.short, force: true });
-  } else if (res.error) ctx.toast(opFailure('deleteBranch', { name: ref.short }, ctx.snap, res.error), 'error');
+  } else if (res.error) ctx.toast({ title: res.failed!, detail: res.error }, 'error');
 }
 
 export async function renameBranch(ctx: Ctx, ref: RefInfo) {
@@ -117,7 +116,7 @@ const CANNOT_KEEP = "Can't keep these changes for undo: ";
 export async function keepingUndo(ctx: Ctx, op: string, params: Record<string, unknown>, what: string): Promise<OpResult> {
   const res = await ctx.op(op, params, { quiet: true });
   if (res.ok || !res.error?.startsWith(CANNOT_KEEP)) {
-    if (res.error) ctx.toast(opFailure(op, params, ctx.snap, res.error), 'error');
+    if (res.error) ctx.toast({ title: res.failed!, detail: res.error }, 'error');
     return res;
   }
   const ok = await ctx.ask({
@@ -500,21 +499,7 @@ export function branchMenu(ctx: Ctx, ref: RefInfo): MenuItem[] {
       items.push({ label: 'Unset upstream', onClick: () => ctx.op('unsetUpstream', { branch: ref.short }) });
     }
   }
-  const target = remoteBranch(ref);
-  if (target) {
-    const branch = ctx.snap.refs.find((r) => r.current);
-    if (branch && branch.upstream !== ref.short) {
-      items.push({
-        label: `Set as upstream of ${branch.short}`,
-        onClick: () => ctx.op('setUpstream', { branch: branch.short, upstream: ref.name }),
-      });
-    }
-    items.push({
-      label: `Delete ${target.branch} from ${target.remote}…`,
-      danger: true,
-      onClick: () => deleteRemoteBranch(ctx, ref),
-    });
-  }
+  items.push(...remoteBranchItems(ctx, ref));
   if (ref.kind === 'tag') {
     const one = ctx.snap.remotes.length === 1 ? ctx.snap.remotes[0] : null;
     items.push(
@@ -547,31 +532,46 @@ export function branchMenu(ctx: Ctx, ref: RefInfo): MenuItem[] {
 export function syncedBranchMenu(ctx: Ctx, local: RefInfo, synced: RefInfo[]): MenuItem[] {
   const items = branchMenu(ctx, local);
   for (const r of synced) {
-    const target = remoteBranch(r);
-    const hidden = isHidden(ctx.filter, r.name);
-    items.push(sep, { label: r.short, disabled: true });
-    if (target) {
-      items.push({ label: `Delete ${target.branch} from ${target.remote}…`, danger: true, onClick: () => deleteRemoteBranch(ctx, r) });
-    }
     items.push(
-      { label: hidden ? `Show ${r.short} in graph` : `Hide ${r.short} in graph`, onClick: () => ctx.setFilter(toggleHidden(ctx.filter, r.name)) },
+      sep,
+      { label: r.short, disabled: true },
+      ...remoteBranchItems(ctx, r),
+      ...graphFilterItems(ctx, r, true),
       { label: `Copy name ${r.short}`, onClick: () => ctx.copy(r.short, 'Branch name') },
     );
   }
   return items;
 }
 
-/** Hide / solo a ref in the graph. The checked-out branch is always shown. */
-export function graphFilterItems(ctx: Ctx, ref: RefInfo): MenuItem[] {
+/** What only a remote branch offers: tracking it, deleting it from its remote. */
+function remoteBranchItems(ctx: Ctx, ref: RefInfo): MenuItem[] {
+  const target = remoteBranch(ref);
+  if (!target) return [];
+  const items: MenuItem[] = [];
+  const branch = ctx.snap.refs.find((r) => r.current);
+  if (branch && branch.upstream !== ref.short) {
+    items.push({
+      label: `Set as upstream of ${branch.short}`,
+      onClick: () => ctx.op('setUpstream', { branch: branch.short, upstream: ref.name }),
+    });
+  }
+  items.push({ label: `Delete ${target.branch} from ${target.remote}…`, danger: true, onClick: () => deleteRemoteBranch(ctx, ref) });
+  return items;
+}
+
+/** Hide / solo a ref in the graph (`named`: say which, in a menu about
+ *  several). The checked-out branch is always shown. */
+export function graphFilterItems(ctx: Ctx, ref: RefInfo, named = false): MenuItem[] {
   const { filter } = ctx;
   const hidden = isHidden(filter, ref.name);
   const soloed = isSoloed(filter, ref.name);
+  const it = named ? ` ${ref.short}` : '';
   return [
     ref.current
       ? { label: 'Hide in graph (checked out: always shown)', disabled: true }
-      : { label: hidden ? 'Show in graph' : 'Hide in graph', onClick: () => ctx.setFilter(toggleHidden(filter, ref.name)) },
+      : { label: hidden ? `Show${it} in graph` : `Hide${it} in graph`, onClick: () => ctx.setFilter(toggleHidden(filter, ref.name)) },
     {
-      label: soloed ? 'Stop soloing' : filter.solo.length ? 'Add to solo' : 'Solo (show only this)',
+      label: soloed ? `Stop soloing${it}` : filter.solo.length ? `Add${it} to solo` : `Solo${it} (show only this)`,
       onClick: () => ctx.setFilter(toggleSolo(filter, ref.name)),
     },
   ];

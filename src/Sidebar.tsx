@@ -33,10 +33,11 @@ import {
   stashChanges,
   stashMenu,
 } from './actions.ts';
-import type { RefInfo, WorkspaceState, Worktree } from './types.ts';
+import type { AttentionBucket, RefInfo, WorkspaceState, Worktree } from './types.ts';
 import {
   ATTENTION_LABEL,
   ATTENTION_ORDER,
+  AttentionBadge,
   LIVENESS_LABEL,
   age,
   ago,
@@ -562,18 +563,15 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
   const [loading, setLoading] = useState(false);
   // An attention queue: what needs you first, then work ready to review,
   // failed or crashed agents, agents at work, and the rest (in git's order
-  // within each group).
-  const rank = (w: Worktree) => ATTENTION_ORDER.indexOf(attentionOf(ctx, w.path));
+  // within each group: the sort is stable).
+  const rank = (b: AttentionBucket) => ATTENTION_ORDER.indexOf(b);
   const items = ctx.snap.worktrees
     .filter((w) => {
       const agent = stateOf(ctx, w.path)?.agent;
       return [w.path, w.branch ?? '', agent?.task ?? '', agent?.name ?? ''].some(match);
     })
-    .map((w, i) => ({ w, i, rank: rank(w) }))
-    .sort((a, b) => a.rank - b.rank || a.i - b.i)
-    .map((x) => x.w);
-  const needs = ctx.queue.filter((q) => q.attention === 'needs-you').length;
-  const review = ctx.queue.filter((q) => q.attention === 'review').length;
+    .map((wt) => ({ wt, bucket: attentionOf(ctx, wt.path) }))
+    .sort((a, b) => rank(a.bucket) - rank(b.bucket));
   const reload = () => {
     setLoading(true);
     void ctx.loadWorkspaces(true).finally(() => setLoading(false));
@@ -585,16 +583,7 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
       count={items.length}
       onAdd={() => void newWorkspace(ctx)}
       addLabel="New agent workspace"
-      badge={
-        needs + review > 0 && (
-          <span
-            className={`attn-badge ${needs ? 'needs-you' : 'review'}`}
-            data-tip={[needs && `${needs} waiting for you`, review && `${review} ready to review`].filter(Boolean).join(', ')}
-          >
-            {needs + review}
-          </span>
-        )
-      }
+      badge={<AttentionBadge items={ctx.queue} />}
       extra={
         <>
           <button className={`icon-btn ${loading ? 'spinning' : ''}`} aria-label="Refresh workspaces" data-tip="Refresh workspaces" onClick={reload}>
@@ -624,25 +613,25 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
 }
 
 /** Mounted only while the section is open: that is when workspaces are polled. */
-function WorkspaceList({ items }: { items: Worktree[] }) {
-  const ctx = useApp();
-  const { watchWorkspaces } = ctx;
+function WorkspaceList({ items }: { items: { wt: Worktree; bucket: AttentionBucket }[] }) {
+  const { watchWorkspaces } = useApp();
   useEffect(() => watchWorkspaces(), [watchWorkspaces]);
   if (!items.length) return <div className="side-empty">No worktrees</div>;
   // Group headings once any agent is listed; plain worktrees need none.
-  const buckets = items.map((w) => attentionOf(ctx, w.path));
-  const grouped = buckets.some((b) => b !== 'none');
+  const grouped = items.some((x) => x.bucket !== 'none');
+  const counts = new Map<AttentionBucket, number>();
+  for (const { bucket } of items) counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
   return (
     <>
-      {items.map((w, i) => (
-        <Fragment key={w.path}>
-          {grouped && buckets[i] !== buckets[i - 1] && (
-            <div className={`ws-group ws-group-${buckets[i]}`} role="heading" aria-level={3}>
-              {ATTENTION_LABEL[buckets[i]]}
-              <span className="count">{buckets.filter((b) => b === buckets[i]).length}</span>
+      {items.map(({ wt, bucket }, i) => (
+        <Fragment key={wt.path}>
+          {grouped && bucket !== items[i - 1]?.bucket && (
+            <div className={`ws-group ws-group-${bucket}`} role="heading" aria-level={3}>
+              {ATTENTION_LABEL[bucket]}
+              <span className="count">{counts.get(bucket)}</span>
             </div>
           )}
-          <WorkspaceItem wt={w} />
+          <WorkspaceItem wt={wt} bucket={bucket} />
         </Fragment>
       ))}
     </>
@@ -676,7 +665,7 @@ function workspaceTip(wt: Worktree, ws: WorkspaceState | undefined): string {
   return lines.join('\n');
 }
 
-function WorkspaceItem({ wt }: { wt: Worktree }) {
+function WorkspaceItem({ wt, bucket }: { wt: Worktree; bucket: AttentionBucket }) {
   const ctx = useApp();
   const ws = stateOf(ctx, wt.path);
   const agent = ws?.agent ?? null;
@@ -691,7 +680,7 @@ function WorkspaceItem({ wt }: { wt: Worktree }) {
       className={`side-item worktree ws-item ${wt.current ? 'current' : ''} ${ctx.selected === key ? 'active' : ''}`}
       data-worktree={wt.path}
       data-liveness={agent?.liveness ?? 'none'}
-      data-attention={attentionOf(ctx, wt.path)}
+      data-attention={bucket}
       data-tip={workspaceTip(wt, ws)}
       onClick={() => ctx.select(key)}
       onDoubleClick={() => !wt.current && !wt.prunable && void ctx.openRepo(wt.path)}

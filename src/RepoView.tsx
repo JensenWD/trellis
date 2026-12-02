@@ -25,8 +25,8 @@ import type { GraphFilter } from './filter.ts';
 import { Sidebar } from './Sidebar.tsx';
 import type { DiffSpec, FileTab, Overlay, PullRequests, Queued, RepoInfo, Snapshot, Workspaces } from './types.ts';
 import { PrView } from './PrView.tsx';
-import { Splitter, sideRoom } from './panes.tsx';
-import { describeOp, stoppedOnConflicts } from './describe.ts';
+import { Splitter, paneWidth, sideRoom } from './panes.tsx';
+import { describeOp } from './describe.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { checksSummary, ciLabel, createPullRequest, prForRef } from './pulls.ts';
 import { AppContext } from './ui.tsx';
@@ -109,6 +109,9 @@ export function RepoView({
   onFailed: () => void;
 }) {
   const [snap, setSnap] = useState<Snapshot | null>(null);
+  /** The latest snapshot read, ahead of the render that shows it. */
+  const snapRef = useRef<Snapshot | null>(null);
+  snapRef.current = snap;
   const [selected, setSelected] = useState<string | null>(null);
   const [revealRequest, setRevealRequest] = useState<{ id: string; n: number } | null>(null);
   const [overlay, setOverlay] = useState<Overlay | null>(null);
@@ -144,9 +147,9 @@ export function RepoView({
       try {
         do {
           again.current = false;
-          setSnap(
-            await core<Snapshot>('snapshot', { root: rootRef.current, limit: limitRef.current, filter: filterRef.current }),
-          );
+          const next = await core<Snapshot>('snapshot', { root: rootRef.current, limit: limitRef.current, filter: filterRef.current });
+          snapRef.current = next;
+          setSnap(next);
         } while (again.current);
       } catch (e) {
         toast({ title: `Couldn't read ${infoRef.current?.name ?? 'the repository'}; showing what was last read`, detail: (e as Error).message }, 'error');
@@ -353,43 +356,44 @@ export function RepoView({
     async (
       name: string,
       params: Record<string, unknown> = {},
-      opts: { quiet?: boolean; root?: string } = {},
+      opts: { quiet?: boolean; root?: string; refresh?: boolean } = {},
     ): Promise<OpResult> => {
       setBusy((n) => n + 1);
       // Worded before it runs: afterwards the branch or stash may be gone.
-      const words = describeOp(name, params, snapRef.current);
+      const before = snapRef.current;
+      const words = describeOp(name, params, before);
       const where = opts.root && opts.root !== rootRef.current ? ` (in ${opts.root})` : '';
+      let result: OpResult;
       try {
         const res = await core<{ message: string | null; recorded?: boolean } & Record<string, unknown>>('op', {
           root: opts.root ?? rootRef.current,
           op: name,
           params,
         });
-        const title = res.message ?? (words.quiet || opts.quiet ? null : words.done);
-        if (title) {
-          const undoable = res.recorded && !/⌘Z|undo/i.test(title);
-          toast({ title: `${title}${where}`, detail: undoable ? 'Undo with ⌘Z.' : null });
-        }
+        const title = res.message ?? words.done;
+        if (title) toast({ title: `${title}${where}`, detail: res.recorded ? 'Undo with ⌘Z.' : null });
         if (REMOTE_OPS.has(name) && prsRef.current?.repo) void loadPrs(true);
         const { message: _message, recorded, ...data } = res;
-        return { ok: true, recorded: !!recorded, data };
+        result = { ok: true, recorded: !!recorded, data };
       } catch (e) {
-        const error = (e as Error).message;
-        if (!opts.quiet) {
-          const conflicts = stoppedOnConflicts(error);
-          toast(
-            {
-              title: conflicts ? `${words.conflict ?? `${words.failed}: it stopped on conflicts`}${where}` : `${words.failed}${where}`,
-              detail: conflicts ? `Resolve the conflicted files, then continue or abort.\n\n${error}` : error,
-            },
-            'error',
-          );
-        }
-        return { ok: false, error };
-      } finally {
-        await refresh();
-        setBusy((n) => n - 1);
+        result = { ok: false, error: (e as Error).message, failed: `${words.failed}${where}` };
       }
+      if (opts.refresh !== false) await refresh();
+      // `quiet`: the caller reads the error and says what it means.
+      if (!result.ok && !opts.quiet) {
+        // Stopped on conflicts, as the repository now shows (not git's words,
+        // which vary with its version and language).
+        const conflicted = (s: Snapshot | null) => !!s?.files.some((f) => f.conflicted);
+        const stopped = !!words.conflict && !opts.root && conflicted(snapRef.current) && !conflicted(before);
+        toast(
+          stopped
+            ? { title: words.conflict!, detail: `Resolve the conflicted files, then continue or abort.\n\n${result.error}` }
+            : { title: result.failed!, detail: result.error },
+          'error',
+        );
+      }
+      setBusy((n) => n - 1);
+      return result;
     },
     [refresh, toast, loadPrs],
   );
@@ -407,8 +411,6 @@ export function RepoView({
     (path: string, tab: FileTab, rev: string | null = null) => setOverlay({ kind: 'file', path, rev, tab }),
     [],
   );
-  const snapRef = useRef<Snapshot | null>(null);
-  snapRef.current = snap;
   const showCommit = useCallback(
     (sha: string) => {
       if (snapRef.current?.rows.some((r) => r.id === sha)) select(sha, true);
@@ -709,18 +711,20 @@ export function RepoView({
               axis="x"
               className="edge-left"
               label="Sidebar width"
-              size={(el) => el.closest('.main')?.querySelector(':scope > .sidebar')?.getBoundingClientRect().width ?? 0}
+              size={(el) => paneWidth(el, 'side')}
               room={(el) => sideRoom(el, 'detail')}
             />
-            <Splitter
-              id="detail"
-              axis="x"
-              dir={-1}
-              className="edge-right"
-              label="Detail panel width"
-              size={(el) => el.closest('.main')?.querySelector(':scope > .detail')?.getBoundingClientRect().width ?? 0}
-              room={(el) => sideRoom(el, 'side')}
-            />
+            {overlay?.kind !== 'pr' && (
+              <Splitter
+                id="detail"
+                axis="x"
+                dir={-1}
+                className="edge-right"
+                label="Detail panel width"
+                size={(el) => paneWidth(el, 'detail')}
+                room={(el) => sideRoom(el, 'side')}
+              />
+            )}
             <Graph
               snap={snap}
               revealRequest={revealRequest}

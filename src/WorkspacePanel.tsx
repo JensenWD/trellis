@@ -3,19 +3,20 @@
 // click a file for its diff over the graph), and the actions to land or
 // throw away its work. Everything from the agent's record is shown as text.
 import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { CheckCheck, Copy, ExternalLink, GitMerge, GitPullRequest, MessageCircleQuestion, Trash2, Undo2 } from 'lucide-react';
 import { core } from './api.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { Splitter } from './panes.tsx';
 import { ciLabel } from './pulls.ts';
-import type { WorkspaceReview } from './types.ts';
-import { FilePath, StatusBadge, baseName, formatDate, shortSha, useApp } from './ui.tsx';
+import type { AttentionBucket, WorkspaceReview, Worktree } from './types.ts';
+import { FilePath, StatusBadge, baseName, formatDate, plural, shortSha, useApp } from './ui.tsx';
 import {
   LIVENESS_LABEL,
   STATUS_LABEL,
-  agentFinished,
   ago,
   attentionOf,
+  canMarkReviewed,
   branchRef,
   discardWorkspace,
   markReviewed,
@@ -26,7 +27,66 @@ import {
 } from './workspaces.ts';
 
 const OP_LABEL: Record<string, string> = { merge: 'A merge', rebase: 'A rebase', 'cherry-pick': 'A cherry-pick', revert: 'A revert' };
-const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+
+/** What the workspace needs from you, in words, with the one thing to do
+ *  about it here (answering an agent happens where it runs). */
+function AttentionBanner({ wt, attention }: { wt: Worktree; attention: AttentionBucket }) {
+  const ctx = useApp();
+  const agent = stateOf(ctx, wt.path)?.agent ?? null;
+  const mark = (reviewed: boolean, label: ReactNode) => (
+    <button className="btn small" disabled={ctx.busy} onClick={() => void markReviewed(ctx, wt, reviewed)}>
+      {label}
+    </button>
+  );
+  const banner = (kind: string, icon: ReactNode, text: ReactNode, action?: ReactNode) => (
+    <div className={`ws-attention ${kind}`} role="status">
+      {icon}
+      <span>{text}</span>
+      {action}
+    </div>
+  );
+  if (attention === 'needs-you')
+    return banner(
+      'needs-you',
+      <MessageCircleQuestion size={15} />,
+      <>
+        <strong>{agent?.name ?? 'The agent'} is waiting for you.</strong> Answer it where it runs (its terminal or app); Trellis can't
+        reply for you.
+      </>,
+    );
+  if (attention === 'review')
+    return banner(
+      'review',
+      <CheckCheck size={15} />,
+      <>
+        <strong>Finished, ready to review.</strong> Look through the changes below, then merge, open a pull request or discard.
+      </>,
+      mark(true, 'Mark reviewed'),
+    );
+  if (attention === 'trouble' && canMarkReviewed(agent))
+    return banner(
+      'trouble',
+      null,
+      <>
+        <strong>{agent?.liveness === 'failed' ? 'The agent failed.' : 'The agent stopped without finishing.'}</strong> Check what it
+        left below.
+      </>,
+      mark(true, 'Mark reviewed'),
+    );
+  if (agent?.reviewed)
+    return banner(
+      'quiet',
+      null,
+      <>Reviewed {ago(agent.reviewed)}.</>,
+      mark(
+        false,
+        <>
+          <Undo2 size={13} /> Put back in review
+        </>,
+      ),
+    );
+  return null;
+}
 
 export function WorkspacePanel({ path }: { path: string }) {
   const ctx = useApp();
@@ -70,7 +130,6 @@ export function WorkspacePanel({ path }: { path: string }) {
   const files = review?.files ?? [];
   const base = review?.base ?? ws?.base ?? null;
   const attention = attentionOf(ctx, path);
-  const canMark = !!agent && !agent.unreadable && agentFinished(agent);
 
   return (
     <div className="detail ws-panel" data-workspace={path}>
@@ -124,45 +183,7 @@ export function WorkspacePanel({ path }: { path: string }) {
         </button>
       </div>
 
-      {attention === 'needs-you' && (
-        <div className="ws-attention needs-you" role="status">
-          <MessageCircleQuestion size={15} />
-          <span>
-            <strong>{agent?.name ?? 'The agent'} is waiting for you.</strong> Answer it where it runs (its terminal or app); Trellis
-            can't reply for you.
-          </span>
-        </div>
-      )}
-      {attention === 'review' && (
-        <div className="ws-attention review" role="status">
-          <CheckCheck size={15} />
-          <span>
-            <strong>Finished, ready to review.</strong> Look through the changes below, then merge, open a pull request or discard.
-          </span>
-          <button className="btn small" disabled={ctx.busy} onClick={() => void markReviewed(ctx, wt, true)}>
-            Mark reviewed
-          </button>
-        </div>
-      )}
-      {attention === 'trouble' && canMark && (
-        <div className="ws-attention trouble" role="status">
-          <span>
-            <strong>{agent?.liveness === 'failed' ? 'The agent failed.' : 'The agent stopped without finishing.'}</strong> Check what
-            it left below.
-          </span>
-          <button className="btn small" disabled={ctx.busy} onClick={() => void markReviewed(ctx, wt, true)}>
-            Mark reviewed
-          </button>
-        </div>
-      )}
-      {agent?.reviewed ? (
-        <div className="ws-attention quiet" role="status">
-          <span>Reviewed {ago(agent.reviewed)}.</span>
-          <button className="btn small" disabled={ctx.busy} onClick={() => void markReviewed(ctx, wt, false)}>
-            <Undo2 size={13} /> Put back in review
-          </button>
-        </div>
-      ) : null}
+      <AttentionBanner wt={wt} attention={attention} />
 
       {agent && (
         <div className="ws-agent">

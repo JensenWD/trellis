@@ -5,6 +5,7 @@
 // tab, open or not, shares it, and dragging never re-renders anything. Sizes
 // are remembered; double-clicking a handle (or Home on it) restores the default.
 import { useRef } from 'react';
+import { readJson, writeJson } from './ui.tsx';
 import type { KeyboardEvent, PointerEvent } from 'react';
 
 interface Spec {
@@ -30,23 +31,15 @@ const KEY = 'trellis.panes';
 const MIN_CENTER = 360;
 
 function saved(): Partial<Record<PaneId, number>> {
-  try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? 'null');
-    return raw && typeof raw === 'object' ? raw : {};
-  } catch {
-    return {};
-  }
+  const raw = readJson<unknown>(KEY, {});
+  return raw && typeof raw === 'object' ? raw : {};
 }
 
 function save(id: PaneId, value: number | null) {
-  try {
-    const all = saved();
-    if (value === null) delete all[id];
-    else all[id] = value;
-    localStorage.setItem(KEY, JSON.stringify(all));
-  } catch {
-    /* not remembered */
-  }
+  const all = saved();
+  if (value === null) delete all[id];
+  else all[id] = value;
+  writeJson(KEY, all);
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi));
@@ -74,12 +67,17 @@ export function applySavedPanes() {
   }
 }
 
+/** The width of the sidebar or the detail panel of the window `el` is in
+ *  (0 when it isn't shown). */
+export function paneWidth(el: HTMLElement, pane: 'side' | 'detail'): number {
+  const found = el.closest('.main')?.querySelector(pane === 'side' ? ':scope > .sidebar' : ':scope > .detail');
+  return found?.getBoundingClientRect().width ?? 0;
+}
+
 /** The widest a side pane may be now, leaving the graph its room. */
 export function sideRoom(el: HTMLElement, other: 'side' | 'detail'): number {
-  const main = el.closest('.main');
-  const pane = main?.querySelector(other === 'side' ? ':scope > .sidebar' : ':scope > .detail');
-  const used = pane instanceof HTMLElement ? pane.getBoundingClientRect().width : 0;
-  return (main?.getBoundingClientRect().width ?? window.innerWidth) - used - MIN_CENTER;
+  const main = el.closest('.main')?.getBoundingClientRect().width ?? window.innerWidth;
+  return main - paneWidth(el, other) - MIN_CENTER;
 }
 
 /** A drag handle that resizes pane `id`. `size` reads the pane's size when a
@@ -105,16 +103,21 @@ export function Splitter({
   label: string;
 }) {
   const spec: Spec = PANES[id];
-  const drag = useRef<{ from: number; size: number; total: number; value: number } | null>(null);
+  const drag = useRef<(Measured & { from: number; value: number }) | null>(null);
 
-  const limits = (el: HTMLElement, totalPx: number) => {
-    if (spec.ratio) return { lo: spec.min, hi: spec.max, scale: totalPx || 1 };
-    return { lo: spec.min, hi: Math.min(spec.max, room ? room(el) : Infinity), scale: 1 };
-  };
-
-  const set = (value: number) => {
-    apply(id, value);
-    if (drag.current) drag.current.value = value;
+  /** The pane's size now and how far it may go, in the stored unit
+   *  (pixels, or a share of `scale` pixels): read once per drag or key press,
+   *  since the layout around it doesn't change meanwhile. */
+  interface Measured {
+    size: number;
+    lo: number;
+    hi: number;
+    scale: number;
+  }
+  const measure = (el: HTMLElement): Measured => {
+    const scale = spec.ratio && total ? total(el) || 1 : 1;
+    const hi = spec.ratio ? spec.max : Math.min(spec.max, room ? room(el) : Infinity);
+    return { size: size(el), lo: spec.min, hi, scale };
   };
 
   const start = (e: PointerEvent<HTMLDivElement>) => {
@@ -122,18 +125,17 @@ export function Splitter({
     e.preventDefault();
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
-    const t = total ? total(el) : 0;
-    const s = size(el);
-    drag.current = { from: axis === 'x' ? e.clientX : e.clientY, size: s, total: t, value: spec.ratio ? s / (t || 1) : s };
+    const m = measure(el);
+    drag.current = { ...m, from: axis === 'x' ? e.clientX : e.clientY, value: m.size / m.scale };
     document.body.classList.add('pane-dragging', `pane-dragging-${axis}`);
   };
 
   const move = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d) return;
-    const { lo, hi, scale } = limits(e.currentTarget, d.total);
     const moved = ((axis === 'x' ? e.clientX : e.clientY) - d.from) * dir;
-    set(clamp((d.size + moved) / scale, lo, hi));
+    d.value = clamp((d.size + moved) / d.scale, d.lo, d.hi);
+    apply(id, d.value);
   };
 
   const end = () => {
@@ -160,10 +162,8 @@ export function Splitter({
     const sign = grow[e.key as keyof typeof grow];
     if (!sign) return;
     e.preventDefault();
-    const el = e.currentTarget;
-    const t = total ? total(el) : 0;
-    const { lo, hi, scale } = limits(el, t);
-    const value = clamp((size(el) + sign * dir * step) / scale, lo, hi);
+    const { size: now, lo, hi, scale } = measure(e.currentTarget);
+    const value = clamp((now + sign * dir * step) / scale, lo, hi);
     apply(id, value);
     save(id, value);
   };

@@ -104,13 +104,18 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             to_value(workspaces::loss(&repo, text(args, "path")?)?)
         }
         // The attention queue across open repositories: agents only, cheap.
+        // `since` is the `seen` of the previous reading: what arrived since.
         "attention" => {
-            let roots: Vec<String> = args
-                .get("roots")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                .unwrap_or_default();
-            to_value(workspaces::attention(&roots))
+            let roots: Vec<String> = ops::list(args, "roots").into_iter().map(str::to_string).collect();
+            let since: Option<workspaces::Seen> = args.get("since").and_then(|v| serde_json::from_value(v.clone()).ok());
+            let items = workspaces::attention(&roots);
+            let arrivals = workspaces::arrivals(since.as_ref(), &items);
+            to_value(json!({
+                "items": items,
+                "arrivals": arrivals,
+                "urgent": workspaces::urgent_count(&items),
+                "seen": workspaces::Seen::of(&roots, &items),
+            }))
         }
         "commitInfo" => to_value(read::commit_info(Path::new(text(args, "root")?))),
         "blame" => to_value(read::blame(Path::new(text(args, "root")?), text(args, "path")?, opt(args, "rev"))?),
