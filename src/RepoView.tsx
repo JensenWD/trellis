@@ -270,10 +270,10 @@ export function RepoView({
     async (name: string, params: Record<string, unknown> = {}, opts: { quiet?: boolean } = {}): Promise<OpResult> => {
       setBusy((n) => n + 1);
       try {
-        const res = await core<{ message: string | null }>('op', { root: rootRef.current, op: name, params });
+        const res = await core<{ message: string | null; recorded?: boolean }>('op', { root: rootRef.current, op: name, params });
         if (res.message) toast(res.message);
         if (REMOTE_OPS.has(name) && prsRef.current?.repo) void loadPrs(true);
-        return { ok: true };
+        return { ok: true, recorded: !!res.recorded };
       } catch (e) {
         const error = (e as Error).message;
         if (!opts.quiet) toast(error, 'error');

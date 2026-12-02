@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import { ExternalLink, GitBranch, GitPullRequest, RefreshCw, X } from 'lucide-react';
 import { CiIcon } from './CiIcon.tsx';
-import { checkoutPr, checksSummary, ciLabel, openLink } from './pulls.ts';
+import { canCheckout, checkoutPr, checksSummary, ciLabel, openLink } from './pulls.ts';
 import { formatDate, useApp } from './ui.tsx';
 
 const REVIEW: Record<string, string> = {
@@ -66,8 +66,8 @@ export function PrView({ number }: { number: number }) {
               {updated > 0 && <span className="dim">Updated {formatDate(updated)}</span>}
             </div>
             <div className="pr-actions">
-              <button className="btn small" disabled={ctx.busy || pr.crossRepository} onClick={() => void checkoutPr(ctx, pr)}
-                data-tip={pr.crossRepository ? `From a fork: gh pr checkout ${pr.number}` : `Check out ${pr.head}`}>
+              <button className="btn small" disabled={ctx.busy || !canCheckout(ctx, pr)} onClick={() => void checkoutPr(ctx, pr)}
+                data-tip={canCheckout(ctx, pr) ? `Check out ${pr.head}` : `From ${pr.headOwner}'s fork, which is not a remote here: gh pr checkout ${pr.number}`}>
                 <GitBranch size={13} /> Check out branch
               </button>
               <button className="btn small" disabled={!loaded} onClick={() => ctx.showCommit(pr.headSha)}
@@ -92,7 +92,7 @@ export function PrView({ number }: { number: number }) {
                   {c.name}
                 </span>
                 {c.url && (
-                  <button className="icon-btn" aria-label={`Open ${c.name} on GitHub`} data-tip="Details on GitHub" onClick={() => openLink(ctx, c.url!)}>
+                  <button className="icon-btn" aria-label={`Open ${c.name} on GitHub`} data-tip="Open the details" onClick={() => openLink(ctx, c.url!)}>
                     <ExternalLink size={13} />
                   </button>
                 )}

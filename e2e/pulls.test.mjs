@@ -46,6 +46,7 @@ export default async function ({ page, port, work, check, ghState }) {
         }),
         pr(8, 'Rank search results', 'feature/search', { isDraft: true, statusCheckRollup: [run('test', '', 'IN_PROGRESS')] }),
         pr(9, 'Fix from a fork', 'main', { isCrossRepository: true, headRepositoryOwner: { login: 'someone' } }),
+        pr(10, 'My fix, from my fork', 'fix', { isCrossRepository: true, headRepositoryOwner: { login: 'me' }, statusCheckRollup: [run('test', 'SUCCESS')] }),
       ],
     }),
   );
@@ -53,6 +54,11 @@ export default async function ({ page, port, work, check, ghState }) {
   // fixture's own bare repository, and nothing is fetched.
   git(work, 'remote', 'set-url', 'origin', 'https://github.com/acme/widgets.git');
   git(work, 'remote', 'set-url', '--push', 'origin', origin);
+  // My fork as a second remote, with a branch of mine on it (nothing fetched).
+  git(work, 'remote', 'add', 'fork', 'https://github.com/me/widgets.git');
+  git(work, 'update-ref', 'refs/remotes/fork/fix', loginSha);
+  git(work, 'branch', 'fix', loginSha);
+  git(work, 'branch', '-q', '--set-upstream-to=fork/fix', 'fix');
   // A clean tree, so the pull request's branch can be checked out.
   git(work, 'reset', '-q', '--hard');
   git(work, 'clean', '-fdq');
@@ -68,7 +74,7 @@ export default async function ({ page, port, work, check, ghState }) {
   await page.waitForSelector('.sidebar [data-section="prs"]');
   await page.click('.sidebar [data-section="prs"]');
   const item = (n) => page.locator(`.sidebar .side-pr-item[data-pr="${n}"]`);
-  check((await page.locator('.sidebar .side-pr-item').count()) === 3, 'three open pull requests listed');
+  check((await page.locator('.sidebar .side-pr-item').count()) === 4, 'four open pull requests listed');
   check((await item(7).locator('.ci-fail').count()) === 1, 'a failed check marks the pull request as failing');
   check((await item(8).locator('.ci-pending').count()) === 1 && (await item(8).locator('.chip:text-is("draft")').count()) === 1, 'running checks, draft');
 
@@ -79,6 +85,7 @@ export default async function ({ page, port, work, check, ghState }) {
   // A local branch of the same name, not pushed yet, is taken to be the head.
   check((await page.locator('.sidebar [data-ref="refs/heads/feature/search"] .side-pr .ci-pending').count()) === 1, 'same-named local branch');
   check((await page.locator('.sidebar [data-ref="refs/heads/main"] .side-pr').count()) === 0, "a fork's branch named main is not ours");
+  check((await page.locator('.sidebar [data-ref="refs/heads/fix"] .side-pr .ci-pass').count()) === 1, 'my branch on my fork shows its pull request');
 
   // The pull request view: description as text, checks with links.
   await item(7).click();
@@ -107,7 +114,10 @@ export default async function ({ page, port, work, check, ghState }) {
 
   // A fork's pull request can't be checked out from here.
   await item(9).click({ button: 'right' });
-  check(await page.locator('.menu-item:text-is("Check out branch")').isDisabled(), 'fork branches are not checked out');
+  check(await page.locator('.menu-item:text-is("Check out branch")').isDisabled(), "a fork that isn't a remote here can't be checked out");
+  await page.keyboard.press('Escape');
+  await item(10).click({ button: 'right' });
+  check(!(await page.locator('.menu-item:text-is("Check out branch")').isDisabled()), 'one on a remote here can');
   await page.keyboard.press('Escape');
 
   // Create a pull request for a new, unpushed branch: pushed first.
@@ -124,6 +134,10 @@ export default async function ({ page, port, work, check, ghState }) {
   await page.fill('.dialog textarea', '-starts with a dash\nand has lines');
   await page.locator('.dialog label.check:has-text("draft") input').check();
   check((await page.locator('.dialog button[type=submit]').textContent()) === 'Push and open pull request', 'says it will push');
+  await page.click('.dialog button[type=submit]');
+  // Two remotes: publishing asks which one (origin by default).
+  await page.waitForSelector('.dialog h2:text-is("Publish e2e/pr")');
+  check((await page.locator('.dialog select').inputValue()) === 'origin', 'publishes to origin by default');
   await page.click('.dialog button[type=submit]');
   await page.waitForSelector('.pr-view .pr-number-chip:text-is("#100")');
   await idle(page);

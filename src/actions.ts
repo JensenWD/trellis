@@ -3,7 +3,7 @@ import { pickDirectory, core } from './api.ts';
 import { isHidden, isSoloed, toggleHidden, toggleSolo } from './filter.ts';
 import { createPullRequest, prForRef } from './pulls.ts';
 import type { FileStatus, RefInfo, Row, Stash, Worktree } from './types.ts';
-import type { CoAuthor, Ctx, MenuItem } from './ui.tsx';
+import type { CoAuthor, Ctx, MenuItem, OpResult } from './ui.tsx';
 import { baseName, shortSha } from './ui.tsx';
 
 const sep: MenuItem = { separator: true };
@@ -69,7 +69,8 @@ export async function renameBranch(ctx: Ctx, ref: RefInfo) {
 export async function resetTo(ctx: Ctx, sha: string, mode: 'soft' | 'mixed' | 'hard') {
   const branch = ctx.snap.branch ?? 'HEAD';
   if (mode === 'hard') {
-    const dirty = ctx.snap.files.length > 0;
+    // Untracked files are left alone, as git's own hard reset does.
+    const dirty = ctx.snap.files.some((f) => !f.untracked);
     const ok = await ctx.ask({
       title: `Hard reset ${branch} to ${shortSha(sha)}?`,
       message: !dirty
@@ -97,8 +98,33 @@ export async function createTag(ctx: Ctx, sha: string) {
   if (a) await ctx.op('createTag', { name: a.name, sha, message: a.message });
 }
 
-/** Every path a file occupies (a staged rename has two). */
-export const filePaths = (files: FileStatus[]) => [...new Set(files.flatMap((f) => (f.orig ? [f.path, f.orig] : [f.path])))];
+/** The paths to hand git for `files`. Unstaging a staged rename needs its
+ *  old path too; staging or stashing it must not name the old path, which
+ *  no longer exists. */
+export const filePaths = (files: FileStatus[], unstage = false) => [
+  ...new Set(files.flatMap((f) => (unstage && f.orig ? [f.path, f.orig] : [f.path]))),
+];
+
+/** The start of a core error: what would be overwritten can't be kept for undo. */
+const CANNOT_KEEP = "Can't keep these changes for undo: ";
+
+/** Runs an action that keeps what it overwrites for undo. When that can't be
+ *  kept, asks before doing it permanently. */
+export async function keepingUndo(ctx: Ctx, op: string, params: Record<string, unknown>, what: string): Promise<OpResult> {
+  const res = await ctx.op(op, params, { quiet: true });
+  if (res.ok || !res.error?.startsWith(CANNOT_KEEP)) {
+    if (res.error) ctx.toast(res.error, 'error');
+    return res;
+  }
+  const ok = await ctx.ask({
+    title: `${what} without undo?`,
+    message: `Trellis can't keep a copy to undo this: ${res.error.slice(CANNOT_KEEP.length)}. Going ahead is permanent.`,
+    confirmLabel: 'Go ahead',
+    danger: true,
+  });
+  if (!ok) return { ok: false };
+  return ctx.op(op, { ...params, permanent: true });
+}
 
 const countFiles = (n: number) => `${n} file${n === 1 ? '' : 's'}`;
 
@@ -233,10 +259,15 @@ export async function discardFiles(ctx: Ctx, files: FileStatus[]) {
     danger: true,
   });
   if (!ok) return;
-  await ctx.op('discard', {
-    tracked: files.filter((f) => !f.untracked).map((f) => f.path),
-    untracked: files.filter((f) => f.untracked).map((f) => f.path),
-  });
+  await keepingUndo(
+    ctx,
+    'discard',
+    {
+      tracked: files.filter((f) => !f.untracked).map((f) => f.path),
+      untracked: files.filter((f) => f.untracked).map((f) => f.path),
+    },
+    'Discard',
+  );
 }
 
 /** Why uncommitted changes cannot be kept aside for undo (git cannot stash
@@ -657,7 +688,7 @@ export async function restoreFile(ctx: Ctx, path: string, sha: string) {
     });
     if (!ok) return;
   }
-  await ctx.op('restoreFile', { path, sha });
+  await keepingUndo(ctx, 'restoreFile', { path, sha }, 'Restore');
 }
 
 /** People who committed to the loaded history, newest first, one per address. */

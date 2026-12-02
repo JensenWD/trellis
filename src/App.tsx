@@ -110,7 +110,8 @@ export function App() {
   const [recent, setRecent] = useState<string[]>(() => strings(readJson(RECENT_KEY, [])));
   const [booted, setBooted] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [dialog, setDialog] = useState<{ config: AskConfig; resolve: (a: Answers | null) => void } | null>(null);
+  const [dialog, setDialog] = useState<{ id: number; config: AskConfig; resolve: (a: Answers | null) => void } | null>(null);
+  const dialogId = useRef(0);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const [aliases, setAliases] = useState<Record<string, string>>(readAliases);
   /** The tab whose name is being edited inline, and whether that began from the keyboard. */
@@ -135,7 +136,10 @@ export function App() {
   }, []);
 
   const ask = useCallback(
-    (config: AskConfig) => new Promise<Answers | null>((resolve) => setDialog({ config, resolve })),
+    // Each dialog gets its own id, so one asked right after another starts
+    // with its own fields rather than the previous dialog's state.
+    (config: AskConfig) =>
+      new Promise<Answers | null>((resolve) => setDialog({ id: ++dialogId.current, config, resolve })),
     [],
   );
 
@@ -539,6 +543,7 @@ export function App() {
       {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
       {dialog && (
         <Dialog
+          key={dialog.id}
           config={dialog.config}
           onClose={(answers) => {
             dialog.resolve(answers);

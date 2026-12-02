@@ -197,16 +197,51 @@ fn moved(root: &Path, before: &Snap, label: impl Into<String>, mode: &str) -> Op
 /// Moves every uncommitted change (staged, unstaged and untracked) out of
 /// the working tree into a stash-shaped commit that is not kept in the stash
 /// list, and returns it. `None` when there was nothing to put away.
-fn put_away(root: &Path, message: &str) -> Result<Option<String>, String> {
+///
+/// The entry stays in the stash list until [`forget`] drops it once the
+/// whole action has succeeded: if a later step fails, the changes are still
+/// there for the user to find. `untracked` includes untracked files (a hard
+/// reset leaves those alone, so it puts away only tracked changes).
+fn put_away(root: &Path, message: &str, untracked: bool) -> Result<Option<String>, String> {
     let prior = rev(root, "refs/stash");
-    git::write(root, &["stash", "push", "-u", "-q", "-m", message])?;
+    let mut args = vec!["stash", "push", "-q", "-m", message];
+    if untracked {
+        args.insert(2, "-u");
+    }
+    git::write(root, &args)?;
     let made = rev(root, "refs/stash");
     if made.is_none() || made == prior {
         return Ok(None);
     }
-    git::write(root, &["stash", "drop", "-q", "stash@{0}"])?;
     Ok(made)
 }
+
+/// Drops the stash entry [`put_away`] made; the commit itself is kept for undo.
+fn forget(root: &Path, sha: &str) {
+    if let Ok(name) = stash_ref(root, sha) {
+        let _ = git::write(root, &["stash", "drop", "-q", &name]);
+    }
+}
+
+/// Puts changes [`put_away`] made back, after the step that followed failed.
+fn put_back(root: &Path, sha: &str) {
+    if let Ok(name) = stash_ref(root, sha) {
+        let _ = git::write(root, &["stash", "pop", "--index", "-q", &name]);
+    }
+}
+
+fn object_exists(root: &Path, sha: &str) -> bool {
+    git::read(root, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_ok()
+}
+
+/// Changes to tracked files (staged or not), ignoring untracked ones.
+fn has_tracked_changes(root: &Path) -> Result<bool, String> {
+    Ok(read::status(root)?.files.iter().any(|f| !f.untracked))
+}
+
+/// The start of the error for a destructive action whose files can't be kept
+/// for undo; the UI asks before trying again with `permanent`.
+pub const CANNOT_KEEP: &str = "Can't keep these changes for undo: ";
 
 /// Discards files (or restores them from somewhere) as one undoable step.
 /// `act` does the work; `paths` are every file it may change.
@@ -215,9 +250,16 @@ fn file_entry(
     paths: &[&str],
     label: String,
     group: Option<&str>,
+    permanent: bool,
     act: impl FnOnce() -> Result<(), String>,
 ) -> Result<Option<Entry>, String> {
-    let saved = files::before(root, paths);
+    // Nothing is overwritten that undo could not bring back, unless the user
+    // agreed to that (`permanent`).
+    let saved = match files::read_all(root, paths, true) {
+        Ok(saved) => Some(saved),
+        Err(_) if permanent => None,
+        Err(e) => return Err(format!("{CANNOT_KEEP}{e}")),
+    };
     act()?;
     Ok(files::changes(root, paths, saved).map(|files| Entry {
         label,
@@ -378,7 +420,7 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
                 return Err("No files to discard".into());
             }
             let label = files_label("Discard changes to", &paths);
-            let entry = file_entry(root, &paths, label.clone(), None, || {
+            let entry = file_entry(root, &paths, label.clone(), None, flag(p, "permanent"), || {
                 if !tracked.is_empty() {
                     git::write(root, &with_paths(&["restore", "--worktree"], &tracked))?;
                 }
@@ -431,7 +473,7 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             if mode == "discard" {
                 // Hunks discarded in one go share a group and undo together.
                 let label = format!("Discard changes in {file_path}");
-                file_entry(root, &[file_path], label, opt_text(p, "group"), apply)?
+                file_entry(root, &[file_path], label, opt_text(p, "group"), flag(p, "permanent"), apply)?
             } else {
                 apply()?;
                 None
@@ -459,7 +501,7 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             // rebase is in progress: putting changes away would leave that
             // operation running on a clean tree, where a hard reset ends it.
             let kept = match (&before.head, read::op_state(&repo.git_dir)) {
-                (Some(head), None) => match put_away(root, "Trellis: discarded changes") {
+                (Some(head), None) => match put_away(root, "Trellis: discarded changes", true) {
                     Ok(sha) => sha.map(|sha| (head.clone(), sha)),
                     // Git can't stash them (conflicted files): say so, as the dialog did.
                     Err(_) => {
@@ -469,11 +511,20 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
                 },
                 _ => None,
             };
-            if before.head.is_some() {
-                git::write(root, &["reset", "--hard", "-q"])?;
+            let cleaned = (|| {
+                if before.head.is_some() {
+                    git::write(root, &["reset", "--hard", "-q"])?;
+                }
+                git::write(root, &["clean", "-fd", "-q"]).map(drop)
+            })();
+            if let Err(e) = cleaned {
+                return Err(match kept {
+                    Some(_) => format!("{e}\nThe changes are safe in the stash list as \"Trellis: discarded changes\"."),
+                    None => e,
+                });
             }
-            git::write(root, &["clean", "-fd", "-q"])?;
             kept.map(|(head, sha)| {
+                forget(root, &sha);
                 message = Some("Discarded all changes. Undo with ⌘Z.".into());
                 Entry { label: "Discard all changes".into(), action: Action::DiscardAll { sha, head } }
             })
@@ -498,6 +549,12 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
                 None => return Err("Enter a commit message first".into()),
             }
             let trailers = co_author_trailers(p)?;
+            if !trailers.is_empty() {
+                // Each co-author once, however the message already ends (an
+                // amend keeps the old trailers) and whatever the user's
+                // trailer settings say.
+                args.splice(0..0, ["-c", "trailer.ifexists=addIfDifferent", "-c", "trailer.where=end"]);
+            }
             for t in &trailers {
                 args.extend(["--trailer", t]);
             }
@@ -515,7 +572,7 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             let commit = commit_sha(root, sha).ok_or_else(|| format!("Unknown commit {sha}"))?;
             let label = format!("Restore {path} from {}", short(&commit));
             let source = format!("--source={commit}");
-            let entry = file_entry(root, &[path], label, None, || {
+            let entry = file_entry(root, &[path], label, None, flag(p, "permanent"), || {
                 git::write(root, &with_paths(&["restore", &source, "--worktree"], &[path])).map(drop)
             })?;
             message = Some(match entry {
@@ -674,16 +731,20 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             };
             let target = commit_sha(root, sha).ok_or_else(|| format!("Unknown commit {sha}"))?;
             // Changes a hard reset throws away are kept so undo can bring them back.
+            // Untracked files are left alone, as `reset --hard` itself does.
             let kept = if arg == "--hard" && before.head.is_some() && read::op_state(&repo.git_dir).is_none() {
-                put_away(root, "Trellis: changes discarded by a hard reset").ok().flatten()
+                put_away(root, "Trellis: changes discarded by a hard reset", false).ok().flatten()
             } else {
                 None
             };
             if let Err(e) = git::write(root, &["reset", arg, "-q", &target]) {
                 if let Some(kept) = &kept {
-                    let _ = git::write(root, &["stash", "apply", "--index", "-q", kept]);
+                    put_back(root, kept);
                 }
                 return Err(e);
+            }
+            if let Some(kept) = &kept {
+                forget(root, kept);
             }
             let label = format!("Reset to {}", short(sha));
             match (moved(root, &before, label, undo_mode), kept) {
@@ -974,8 +1035,10 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
         other => return Err(format!("Unknown operation {other}")),
     };
 
+    // `recorded`: the action can be undone.
+    let recorded = entry.is_some();
     record(&repo, entry);
-    Ok(json!({ "message": message }))
+    Ok(json!({ "message": message, "recorded": recorded }))
 }
 
 fn is_merge(root: &Path, sha: &str) -> bool {
@@ -1035,7 +1098,10 @@ fn tree_entry(root: &Path, tree_ish: &str, path: &str) -> Option<(String, String
 
 /// A tree: `base` (or an empty tree) with `path` set to `entry` or removed.
 fn tree_with(repo: &RepoInfo, root: &Path, base: Option<&str>, path: &str, entry: Option<&(String, String)>) -> Result<String, String> {
-    let index = Path::new(&repo.git_dir).join(format!("trellis-index-{}", std::process::id()));
+    // Unique per call: the app runs commands concurrently.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let index = Path::new(&repo.git_dir).join(format!("trellis-index-{}-{n}", std::process::id()));
     let index_str = index.to_string_lossy().into_owned();
     let env = [("GIT_INDEX_FILE", index_str.as_str())];
     let result = (|| {
@@ -1125,6 +1191,7 @@ const NEW_CHANGES: &str = "there are uncommitted changes. Commit or stash them f
 fn undo(repo: &RepoInfo, root: &Path) -> Result<String, String> {
     let mut journal = load(repo);
     let entry = journal.undo.last().cloned().ok_or("Nothing to undo")?;
+    let mut note: Option<&str> = None;
     let now = snap(root);
     let stale = || stale(repo, "undo", &entry.label);
 
@@ -1133,24 +1200,51 @@ fn undo(repo: &RepoInfo, root: &Path) -> Result<String, String> {
             if now.head.as_ref() != Some(to) || &now.branch != branch {
                 return Err(stale());
             }
-            if discarded.is_some() && is_dirty(root)? {
+            // Changes kept from a hard reset: brought back too, if git still has them.
+            let kept = discarded.as_deref().filter(|k| object_exists(root, k));
+            if discarded.is_some() && kept.is_none() {
+                note = Some(". The changes it discarded could not be brought back: git has cleaned them up.");
+            }
+            if kept.is_some() && has_tracked_changes(root)? {
                 return Err(blocked("undo", &entry.label, NEW_CHANGES));
             }
             git::write(root, &["reset", mode, "-q", from])?;
-            if let Some(kept) = discarded {
-                git::write(root, &["stash", "apply", "--index", "-q", kept])?;
+            if let Some(kept) = kept {
+                if let Err(e) = git::write(root, &["stash", "apply", "--index", "-q", kept]) {
+                    // Leave everything as it was before this undo.
+                    let _ = git::write(root, &["reset", "--hard", "-q", to]);
+                    return Err(e);
+                }
             }
         }
         Action::Files { files, .. } => {
-            files::swap(root, files, true).map_err(|why| {
-                blocked("undo", &entry.label, &format!("{why}. Undoing would overwrite that; stash or commit it first."))
-            })?;
+            // A file that can't get back to what the discard left there
+            // (edited and committed since, say) never will: take the step
+            // off the list rather than block every older one behind it.
+            if let Some(why) = files::obstacle(root, files, true)? {
+                journal.undo.pop();
+                save(repo, &journal);
+                return Err(format!("Can't undo \"{}\": {why}, so it was taken off the undo list.", entry.label));
+            }
+            files::apply(root, files, true)?;
         }
         Action::DiscardAll { sha, head } => {
+            if !object_exists(root, sha) {
+                journal.undo.pop();
+                save(repo, &journal);
+                return Err(format!(
+                    "Can't undo \"{}\": git has cleaned up the discarded changes, so it was taken off the undo list.",
+                    entry.label
+                ));
+            }
             if now.head.as_ref() != Some(head) {
                 return Err(blocked("undo", &entry.label, "HEAD has moved since. Check out the commit you were on, then try again."));
             }
-            if is_dirty(root)? {
+            // A failed `stash apply` can leave half its changes behind, so the
+            // tree must be clean of anything it touches: untracked files too
+            // when it brings untracked files back (a third parent).
+            let with_untracked = rev(root, &format!("{sha}^3")).is_some();
+            if if with_untracked { is_dirty(root)? } else { has_tracked_changes(root)? } {
                 return Err(blocked("undo", &entry.label, NEW_CHANGES));
             }
             git::write(root, &["stash", "apply", "--index", "-q", sha])?;
@@ -1196,11 +1290,19 @@ fn undo(repo: &RepoInfo, root: &Path) -> Result<String, String> {
             }
             git::write(root, &["update-ref", &format!("refs/tags/{name}"), sha])?;
         }
-        Action::StashPush { sha, .. } => {
+        Action::StashPush { sha, paths, .. } => {
             if rev(root, "refs/stash").as_ref() != Some(sha) {
                 return Err(stale());
             }
-            git::write(root, &["stash", "pop", "--index", "-q"])?;
+            // A stash of some files records the whole index; restoring it can
+            // clash with staged files that stayed. Then only the stashed
+            // changes come back, unstaged.
+            if let Err(e) = git::write(root, &["stash", "pop", "--index", "-q"]) {
+                if paths.is_empty() {
+                    return Err(e);
+                }
+                git::write(root, &["stash", "pop", "-q"])?;
+            }
         }
         Action::StashDrop { sha, message } => {
             git::write(root, &["stash", "store", "-m", message, sha])?;
@@ -1210,7 +1312,7 @@ fn undo(repo: &RepoInfo, root: &Path) -> Result<String, String> {
     journal.undo.pop();
     journal.redo.push(entry.clone());
     save(repo, &journal);
-    Ok(format!("Undid: {}", entry.label))
+    Ok(format!("Undid: {}{}", entry.label, note.unwrap_or("")))
 }
 
 fn redo(repo: &RepoInfo, root: &Path) -> Result<String, String> {
@@ -1228,20 +1330,33 @@ fn redo(repo: &RepoInfo, root: &Path) -> Result<String, String> {
             if discarded.is_some() {
                 // A hard reset again: put the changes away first (anew, so
                 // undo brings back what is there now).
-                *discarded = put_away(root, "Trellis: changes discarded by a hard reset")?;
+                *discarded = put_away(root, "Trellis: changes discarded by a hard reset", false)?;
             }
-            git::write(root, &["reset", mode, "-q", to])?;
+            if let Err(e) = git::write(root, &["reset", mode, "-q", to]) {
+                if let Some(kept) = discarded.as_deref() {
+                    put_back(root, kept);
+                }
+                return Err(e);
+            }
+            if let Some(kept) = discarded.as_deref() {
+                forget(root, kept);
+            }
         }
         Action::Files { files, .. } => {
-            files::swap(root, files, false).map_err(|why| {
-                blocked("redo", &label, &format!("{why}. Redoing would overwrite that; stash or commit it first."))
-            })?;
+            if let Some(why) = files::obstacle(root, files, false)? {
+                journal.redo.pop();
+                save(repo, &journal);
+                return Err(format!("Can't redo \"{label}\": {why}, so it was taken off the redo list."));
+            }
+            files::apply(root, files, false)?;
         }
         Action::DiscardAll { sha, head } => {
             if now.head.as_ref() != Some(head) {
                 return Err(blocked("redo", &label, "HEAD has moved since. Check out the commit you were on, then try again."));
             }
-            *sha = put_away(root, "Trellis: discarded changes")?.ok_or_else(|| blocked("redo", &label, "there is nothing to discard"))?;
+            *sha = put_away(root, "Trellis: discarded changes", true)?
+                .ok_or_else(|| blocked("redo", &label, "there is nothing to discard"))?;
+            forget(root, sha);
         }
         Action::Checkout { from, to, created } => {
             if &now != from {

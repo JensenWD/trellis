@@ -102,7 +102,9 @@ pub fn read_all(root: &Path, paths: &[&str], write: bool) -> Result<Vec<Option<C
             found[i] = Some(Content { blob, mode: "120000".into() });
         } else if meta.is_file() {
             let mode = if is_executable(&meta) { "100755" } else { "100644" };
-            if path.contains('\n') {
+            // `--stdin-paths` reads a line starting with `"` as a C-quoted
+            // name and drops a trailing CR: hash those names one at a time.
+            if path.contains(['\n', '\r']) || path.starts_with('"') {
                 let data = std::fs::read(&full).map_err(|e| format!("{path}: {e}"))?;
                 found[i] = Some(Content { blob: hash_bytes(root, &data, write)?, mode: mode.into() });
             } else {
@@ -133,23 +135,36 @@ pub fn read_all(root: &Path, paths: &[&str], write: bool) -> Result<Vec<Option<C
 }
 
 /// Puts `content` at `path` (`None` removes the file).
+///
+/// The new content is read and written beside the file first, then renamed
+/// over it, so a failure never leaves the file missing.
 pub fn write(root: &Path, path: &str, content: Option<&Content>) -> Result<(), String> {
     let full = checked(root, path)?;
-    match std::fs::symlink_metadata(&full) {
-        Ok(m) if m.is_dir() => return Err(format!("{path} is a folder")),
-        Ok(_) => std::fs::remove_file(&full).map_err(|e| format!("{path}: {e}"))?,
-        Err(_) => {}
+    let existing = std::fs::symlink_metadata(&full).ok();
+    if existing.as_ref().is_some_and(|m| m.is_dir()) {
+        return Err(format!("{path} is a folder"));
     }
-    let Some(content) = content else { return Ok(()) };
+    let Some(content) = content else {
+        if existing.is_some() {
+            std::fs::remove_file(&full).map_err(|e| format!("{path}: {e}"))?;
+        }
+        return Ok(());
+    };
     let bytes = git::read_bytes(root, &["cat-file", "blob", &content.blob])?;
-    if let Some(parent) = full.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{path}: {e}"))?;
-    }
-    if content.mode == "120000" {
-        make_link(&bytes, &full).map_err(|e| format!("{path}: {e}"))?;
+    let parent = full.parent().ok_or_else(|| format!("Invalid path {path}"))?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("{path}: {e}"))?;
+    let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let temp = parent.join(format!(".{name}.trellis-{}", std::process::id()));
+    let _ = std::fs::remove_file(&temp);
+    let written = if content.mode == "120000" {
+        make_link(&bytes, &temp)
     } else {
-        std::fs::write(&full, &bytes).map_err(|e| format!("{path}: {e}"))?;
-        set_executable(&full, content.mode == "100755").map_err(|e| format!("{path}: {e}"))?;
+        std::fs::write(&temp, &bytes).and_then(|_| set_executable(&temp, content.mode == "100755"))
+    };
+    let placed = written.and_then(|_| std::fs::rename(&temp, &full));
+    if let Err(e) = placed {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("{path}: {e}"));
     }
     Ok(())
 }
@@ -180,12 +195,6 @@ fn set_executable(_: &Path, _: bool) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Records `paths` before an action that overwrites them. `None` when a
-/// path cannot be restored exactly (the action then simply isn't undoable).
-pub fn before(root: &Path, paths: &[&str]) -> Option<Vec<Option<Content>>> {
-    read_all(root, paths, true).ok()
-}
-
 /// Pairs the recorded contents with the files as they are after the action,
 /// leaving out files the action did not change.
 pub fn changes(root: &Path, paths: &[&str], before: Option<Vec<Option<Content>>>) -> Option<Vec<FileChange>> {
@@ -201,18 +210,32 @@ pub fn changes(root: &Path, paths: &[&str], before: Option<Vec<Option<Content>>>
     (!list.is_empty()).then_some(list)
 }
 
-/// Moves every file from one side of its change to the other, after checking
-/// that each still holds what the other side expects. Nothing is written
-/// unless every file matches.
-pub fn swap(root: &Path, files: &[FileChange], undo: bool) -> Result<(), String> {
+/// Why `files` can't be taken from one side of their change to the other
+/// (`undo`: back to `before`): a file no longer holds what the other side
+/// left there, or the content to put back was pruned by git. `None`: they can.
+pub fn obstacle(root: &Path, files: &[FileChange], undo: bool) -> Result<Option<String>, String> {
     let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
     let now = read_all(root, &paths, false)?;
     for (f, current) in files.iter().zip(&now) {
         let expected = if undo { &f.after } else { &f.before };
         if current != expected {
-            return Err(format!("{} has changed since", f.path));
+            return Ok(Some(format!("{} has changed since", f.path)));
         }
     }
+    for f in files {
+        let target = if undo { &f.before } else { &f.after };
+        if let Some(c) = target {
+            if git::read(root, &["cat-file", "-e", &c.blob]).is_err() {
+                return Ok(Some(format!("the saved content of {} is gone (git has cleaned it up)", f.path)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Writes every file's `before` (`undo`) or `after` content. Check
+/// [`obstacle`] first.
+pub fn apply(root: &Path, files: &[FileChange], undo: bool) -> Result<(), String> {
     for f in files {
         write(root, &f.path, if undo { f.before.as_ref() } else { f.after.as_ref() })?;
     }

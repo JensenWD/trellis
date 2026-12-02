@@ -132,7 +132,7 @@ function filesMenu(ctx: Ctx, files: FileStatus[], staged: boolean): MenuItem[] {
   const usable = files.filter((f) => !f.conflicted);
   return [
     staged
-      ? { label: `Unstage ${n} files`, onClick: () => ctx.op('unstage', { paths: filePaths(files) }) }
+      ? { label: `Unstage ${n} files`, onClick: () => ctx.op('unstage', { paths: filePaths(files, true) }) }
       : { label: `Stage ${n} files`, onClick: () => ctx.op('stage', { paths: filePaths(files) }) },
     ...(staged
       ? []
@@ -246,7 +246,7 @@ function WipPanel() {
   }, [snap.repo.root]);
 
   const commit = async (andPush = false) => {
-    if (!canCommit || (andPush && !canPush)) return;
+    if (!canCommit) return;
     const res = await ctx.op('commit', {
       message: draft.message.trim(),
       amend: draft.amend,
@@ -257,7 +257,8 @@ function WipPanel() {
     if (!res.ok) return;
     // Co-authors stay for the next commit (pairing); skipping hooks does not.
     setDraft({ message: '', amend: false, coAuthors });
-    if (andPush) await push(ctx);
+    if (andPush && canPush) await push(ctx);
+    else if (andPush) ctx.toast(snap.branch ? 'Committed. This repository has no remote to push to.' : 'Committed. HEAD is detached, so there is nothing to push.');
   };
 
   const insert = async (text: string) => {
@@ -332,7 +333,11 @@ function WipPanel() {
               <button className="btn small" onClick={() => void stashChanges(ctx, selectedUnstaged)}>
                 Stash
               </button>
-              <button className="btn small" onClick={() => void discardFiles(ctx, selectedUnstaged.filter((f) => !f.conflicted))}>
+              <button
+                className="btn small"
+                disabled={selectedUnstaged.every((f) => f.conflicted)}
+                onClick={() => void discardFiles(ctx, selectedUnstaged.filter((f) => !f.conflicted))}
+              >
                 Discard
               </button>
               <button className="btn small" onClick={() => void ctx.op('stage', { paths: filePaths(selectedUnstaged) })}>
@@ -377,7 +382,7 @@ function WipPanel() {
               <button className="btn small" onClick={() => void stashChanges(ctx, selectedStaged)}>
                 Stash
               </button>
-              <button className="btn small" onClick={() => void ctx.op('unstage', { paths: filePaths(selectedStaged) })}>
+              <button className="btn small" onClick={() => void ctx.op('unstage', { paths: filePaths(selectedStaged, true) })}>
                 Unstage
               </button>
             </SelectionHeader>

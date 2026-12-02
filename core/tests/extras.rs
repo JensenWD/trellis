@@ -92,18 +92,17 @@ fn discarding_files_can_be_undone_and_redone() {
 #[test]
 fn undoing_a_discard_never_overwrites_newer_edits() {
     let f = Fixture::new();
-    let readme = f.read("README.md").unwrap();
+    f.ok("stashPush", json!({ "paths": ["notes.txt"] })); // an older step
     f.ok("discard", json!({ "tracked": ["README.md"] }));
     f.write("README.md", b"typed after the discard\n");
 
     let err = f.op("undo", json!({})).unwrap_err();
-    assert!(err.contains("README.md has changed since"), "{err}");
+    assert!(err.contains("README.md has changed since") && err.contains("taken off the undo list"), "{err}");
     assert_eq!(f.read("README.md").unwrap(), b"typed after the discard\n");
-    // The entry stays, so it can be undone once the new edit is put away.
-    assert_eq!(f.undo_label().as_deref(), Some("Discard changes to README.md"));
-    f.git(&["stash", "push", "-q", "--", "README.md"]);
+    // The step can never apply again, so it no longer blocks the older ones.
+    assert_eq!(f.undo_label().as_deref(), Some("Stash notes.txt"));
     f.ok("undo", json!({}));
-    assert_eq!(f.read("README.md").unwrap(), readme);
+    assert!(f.read("notes.txt").is_some());
 }
 
 #[cfg(unix)]
@@ -196,14 +195,14 @@ fn a_hard_reset_keeps_the_changes_it_discards_for_undo() {
     let parent = git::try_read(&f.work, &["rev-parse", "HEAD~1"]).unwrap();
 
     f.ok("reset", json!({ "sha": parent, "mode": "hard" }));
-    assert!(f.status().is_empty());
+    assert_eq!(f.status(), vec!["notes.txt .?"], "untracked files stay");
     f.ok("undo", json!({}));
     assert_eq!(f.snap().head.as_deref(), Some(head.as_str()));
     assert_eq!(f.status(), status);
 
     f.ok("redo", json!({}));
     assert_eq!(f.snap().head.as_deref(), Some(parent.as_str()));
-    assert!(f.status().is_empty());
+    assert_eq!(f.status(), vec!["notes.txt .?"], "untracked files stay");
     f.ok("undo", json!({}));
     assert_eq!(f.status(), status);
 
@@ -365,4 +364,101 @@ fn a_file_is_restored_from_a_commit_as_an_undoable_change() {
 
     let err = f.op("restoreFile", json!({ "path": "src/search.txt", "sha": first })).unwrap_err();
     assert!(err.contains("src/search.txt"), "{err}");
+}
+
+/// The loose object file of `sha`, removed to stand in for git's pruning.
+fn prune(f: &Fixture, sha: &str) {
+    let path = f.work.join(".git/objects").join(&sha[..2]).join(&sha[2..]);
+    std::fs::remove_file(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
+fn journal(f: &Fixture) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(f.work.join(".git/trellis-journal.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn an_undo_whose_saved_content_was_pruned_leaves_the_file_alone() {
+    let f = Fixture::new();
+    f.write("unique.txt", b"content nothing else has\n");
+    f.ok("discard", json!({ "untracked": ["unique.txt"] }));
+    let blob = journal(&f)["undo"][0]["action"]["files"][0]["before"]["blob"].as_str().unwrap().to_string();
+    prune(&f, &blob);
+    let err = f.op("undo", json!({})).unwrap_err();
+    assert!(err.contains("git has cleaned it up") && err.contains("taken off the undo list"), "{err}");
+    assert!(f.read("unique.txt").is_none());
+    assert!(f.undo_label().is_none());
+}
+
+#[test]
+fn names_git_would_read_as_quoted_are_kept_exactly() {
+    let f = Fixture::new();
+    f.write("x", b"plain x\n");
+    f.write("\"x\".txt", b"the quoted one\n");
+    f.ok("discard", json!({ "untracked": ["\"x\".txt"] }));
+    assert!(f.read("\"x\".txt").is_none());
+    f.ok("undo", json!({}));
+    assert_eq!(f.read("\"x\".txt").unwrap(), b"the quoted one\n");
+}
+
+#[test]
+fn a_discard_that_cant_be_kept_asks_to_go_ahead_permanently() {
+    let f = Fixture::new();
+    f.write("src/app.txt", b"changed\n");
+    // A folder can't be kept byte for byte (as with a submodule).
+    let err = f.op("discard", json!({ "tracked": ["src"] })).unwrap_err();
+    assert!(err.starts_with("Can't keep these changes for undo: "), "{err}");
+    assert_eq!(f.read("src/app.txt").unwrap(), b"changed\n", "nothing was discarded");
+    let res = f.ok("discard", json!({ "tracked": ["src"], "permanent": true }));
+    assert_eq!(res["recorded"], false);
+    assert_eq!(f.read("src/app.txt").unwrap(), b"app v3\n");
+}
+
+#[test]
+fn a_hard_reset_leaves_untracked_files_and_survives_pruning() {
+    let f = Fixture::new();
+    let head = f.snap().head.unwrap();
+    let parent = git::try_read(&f.work, &["rev-parse", "HEAD~1"]).unwrap();
+    f.ok("reset", json!({ "sha": parent, "mode": "hard" }));
+    assert_eq!(f.status(), vec!["notes.txt .?"], "untracked files stay, as with git");
+    assert_eq!(f.snap().stashes.len(), 1, "no stash entry is left behind");
+
+    // The kept changes pruned: undo still moves the branch back, and says so.
+    let kept = journal(&f)["undo"][0]["action"]["discarded"].as_str().unwrap().to_string();
+    prune(&f, &kept);
+    let res = f.ok("undo", json!({}));
+    assert!(res["message"].as_str().unwrap().contains("could not be brought back"), "{res}");
+    assert_eq!(f.snap().head.as_deref(), Some(head.as_str()));
+}
+
+#[test]
+fn undoing_a_stash_of_some_staged_files_with_others_staged() {
+    let f = Fixture::new();
+    f.git(&["add", "README.md"]); // README.md and src/app.txt are both staged
+    f.ok("stashPush", json!({ "paths": ["README.md"] }));
+    assert_eq!(f.status(), vec!["notes.txt .?", "src/app.txt M."]);
+    f.ok("undo", json!({}));
+    let status = f.status();
+    assert!(status.contains(&"src/app.txt M.".to_string()), "{status:?}");
+    assert!(status.iter().any(|s| s.starts_with("README.md")), "{status:?}");
+    assert_eq!(f.snap().stashes.len(), 1);
+}
+
+#[test]
+fn a_staged_rename_is_stashed_by_its_new_name() {
+    let f = Fixture::new();
+    f.git(&["mv", "local.txt", "renamed.txt"]);
+    f.ok("stashPush", json!({ "paths": ["renamed.txt"] }));
+    assert!(f.read("renamed.txt").is_none());
+    assert_eq!(f.snap().stashes.len(), 2);
+}
+
+#[test]
+fn amending_keeps_each_co_author_once() {
+    let f = Fixture::new();
+    let people = json!([{ "name": "Grace", "email": "grace@example.com" }, { "name": "Lin", "email": "lin@example.com" }]);
+    f.ok("commit", json!({ "message": "Pair work", "coAuthors": people }));
+    let body = git::try_read(&f.work, &["log", "-1", "--format=%B"]).unwrap();
+    f.ok("commit", json!({ "message": body, "amend": true, "coAuthors": people }));
+    let body = git::try_read(&f.work, &["log", "-1", "--format=%B"]).unwrap();
+    assert_eq!(body, "Pair work\n\nCo-authored-by: Grace <grace@example.com>\nCo-authored-by: Lin <lin@example.com>");
 }

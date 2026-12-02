@@ -242,6 +242,8 @@ export interface PullRequests {
   repo: string | null;
   remote: string | null;
   defaultBranch: string | null;
+  /** Owner of each GitHub remote: `{ remote: owner }`. */
+  owners: Record<string, string>;
   prs: PullRequest[];
   error: string | null;
 }

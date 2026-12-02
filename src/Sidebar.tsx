@@ -34,7 +34,7 @@ import {
 } from './actions.ts';
 import type { RefInfo } from './types.ts';
 import { CiIcon } from './CiIcon.tsx';
-import { checkoutPr, checksSummary, ciLabel, createPullRequest, openLink, prForRef } from './pulls.ts';
+import { canCheckout, checkoutPr, checksSummary, ciLabel, createPullRequest, openLink, prForRef } from './pulls.ts';
 import { isHidden, isShown, isSoloed, toggleHidden } from './filter.ts';
 import { baseName, useApp } from './ui.tsx';
 
@@ -539,7 +539,7 @@ function PullRequestSection({ match }: { match: (text: string) => boolean }) {
             ctx.menu(e, [
               { label: 'Show pull request', onClick: () => ctx.openPr(p.number) },
               { label: 'Open on GitHub', onClick: () => openLink(ctx, p.url) },
-              { label: 'Check out branch', disabled: p.crossRepository, onClick: () => void checkoutPr(ctx, p) },
+              { label: 'Check out branch', disabled: !canCheckout(ctx, p), onClick: () => void checkoutPr(ctx, p) },
               { separator: true },
               { label: 'Copy link', onClick: () => ctx.copy(p.url, 'Link') },
             ])

@@ -66,7 +66,8 @@ repository's `.git` directory, never committed) and reverses them:
 | Create / delete branch or tag | deletes / restores it at the same commit |
 | Stash (all or selected files) / drop stash | pops it / restores the dropped stash |
 | Discard files, hunks or lines; restore a file from a commit | puts back exactly what was there (bytes, file mode, links) |
-| Discard all, hard reset over uncommitted work | brings back the staged, unstaged and untracked changes (`stash apply --index`) |
+| Discard all | brings back the staged, unstaged and untracked changes (`stash apply --index`) |
+| Hard reset over uncommitted work | moves the branch back and brings back the staged and unstaged changes (untracked files are never touched, as with git) |
 
 Two rules keep this safe:
 
@@ -74,9 +75,11 @@ Two rules keep this safe:
 - **The journal never guesses.** If the repository changed outside Trellis since the action (HEAD is somewhere else), the undo is refused and the history is cleared.
 
 Discarded content is kept in the repository's object store, unreferenced, like a dropped stash: it
-lasts until Git's garbage collection prunes unreachable objects (two weeks by default). Undoing a
-discard is refused, with the history kept, if the files have changed since; stash or commit the newer
-work and try again. Changes discarded while a merge or rebase is in progress cannot be kept.
+lasts until Git's garbage collection prunes unreachable objects (two weeks by default). Undo never
+overwrites newer work: if a file has changed since it was discarded (or Git has pruned the saved
+content), that step is taken off the undo list and the older ones still undo. Undoing *Discard all*
+waits for a clean working tree. When something can't be kept for undo (a submodule, or changes
+while a merge or rebase is in progress, or conflicted files), Trellis says so before discarding.
 
 Push, remote changes (adding, removing or deleting on a remote), stash pop/apply,
 conflict resolutions and worktree changes are not undoable. Undoing a pull or a commit you already pushed only moves your local branch.

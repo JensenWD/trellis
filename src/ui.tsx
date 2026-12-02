@@ -52,6 +52,8 @@ export interface MenuItem {
 export interface OpResult {
   ok: boolean;
   error?: string;
+  /** The action went into the undo history. */
+  recorded?: boolean;
 }
 
 /** The commit message being written. `loaded` is the previous commit's

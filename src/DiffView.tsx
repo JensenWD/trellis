@@ -360,19 +360,31 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
     // Hunks discarded in one go are one undo step.
     const group = mode === 'discard' ? `${Date.now()}-${Math.random().toString(36).slice(2)}` : undefined;
     let done = 0;
+    let recorded = true;
+    let permanent = false;
     for (const t of ordered) {
-      const res = await ctx.op(
-        'applyLines',
-        {
-          path: spec.path,
-          mode,
-          hunk: t.hunk.index,
-          header: t.hunk.header,
-          ...(t.lines ? { lines: t.lines } : {}),
-          ...(group ? { group } : {}),
-        },
-        { quiet: true },
-      );
+      const params = {
+        path: spec.path,
+        mode,
+        hunk: t.hunk.index,
+        header: t.hunk.header,
+        ...(t.lines ? { lines: t.lines } : {}),
+        ...(group ? { group } : {}),
+      };
+      let res = await ctx.op('applyLines', { ...params, permanent }, { quiet: true });
+      // The file can't be kept for undo: ask before discarding for good.
+      if (!res.ok && mode === 'discard' && !permanent && res.error?.startsWith("Can't keep these changes for undo")) {
+        const ok = await ctx.ask({
+          title: 'Discard without undo?',
+          message: `${res.error}. Going ahead is permanent.`,
+          confirmLabel: 'Go ahead',
+          danger: true,
+        });
+        if (!ok) break;
+        permanent = true;
+        res = await ctx.op('applyLines', { ...params, permanent }, { quiet: true });
+      }
+      recorded &&= !!res.recorded;
       if (!res.ok) {
         const verb = mode === 'stage' ? 'Staged' : mode === 'unstage' ? 'Unstaged' : 'Discarded';
         ctx.toast(
@@ -383,7 +395,7 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
       }
       done++;
     }
-    if (mode === 'discard' && done === ordered.length) ctx.toast(`Discarded ${what}. Undo with ⌘Z.`);
+    if (mode === 'discard' && done === ordered.length && recorded) ctx.toast(`Discarded ${what}. Undo with ⌘Z.`);
     setActing(false);
   };
 

@@ -31,15 +31,31 @@ function headOf(ctx: Ctx, ref: RefInfo): { remote: string; branch: string } | nu
   return null;
 }
 
-/** The open pull request whose head is this branch (local or remote). */
+const same = (a: string | undefined, b: string | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+
+/** The open pull request whose head is this branch (local or remote): same
+ *  branch name, on the GitHub account its remote belongs to. A branch not
+ *  pushed anywhere yet is matched against the base repository's own. */
 export function prForRef(ctx: Ctx, ref: RefInfo | undefined): PullRequest | undefined {
   const info = ctx.prs;
   if (!ref || ref.kind === 'tag' || !info?.repo) return undefined;
   const head = headOf(ctx, ref);
-  const name = head?.branch ?? (ref.kind === 'head' ? ref.short : null);
-  if (!name) return undefined;
-  // A same-named branch of a fork is somebody else's.
-  return info.prs.find((p) => p.head === name && !p.crossRepository);
+  if (head) {
+    const owner = info.owners[head.remote];
+    return owner ? info.prs.find((p) => p.head === head.branch && same(p.headOwner, owner)) : undefined;
+  }
+  if (ref.kind !== 'head') return undefined;
+  const baseOwner = info.repo.split('/')[0];
+  return info.prs.find((p) => p.head === ref.short && same(p.headOwner, baseOwner));
+}
+
+/** The local remote that points at a pull request's head repository. */
+function remoteOf(ctx: Ctx, pr: PullRequest): string | null {
+  const owners = ctx.prs?.owners ?? {};
+  const base = ctx.prs?.remote;
+  // Prefer the base remote when it is the head repository too.
+  if (base && same(owners[base], pr.headOwner)) return base;
+  return Object.keys(owners).find((r) => same(owners[r], pr.headOwner)) ?? null;
 }
 
 export const ciLabel: Record<string, string> = {
@@ -66,9 +82,9 @@ export function checksSummary(pr: PullRequest): string {
 /** Checks out a pull request's branch: the local one tracking it, else a new
  *  one from the remote branch (fetched first if it isn't here yet). */
 export async function checkoutPr(ctx: Ctx, pr: PullRequest) {
-  const remote = ctx.prs?.remote;
-  if (!remote || pr.crossRepository) {
-    ctx.toast(`#${pr.number} comes from a fork. Check it out with: gh pr checkout ${pr.number}`, 'error');
+  const remote = remoteOf(ctx, pr);
+  if (!remote) {
+    ctx.toast(`#${pr.number} comes from ${pr.headOwner}'s fork, which is not a remote here. Check it out with: gh pr checkout ${pr.number}`, 'error');
     return;
   }
   const tracking = `${remote}/${pr.head}`;
@@ -152,3 +168,6 @@ export async function createPullRequest(ctx: Ctx, ref?: RefInfo) {
     ctx.toast((e as Error).message, 'error');
   }
 }
+
+/** Whether a pull request's branch can be checked out from a remote here. */
+export const canCheckout = (ctx: Ctx, pr: PullRequest) => remoteOf(ctx, pr) !== null;

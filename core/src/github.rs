@@ -1,6 +1,7 @@
 //! Pull requests and their checks, through the user's own `gh` command-line
 //! login. Only repositories with a github.com remote are asked about, always
-//! by explicit `owner/name`; nothing runs on its own in the background.
+//! by explicit `owner/name`. (The UI reads the list when a repository opens,
+//! at most once a minute while it is in use, and after fetch, pull and push.)
 //!
 //! The repository pull requests are opened against is the one `gh` itself
 //! was told to use (`gh repo set-default`), else the `upstream` remote (the
@@ -12,6 +13,7 @@ use crate::git;
 use crate::read;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
 
 const TIMEOUT: u64 = 30;
@@ -26,6 +28,9 @@ pub struct PullRequests {
     /// The local remote that points at it.
     pub remote: Option<String>,
     pub default_branch: Option<String>,
+    /// Every GitHub remote's owner (`remote → owner`), so a branch can be
+    /// matched with its pull request when it lives on a fork.
+    pub owners: HashMap<String, String>,
     pub prs: Vec<PullRequest>,
     /// Why the list could not be read (`gh` missing, not logged in, offline).
     pub error: Option<String>,
@@ -100,9 +105,10 @@ fn str_at<'a>(v: &'a Value, pointer: &str) -> &'a str {
     v.pointer(pointer).and_then(Value::as_str).unwrap_or("")
 }
 
-/// Only GitHub web pages are offered as links.
+/// Links are offered only as `https://` pages. Checks from other services
+/// (CI hosts, deploy previews) link to their own sites, so any host is kept.
 fn web_url(url: &str) -> Option<String> {
-    (url.starts_with("https://github.com/") || url.starts_with("https://")).then(|| url.to_string())
+    url.starts_with("https://").then(|| url.to_string())
 }
 
 /// One entry of GitHub's status rollup: a check run or a commit status.
@@ -195,7 +201,13 @@ pub fn pull_requests(root: &Path) -> PullRequests {
         });
         (list.join().unwrap_or_else(|_| Err(String::new())), repo.join().ok().flatten())
     });
-    let mut out = PullRequests { repo: Some(slug), remote: Some(remote), default_branch, ..PullRequests::default() };
+    let owners = read::remote_info(root)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| github_repo(&r.fetch_url).map(|(owner, _)| (r.name, owner)))
+        .collect();
+    let mut out =
+        PullRequests { repo: Some(slug), remote: Some(remote), default_branch, owners, ..PullRequests::default() };
     match listed {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
             Ok(list) => out.prs = parse(&list),
