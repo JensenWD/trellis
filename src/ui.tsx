@@ -121,7 +121,11 @@ export interface Ctx {
   op(op: string, params?: Record<string, unknown>, opts?: { quiet?: boolean; root?: string; refresh?: boolean }): Promise<OpResult>;
   ask(config: AskConfig): Promise<Answers | null>;
   menu(e: MouseEvent, items: MenuItem[]): void;
-  select(id: string | null, reveal?: boolean): void;
+  /** `from`: the sidebar item it was picked in (a ref name), which then
+   *  shows as the selection; other refs at the commit are only marked. */
+  select(id: string | null, reveal?: boolean, from?: string): void;
+  /** Where the selection was picked in the sidebar; null: anywhere else. */
+  selectedFrom: string | null;
   /** Shows a diff over the graph; `null` closes whatever covers it. */
   /** `siblings`: the list the file was opened from, to step through. */
   openDiff(spec: DiffSpec | null, siblings?: DiffSpec[]): void;

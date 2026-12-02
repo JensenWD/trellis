@@ -62,6 +62,7 @@ import { CiIcon } from './CiIcon.tsx';
 import { canCheckout, checkoutPr, checksSummary, ciLabel, createPullRequest, openLink, prForRef } from './pulls.ts';
 import { isHidden, isShown, isSoloed, toggleHidden } from './filter.ts';
 import { baseName, useApp } from './ui.tsx';
+import type { Ctx } from './ui.tsx';
 
 // ---- open / closed state ---------------------------------------------------------
 
@@ -301,6 +302,11 @@ function Refs({ refs, nameOf, scope, refPrefix, depth = 0 }: { refs: RefInfo[]; 
 
 const shortName = (r: RefInfo) => r.short;
 
+/** The item picked in the sidebar shows as the selection (`active`); others
+ *  at the same commit are only marked as related to it. */
+const selectionClass = (ctx: Ctx, sha: string, name: string) =>
+  ctx.selected !== sha ? '' : ctx.selectedFrom === name ? 'active' : 'related';
+
 /** Shows or hides a whole group of refs (all tags, all remote branches). */
 function GroupEye({ prefix, what }: { prefix: string; what: string }) {
   const ctx = useApp();
@@ -325,11 +331,11 @@ function RefItem({ r, label, depth = 0 }: { r: RefInfo; label?: string; depth?: 
   const pr = r.kind === 'head' ? prForRef(ctx, r) : undefined;
   return (
     <button
-      className={`side-item ${r.current ? 'current' : ''} ${ctx.selected === r.sha ? 'active' : ''} ${isShown(ctx.filter, r) ? '' : 'filtered'}`}
+      className={`side-item ${r.current ? 'current' : ''} ${selectionClass(ctx, r.sha, r.name)} ${isShown(ctx.filter, r) ? '' : 'filtered'}`}
       style={depth ? { paddingLeft: 28 + depth * INDENT } : undefined}
       data-ref={r.name}
       data-tip={`${r.worktree ? `${r.short} — checked out in ${r.worktree}` : r.short}${hidden ? ' (hidden from the graph)' : ''}${soloed ? ' (soloed)' : ''}`}
-      onClick={() => ctx.select(r.sha, true)}
+      onClick={() => ctx.select(r.sha, true, r.name)}
       onDoubleClick={() => void checkoutRef(ctx, r)}
       onContextMenu={(e) => ctx.menu(e, branchMenu(ctx, r))}
     >
@@ -449,9 +455,9 @@ export function Sidebar() {
             {stashes.map((s) => (
               <button
                 key={s.sha}
-                className={`side-item ${ctx.selected === s.sha ? 'active' : ''}`}
+                className={`side-item ${selectionClass(ctx, s.sha, s.name)}`}
                 data-tip={`${s.name}: ${s.message}`}
-                onClick={() => ctx.select(s.sha, true)}
+                onClick={() => ctx.select(s.sha, true, s.name)}
                 onContextMenu={(e) => ctx.menu(e, stashMenu(ctx, s))}
               >
                 <Archive size={13} />

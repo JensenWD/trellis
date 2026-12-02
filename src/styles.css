@@ -519,7 +519,7 @@ body.pane-dragging-y * {
   min-width: 0;
   min-height: 0;
   display: flex;
-  border-left: 1px solid var(--border);
+  /* The sidebar is set apart from the graph by its tone alone. */
   border-right: 1px solid var(--border);
 }
 
@@ -775,6 +775,23 @@ button.side-group:hover {
   background: var(--select);
 }
 
+/* At the selected commit, but picked elsewhere (the graph, another ref):
+   a tick at the edge, no fill, so only what was clicked is lit. */
+.side-item.related {
+  position: relative;
+}
+
+.side-item.related::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+}
+
 .side-item.current {
   font-weight: 600;
 }
@@ -1003,6 +1020,8 @@ button.side-group:hover {
 
 .row.selected {
   background: var(--select);
+  /* An edge that holds up against the lane colours. */
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .row.dim > * {

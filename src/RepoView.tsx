@@ -113,6 +113,7 @@ export function RepoView({
   const snapRef = useRef<Snapshot | null>(null);
   snapRef.current = snap;
   const [selected, setSelected] = useState<string | null>(null);
+  const [selectedFrom, setSelectedFrom] = useState<string | null>(null);
   const [revealRequest, setRevealRequest] = useState<{ id: string; n: number } | null>(null);
   const [overlay, setOverlay] = useState<Overlay | null>(null);
   const [busy, setBusy] = useState(0);
@@ -402,8 +403,9 @@ export function RepoView({
     [refresh, toast, loadPrs],
   );
 
-  const select = useCallback((id: string | null, reveal = false) => {
+  const select = useCallback((id: string | null, reveal = false, from?: string) => {
     setSelected(id);
+    setSelectedFrom(from ?? null);
     setOverlay(null);
     if (id && reveal) setRevealRequest((r) => ({ id, n: (r?.n ?? 0) + 1 }));
   }, []);
@@ -495,6 +497,7 @@ export function RepoView({
         snap,
         busy: busy > 0 || snap.partial,
         selected,
+        selectedFrom,
         draft,
         setDraft,
         op,
@@ -528,6 +531,7 @@ export function RepoView({
       snap,
       busy,
       selected,
+      selectedFrom,
       draft,
       op,
       ask,
