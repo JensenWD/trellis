@@ -21,9 +21,188 @@ A fast, native visual Git client. Rust core, Tauri shell, a small React UI for t
 - **Hunk and line staging** — in a working-tree diff, stage, unstage or discard one hunk at a time, or pick single lines by clicking their line numbers (shift-click or drag for a range) and act on just those. Discards ask first and can be undone; hunks discarded together undo in one step. Untracked, renamed and conflicted files are staged as a whole; new and deleted files by whole hunk.
 - **File history and blame** — right-click a file in the commit or working-tree panel. History lists every commit that changed the file, following renames, with the file's diff at the selected commit (each under the path it had then). Blame shows who last changed each line, grouped by commit, for the working copy or any commit; click a commit to select it in the graph.
 - **Commit actions** (right-click) — checkout, branch, tag, cherry-pick, revert, reset soft/mixed/hard, merge, rebase.
-- **Worktrees** — add, remove, prune, and double-click to switch the window to another worktree.
+- **Agent workspaces** — the *Workspaces* section lists every worktree as a place an agent may be working: the agent and its task (from its [session record](#session-record)), whether it is working, idle, stale or done (Trellis decides that itself), commits ahead of and behind its base, uncommitted files, a merge or rebase in progress there, the last activity and its pull request with checks. Click one to review everything it changed since its base, committed or not, with the usual diff view; merge it into the current branch (undoable), open or create its pull request, open it in a tab (double-click) or discard it. **+** makes a new workspace for an agent. See [Agent workspaces](#agent-workspaces).
 - **In-progress merges / rebases** — a banner with Continue and Abort; conflicted files are marked in the file list.
 - **Conflict editor** — each conflict side by side, labelled from its marker lines (so the sides read correctly during a rebase), with the common ancestor for diff3-style markers. Take either side, both in either order, or edit the result, then *Save and mark resolved* writes the file and stages it. Line endings (CRLF) and the final newline are preserved exactly, and the file is refused if it changed on disk since it was opened. Binary and modify/delete conflicts, or any conflicted file from its context menu, can be resolved by taking one side for the whole file (a side that deleted the file removes it).
+
+## Agent workspaces
+
+Run several coding agents at once, each in its own worktree, and manage them from the
+*Workspaces* section of the sidebar.
+
+**What each workspace shows.** Everything but the agent is read from git and the file system and
+needs nothing from the agent:
+
+- **Uncommitted files** (staged, unstaged and untracked) and a **merge, rebase, cherry-pick or
+  revert in progress** there.
+- **Commits ahead of and behind its base.** The base is the branch's upstream; when the upstream is
+  only the branch's own published copy (`agent/x` tracking `origin/agent/x`, which says nothing but
+  what is unpushed) or there is none, it is the repository's default branch: the branch the
+  `origin/HEAD` of a remote names, else `main`, else `master`, taken locally when that branch exists
+  here (that is where work gets merged). A detached worktree is compared with the default branch.
+  The default branch itself is compared with its upstream.
+- **Last activity**: the latest of its last commit, a change to its index or HEAD, and the newest
+  modification time among its changed files.
+- **Pull request and checks**, from the same `gh` reading as the *Pull requests* section.
+- **The agent**, when the worktree has a [session record](#session-record): its name and task, and a
+  dot for Trellis's verdict:
+
+  | Dot | Verdict | When |
+  | --- | --- | --- |
+  | filled, pulsing | working | the record says *working*, its process is running and something changed in the last 15 minutes |
+  | amber | idle | its process is running, but the record says *waiting* (for input) or nothing changed for 15 minutes |
+  | red ring | stale | the record says *working* or *waiting*, but its process is gone (or the process id now belongs to a program that started after the session did): the agent crashed or was killed |
+  | grey / red | done / failed | the record says so |
+
+  Without a process id, the verdict rests on activity alone: working or idle while something
+  changed in the last 15 minutes, stale after that. The record's own word is never taken for
+  whether the agent is still there.
+
+**Review.** Click a workspace: the right panel shows the agent, its state, the commits it made since
+it left its base, and every file that differs between that point and its working tree, committed or
+not (a dot marks uncommitted changes). Click a file for its diff over the graph; diffs of another
+worktree are read-only. From the panel (or the right-click menu): open it in a tab, show its latest
+commit in the graph, merge it into the current branch (the ordinary merge, so ⌘Z undoes it; only
+commits are merged, and the dialog says when uncommitted files stay behind), show or create its pull
+request (an unpushed branch is pushed from the workspace first), or discard it.
+
+**Discard** removes the worktree's folder and, if you tick the box, its branch. The dialog says
+exactly what is lost: how many uncommitted files (lost for good), and how many commits are on no
+other branch, remote branch or tag (lost with the branch; deleting the branch itself can be undone).
+The counts are taken again when you confirm: if the workspace holds more by then, nothing happens.
+While an agent is still running there (working or idle) it asks a second time. The main worktree
+and the one open in the window can't be discarded.
+
+**New agent workspace** (**+**): a new branch from the start point you pick, in a new worktree next
+to the main one (`<repository>-<branch>`, numbered if taken) or a folder you name. The branch tracks
+nothing, so an agent's push can never land on the branch it started from. Trellis shows the folder
+with a copy button; it never starts or messages agents.
+
+**Staying fresh, cheaply.** Workspaces are read apart from the snapshot, so they never slow the first
+paint: one git status and one ahead/behind count per worktree, all worktrees in parallel, each git
+call with a 15-second timeout. A reply waits at most 2.5 seconds; a slower worktree shows as it was
+last read (or as unknown) and is picked up later, never holding up the others. The file watcher
+only sees the shared git directory, so file edits in other worktrees don't reach it: while the
+section or a workspace panel is open and the window is visible, workspaces are read every 10
+seconds, and after each reload of the repository (at most every 2 seconds). These reads never write
+any worktree's index. Session records are ignored by the file watcher, so agents can rewrite theirs
+as often as they like without reloading anything.
+
+<a id="session-record"></a>
+### The session record
+
+Any agent, hook or script can say which agent works in a worktree by writing
+`trellis-agent.json` in that worktree's own git directory (`git rev-parse --absolute-git-dir`:
+`.git/` for the main worktree, `.git/worktrees/<name>/` for the others). It is never committed and
+is deleted with the worktree. The [`trellis` tool](#for-agents) writes it for you.
+
+```json
+{
+  "version": 1,
+  "agent": "claude-code",
+  "session": "33cc5a4a-7ce2-43ac-bd9e-1b07d0e51fea",
+  "task": "Add rate limiting to the upload endpoint",
+  "started": 1796176903,
+  "pid": 65797,
+  "status": "working"
+}
+```
+
+| Field | | |
+| --- | --- | --- |
+| `version` | required | `1`. A record with another version is shown as unreadable. |
+| `agent` | required | Which agent: `claude-code`, `codex`, `aider`, a script's name. Up to 40 characters are shown. |
+| `status` | required | `working`, `waiting` (for input), `done` or `failed`. |
+| `task` | recommended | One line saying what it is doing. Up to 200 characters are shown. |
+| `session` | recommended | The agent's own session id. Up to 100 characters. |
+| `started` | recommended | When this process began this session, in seconds since 1970 (milliseconds are accepted). With `pid`, it tells a reused process id from the agent's. |
+| `pid` | recommended | The agent's long-lived process (not a shell that exits right away). Without it, liveness rests on activity alone. |
+
+Rules of the contract:
+
+- **Unknown fields are ignored**, so writers may add their own; the `trellis` tool keeps them when it
+  updates a record. New optional fields don't change `version`; a change old readers would
+  misread does.
+- **A bad field is dropped, not the record**: a wrong type or a value out of range is left out and
+  named in the workspace panel.
+- **Write it atomically**: write `trellis-agent.json.<anything>.tmp` (or `trellis-agent.json.tmp`)
+  next to it and rename it over the record, so a reader never sees half of one. The app's file
+  watcher ignores both names.
+- **It is untrusted display data.** Trellis reads at most 16 KB, never follows a link or reads a
+  special file, removes control and invisible characters, shows every string as text, and never
+  runs anything from it or uses its strings as paths or arguments.
+
+## For agents
+
+`trellis` (in `cli/`) gives agents and hook scripts the repository state in one call and writes
+the session record. Build it with `cargo build --release -p trellis-cli` (or
+`cargo install --path cli`) and run it anywhere inside a worktree. It changes nothing but the
+session record. Output is JSON on stdout; an error is `{"error": "…"}` on stderr (plus `"usage"`
+for a mistake in the command line) with exit code 1, never 2, which Claude Code treats as "don't
+stop" from a Stop hook.
+
+```sh
+trellis status --json         # this worktree
+trellis worktrees --json      # every worktree, as the workspace list shows them
+trellis session start --agent <name> --task <text> [--session <id>] [--pid <n>]
+trellis session update --status <working|waiting|done|failed> [--task <text>]
+trellis session end           # removes the record
+```
+
+`status --json`:
+
+```json
+{
+  "root": "/work/app-agent-x",
+  "branch": "agent/x",
+  "head": "8f2c…",
+  "upstream": "origin/agent/x",
+  "ahead": 1,
+  "behind": 0,
+  "files": [
+    { "path": "src/a.rs", "orig": null, "staged": "M", "unstaged": null, "untracked": false, "conflicted": false }
+  ],
+  "operation": { "kind": "merge", "conflicted": ["src/b.rs"], "ours": "agent/x", "theirs": "main" }
+}
+```
+
+`branch` is `null` when HEAD is detached, `head` before the first commit, `upstream` without one
+(`ahead`/`behind` are then 0). `staged` and `unstaged` are git's status letters (`M`, `A`, `D`, `R`,
+`T`) or `null`. `operation` is `null` unless a merge, rebase, cherry-pick or revert is in progress
+(`kind`) or files are conflicted; `ours` and `theirs` say what each side of the conflicts is.
+
+`worktrees --json` is `{ "defaultBranch": "main", "list": [ … ] }`, one entry per worktree, main
+first: `path`, `branch`, `head`, `changed`, `conflicted`, `opState`, `base`, `ahead`, `behind`,
+`lastActivity` (seconds), `error`, `pending` and `agent`, which is `null` or the record's fields
+(`name`, `session`, `task`, `started`, `pid`, `status`, `written`) with Trellis's verdict:
+`liveness` (`live`, `idle`, `stale`, `done`, `failed` or `unknown`), `reason`, `problems` and
+`unreadable`. A count that could not be read is `null`.
+
+`session start` writes a new record (status `working`, started now, a generated `session` id if you
+give none) and prints `{ "path": …, "record": { … } }`; `session update` changes the status and
+optionally the task; `session end` prints `{ "path": …, "removed": true }`.
+
+**From Claude Code hooks** (`.claude/settings.json` in the project, or `~/.claude/settings.json`):
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "trellis session start --agent claude-code --task 'Claude Code session' --pid \"$PPID\"" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "trellis session update --status working" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "trellis session update --status waiting" }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "trellis session end" }] }]
+  }
+}
+```
+
+The two lines that matter are SessionStart and SessionEnd; the others keep the status current. A
+hook command runs in the session's working directory, and `$PPID` there is the `claude` process
+itself, which lives for the whole session. That was checked with Claude Code 2.1.334 on macOS in
+headless mode (`claude -p`): every one of these hooks ran, and during the session the workspace
+read as idle with "process … is running"; after it, the record was gone. Interactive sessions were
+not checked. The agent can say what it is doing with
+`trellis session update --status working --task "…"`. Claude Code's own transcripts are not read:
+their format is internal to Claude Code.
 
 ## Running
 
@@ -34,7 +213,7 @@ pnpm install
 pnpm start                 # dev mode with hot reload
 pnpm build                 # release build → target/release/bundle/macos/Trellis.app
 
-target/release/trellis /path/to/repo   # open a specific repository
+target/release/trellis-app /path/to/repo   # open a specific repository
 ```
 
 The app restores your open tabs on launch; use **+** in the tab bar (or the **Repository** button) to open another repository.
@@ -82,13 +261,15 @@ waits for a clean working tree. When something can't be kept for undo (a submodu
 while a merge or rebase is in progress, or conflicted files), Trellis says so before discarding.
 
 Push, remote changes (adding, removing or deleting on a remote), stash pop/apply,
-conflict resolutions and worktree changes are not undoable. Undoing a pull or a commit you already pushed only moves your local branch.
+conflict resolutions and worktree changes are not undoable (discarding a workspace deletes its
+folder for good; deleting its branch with it can be undone). Undoing a pull or a commit you already pushed only moves your local branch.
 
 ## Layout
 
 ```
 core/        trellis-core: git runner, parsers, lane layout, operations + undo journal (no GUI deps)
-src-tauri/   desktop shell: IPC command, file watcher, native dialogs
+src-tauri/   desktop shell (binary `trellis-app`): IPC command, file watcher, native dialogs
+cli/         `trellis`, the command-line tool for agents and hook scripts (JSON in, JSON out)
 devserver/   serves the UI + the same core over HTTP on 127.0.0.1, for driving the UI in a browser
 src/         React UI: graph, sidebar, detail panel, diff viewer
 ```
@@ -104,7 +285,7 @@ pnpm typecheck
 ```
 
 The tests build a throwaway repository (merges, diverged branches, a bare remote that is ahead and
-behind, a stash, a second worktree, uncommitted changes) and exercise every operation including
+behind, a stash, a second worktree with a crashed agent's session record, uncommitted changes) and exercise every operation including
 undo/redo round trips. To poke at the UI in a browser against the same fixture:
 
 ```sh

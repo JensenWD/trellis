@@ -7,8 +7,9 @@
 //!   trellis session update --status <working|waiting|done|failed> [--task <text>]
 //!   trellis session end
 //!
-//! Output is JSON on stdout. Errors are JSON on stderr (`{"error": "..."}`)
-//! with exit code 1, or 2 for a mistake in the command line. Nothing here
+//! Output is JSON on stdout. Errors are JSON on stderr (`{"error": "..."}`,
+//! plus `"usage"` for a mistake in the command line) with exit code 1. Never
+//! 2: Claude Code takes exit code 2 from some hooks (Stop) as "don't stop". Nothing here
 //! changes the repository: the only file written is the session record in
 //! the worktree's git directory, which the Trellis app shows.
 
@@ -28,9 +29,9 @@ const USAGE: &str = "usage: trellis status --json
 const WORKTREES_WAIT: Duration = Duration::from_secs(60);
 
 enum Failure {
-    /// The command line is wrong (exit 2).
+    /// The command line is wrong.
     Usage(String),
-    /// The command failed (exit 1).
+    /// The command failed.
     Error(String),
 }
 
@@ -127,7 +128,7 @@ fn main() {
         Ok(value) => println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default()),
         Err(Failure::Usage(error)) => {
             eprintln!("{}", json!({ "error": error, "usage": USAGE }));
-            std::process::exit(2);
+            std::process::exit(1);
         }
         Err(Failure::Error(error)) => {
             eprintln!("{}", json!({ "error": error }));
