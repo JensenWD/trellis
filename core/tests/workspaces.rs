@@ -391,14 +391,14 @@ fn status_for_agents_is_lean() {
     assert_eq!((v["branch"].as_str(), v["upstream"].as_str()), (Some("main"), Some("origin/main")));
     assert_eq!((v["ahead"].as_u64(), v["behind"].as_u64()), (Some(1), Some(1)));
     assert!(v["operation"].is_null());
-    let files: Vec<String> = v["files"].as_array().unwrap().iter().map(|f| f.to_string()).collect();
+    // Compared as values: the order of keys is not part of the contract.
     assert_eq!(
-        files,
-        [
-            r#"{"conflicted":false,"orig":null,"path":"README.md","staged":null,"unstaged":"M","untracked":false}"#,
-            r#"{"conflicted":false,"orig":null,"path":"src/app.txt","staged":"M","unstaged":null,"untracked":false}"#,
-            r#"{"conflicted":false,"orig":null,"path":"notes.txt","staged":null,"unstaged":null,"untracked":true}"#,
-        ]
+        v["files"],
+        json!([
+            { "conflicted": false, "orig": null, "path": "README.md", "staged": null, "unstaged": "M", "untracked": false },
+            { "conflicted": false, "orig": null, "path": "src/app.txt", "staged": "M", "unstaged": null, "untracked": false },
+            { "conflicted": false, "orig": null, "path": "notes.txt", "staged": null, "unstaged": null, "untracked": true },
+        ])
     );
 
     // A merge stopped on a conflict: what is in progress, which files, which sides.

@@ -5,7 +5,8 @@ edition = "2021"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order: a settings file Trellis edits keeps its keys where they were.
+serde_json = { version = "1", features = ["preserve_order"] }
 wait-timeout = "0.2"
 
 [target.'cfg(unix)'.dependencies]

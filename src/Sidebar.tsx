@@ -17,6 +17,7 @@ import {
   FolderTree,
   GitBranch,
   MoreHorizontal,
+  Plug,
   Pencil,
   Plus,
   RefreshCw,
@@ -34,7 +35,20 @@ import {
   stashMenu,
 } from './actions.ts';
 import type { RefInfo, WorkspaceState, Worktree } from './types.ts';
-import { LIVENESS_LABEL, age, ago, newWorkspace, stateOf, workspaceItems, workspacePr, wsKey } from './workspaces.ts';
+import {
+  LIVENESS_LABEL,
+  age,
+  ago,
+  connectAgents,
+  disconnectAgents,
+  loadAgentSetup,
+  newWorkspace,
+  stateOf,
+  useAgentSetup,
+  workspaceItems,
+  workspacePr,
+  wsKey,
+} from './workspaces.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { canCheckout, checkoutPr, checksSummary, ciLabel, createPullRequest, openLink, prForRef } from './pulls.ts';
 import { isHidden, isShown, isSoloed, toggleHidden } from './filter.ts';
@@ -552,6 +566,7 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
     setLoading(true);
     void ctx.loadWorkspaces(true).finally(() => setLoading(false));
   };
+  const setup = useAgentSetup();
   return (
     <Section
       id="worktrees"
@@ -573,6 +588,10 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
                 { label: 'New agent workspace…', onClick: () => void newWorkspace(ctx) },
                 { label: 'Add worktree for a branch…', onClick: () => void addWorktree(ctx) },
                 { separator: true },
+                setup?.state === 'connected'
+                  ? { label: 'Disconnect Claude Code…', onClick: () => void disconnectAgents(ctx) }
+                  : { label: setup?.state === 'outdated' ? 'Reconnect Claude Code…' : 'Connect Claude Code…', onClick: () => void connectAgents(ctx) },
+                { separator: true },
                 { label: 'Prune missing worktrees', onClick: () => void ctx.op('worktreePrune') },
               ])
             }
@@ -589,11 +608,31 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
 
 /** Mounted only while the section is open: that is when workspaces are polled. */
 function WorkspaceList({ items }: { items: Worktree[] }) {
-  const { watchWorkspaces } = useApp();
+  const ctx = useApp();
+  const { watchWorkspaces } = ctx;
   useEffect(() => watchWorkspaces(), [watchWorkspaces]);
-  if (!items.length) return <div className="side-empty">No worktrees</div>;
+  // Read each time the section opens: the settings may have changed outside Trellis.
+  useEffect(() => void loadAgentSetup(), []);
+  const setup = useAgentSetup();
+  // Until Claude Code is connected, the list has no agents to show: say how to get them.
+  const connect = setup && setup.state !== 'connected' && (
+    <button
+      className="side-item ws-connect"
+      data-tip={
+        setup.state === 'outdated'
+          ? 'The Trellis hooks in your Claude Code settings need repairing: sessions may not show up here'
+          : 'Have every Claude Code session show up here with what it is doing'
+      }
+      onClick={() => void connectAgents(ctx)}
+    >
+      <Plug size={13} />
+      <span className="side-label">{setup.state === 'outdated' ? 'Reconnect Claude Code…' : 'Connect Claude Code…'}</span>
+    </button>
+  );
+  if (!items.length) return <>{connect}<div className="side-empty">No worktrees</div></>;
   return (
     <>
+      {connect}
       {items.map((w) => (
         <WorkspaceItem key={w.path} wt={w} />
       ))}

@@ -6,6 +6,11 @@
 //!   trellis session start --agent <name> --task <text> [--session <id>] [--pid <n>]
 //!   trellis session update --status <working|waiting|done|failed> [--task <text>]
 //!   trellis session end
+//!   trellis hook claude-code [--pid <n>]
+//!
+//! `hook claude-code` is what Trellis's Claude Code hooks run: it reads the
+//! hook's JSON on standard input, keeps the session record in step with the
+//! session, prints nothing and always exits 0.
 //!
 //! Output is JSON on stdout. Errors are JSON on stderr (`{"error": "..."}`,
 //! plus `"usage"` for a mistake in the command line) with exit code 1. Never
@@ -22,7 +27,8 @@ const USAGE: &str = "usage: trellis status --json
        trellis worktrees --json
        trellis session start --agent <name> --task <text> [--session <id>] [--pid <n>]
        trellis session update --status <working|waiting|done|failed> [--task <text>]
-       trellis session end";
+       trellis session end
+       trellis hook claude-code [--pid <n>]   (run by Claude Code hooks; reads the hook's JSON on stdin)";
 
 /// How long `worktrees` waits for a slow worktree before reporting it as
 /// pending (each git call it makes has its own, shorter timeout).
@@ -116,6 +122,13 @@ fn run(args: &[String], cwd: &Path) -> Result<Value, Failure> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("hook") {
+        // Silent and always successful: see `connect::run_hook`.
+        if let Ok(cwd) = std::env::current_dir() {
+            trellis_core::connect::run_hook(&args[1..], &cwd);
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
         return;

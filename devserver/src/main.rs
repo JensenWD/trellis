@@ -59,6 +59,16 @@ fn main() {
         }
     }
 
+    // What "Connect Claude Code" makes the hooks run: the `trellis` tool
+    // built next to this server (TRELLIS_HOOK_PROGRAM names another).
+    let tool = std::env::var_os("TRELLIS_HOOK_PROGRAM").map(PathBuf::from).or_else(|| {
+        let exe = std::env::current_exe().ok()?;
+        Some(exe.with_file_name(if cfg!(windows) { "trellis.exe" } else { "trellis" }))
+    });
+    if let Some(tool) = tool.filter(|t| t.is_file()) {
+        trellis_core::connect::set_hook_program(tool);
+    }
+
     let server = Server::http(format!("127.0.0.1:{port}")).expect("port is free");
     println!("Trellis dev server: http://127.0.0.1:{port}/{open}");
 

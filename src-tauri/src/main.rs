@@ -94,6 +94,20 @@ fn watch(app: AppHandle, state: State<WatchState>, dir: String) -> Result<(), St
 }
 
 fn main() {
+    // `trellis-app hook claude-code`: run by the Claude Code hooks that
+    // "Connect Claude Code" installs. Updates a session record and exits
+    // without ever starting the app.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("hook") {
+        if let Ok(cwd) = std::env::current_dir() {
+            trellis_core::connect::run_hook(&args[1..], &cwd);
+        }
+        return;
+    }
+    // The hooks run this very binary, so they always match the app.
+    if let Ok(exe) = std::env::current_exe() {
+        trellis_core::connect::set_hook_program(exe);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(WatchState::default())

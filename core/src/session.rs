@@ -324,6 +324,99 @@ pub fn end(cwd: &Path) -> Result<Value, String> {
     Ok(json!({ "path": path, "removed": removed }))
 }
 
+// ---- Claude Code hooks (`trellis hook claude-code`) --------------------------------
+
+/// The agent name hooks installed by Trellis write.
+pub const CLAUDE_CODE: &str = "claude-code";
+
+/// A task line from what the user asked: the first line of the prompt.
+/// Commands and replies too short to say what the work is ("yes", "go on")
+/// are not a task.
+fn prompt_task(prompt: &str) -> Option<String> {
+    let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
+    if line.starts_with('/') || line.starts_with('<') {
+        return None;
+    }
+    let task = clean(line, 200);
+    (task.chars().count() >= 16).then_some(task)
+}
+
+/// Keeps the session record of the worktree at `cwd` in step with a Claude
+/// Code session, from the JSON one of its hooks hands over (`payload`) and
+/// the `claude` process (`pid`):
+///
+/// * `SessionStart`: the session signs in, waiting for input.
+/// * `UserPromptSubmit`: working, and the prompt's first line is the task.
+/// * `Stop`: waiting for input.
+/// * `SessionEnd`: the record goes, if it is this session's.
+///
+/// Any of them signs the session in when the record is missing or another
+/// session's, so sessions that were already running show up at their next
+/// prompt. Other events change nothing.
+pub fn claude_hook(cwd: &Path, payload: &Value, pid: Option<u64>) -> Result<(), String> {
+    let event = payload.get("hook_event_name").and_then(Value::as_str).ok_or("No hook_event_name")?;
+    if !["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"].contains(&event) {
+        return Ok(());
+    }
+    let id = clean(payload.get("session_id").and_then(Value::as_str).ok_or("No session_id")?, 100);
+    if id.is_empty() || id.ends_with('…') {
+        return Err("The session id is empty or too long".into());
+    }
+    let path = record_path(cwd)?;
+    let existing = match read_bytes(&path) {
+        Some((Ok(bytes), _)) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(Value::Object(map)) => Some(map),
+            _ => None,
+        },
+        _ => None,
+    };
+    let text = |r: &Map<String, Value>, key: &str| r.get(key).and_then(Value::as_str).map(str::to_string);
+    let mine = existing.filter(|r| {
+        r.get("version").and_then(Value::as_u64) == Some(RECORD_VERSION)
+            && text(r, "agent").as_deref() == Some(CLAUDE_CODE)
+            && text(r, "session").as_deref() == Some(id.as_str())
+    });
+    if event == "SessionEnd" {
+        // Another session's record (two agents in one worktree) stays.
+        if mine.is_some() {
+            let _ = std::fs::remove_file(&path);
+        }
+        return Ok(());
+    }
+    let fresh = mine.is_none();
+    let mut record = mine.unwrap_or_else(|| {
+        let mut record = Map::new();
+        record.insert("version".into(), json!(RECORD_VERSION));
+        record.insert("agent".into(), json!(CLAUDE_CODE));
+        record.insert("session".into(), json!(id));
+        record.insert("started".into(), json!(now()));
+        record
+    });
+    // A resumed session is a new process: `started` goes with the process
+    // id, which is how a reused id is told from the agent's.
+    let pid = pid.filter(|p| (2..=i32::MAX as u64).contains(p));
+    if let Some(pid) = pid {
+        if record.get("pid").and_then(Value::as_u64) != Some(pid) {
+            record.insert("pid".into(), json!(pid));
+            record.insert("started".into(), json!(now()));
+        }
+    }
+    match event {
+        "UserPromptSubmit" => {
+            record.insert("status".into(), json!("working"));
+            if let Some(task) = payload.get("prompt").and_then(Value::as_str).and_then(prompt_task) {
+                record.insert("task".into(), json!(task));
+            }
+        }
+        // Compacting happens in the middle of work: the status stands.
+        "SessionStart" if !fresh && payload.get("source").and_then(Value::as_str) == Some("compact") => {}
+        _ => {
+            record.insert("status".into(), json!("waiting"));
+        }
+    }
+    write(&path, &record)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

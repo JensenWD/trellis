@@ -76,7 +76,8 @@ and the one open in the window can't be discarded.
 **New agent workspace** (**+**): a new branch from the start point you pick, in a new worktree next
 to the main one (`<repository>-<branch>`, numbered if taken) or a folder you name. The branch tracks
 nothing, so an agent's push can never land on the branch it started from. Trellis shows the folder
-with a copy button; it never starts or messages agents.
+with a copy button; it never starts or messages agents. To have Claude Code sessions show up by
+themselves, [connect it](#connecting-claude-code) once.
 
 **Staying fresh, cheaply.** Workspaces are read apart from the snapshot, so they never slow the first
 paint: one git status and one ahead/behind count per worktree, all worktrees in parallel, each git
@@ -147,6 +148,7 @@ trellis worktrees --json      # every worktree, as the workspace list shows them
 trellis session start --agent <name> --task <text> [--session <id>] [--pid <n>]
 trellis session update --status <working|waiting|done|failed> [--task <text>]
 trellis session end           # removes the record
+trellis hook claude-code      # what the Claude Code hooks run (see Connecting Claude Code)
 ```
 
 `status --json`:
@@ -182,27 +184,51 @@ first: `path`, `branch`, `head`, `changed`, `conflicted`, `opState`, `base`, `ah
 give none) and prints `{ "path": …, "record": { … } }`; `session update` changes the status and
 optionally the task; `session end` prints `{ "path": …, "removed": true }`.
 
-**From Claude Code hooks** (`.claude/settings.json` in the project, or `~/.claude/settings.json`):
+### Connecting Claude Code
 
-```json
-{
-  "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "trellis session start --agent claude-code --task 'Claude Code session' --pid \"$PPID\"" }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "trellis session update --status working" }] }],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "trellis session update --status waiting" }] }],
-    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "trellis session end" }] }]
-  }
-}
-```
+Until Claude Code is connected, the *Workspaces* section shows **Connect Claude Code…** at the top
+of its list (afterwards, *Disconnect* is in the section's **⋯** menu). One click, after a dialog
+that says exactly what it does: Trellis adds four hooks to your Claude Code settings
+(`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`), and from then on every session
+signs in to the worktree it works in, in any repository:
 
-The two lines that matter are SessionStart and SessionEnd; the others keep the status current. A
-hook command runs in the session's working directory, and `$PPID` there is the `claude` process
-itself, which lives for the whole session. That was checked with Claude Code 2.1.334 on macOS in
-headless mode (`claude -p`): every one of these hooks ran, and during the session the workspace
-read as idle with "process … is running"; after it, the record was gone. Interactive sessions were
-not checked. The agent can say what it is doing with
-`trellis session update --status working --task "…"`. Claude Code's own transcripts are not read:
-their format is internal to Claude Code.
+| Hook | The session's record |
+| --- | --- |
+| `SessionStart` | written: the session id, the `claude` process, status *waiting* |
+| `UserPromptSubmit` | *working*, and the first line of the prompt becomes the task (a command or a reply under 16 characters, a "yes" or "go on", leaves the task as it was) |
+| `Stop` | *waiting* (for you) |
+| `SessionEnd` | removed, if it is this session's |
+
+Any of them signs the session in when the record is missing, so a session that was already running
+shows up at its next prompt. Two sessions in one worktree share one record: the one that last did
+something has it.
+
+Each hook is the same command, `'<trellis>' hook claude-code --pid "$PPID" >/dev/null 2>&1 || true`,
+where `<trellis>` is the app's own binary (so the hooks always match the app; the `trellis` tool
+answers the same command). It reads the JSON Claude Code hands a hook, prints nothing and never
+fails, so it can't add to a conversation or hold a session up; outside a git repository it does
+nothing. Nothing leaves your computer: the record is a file in the repository's `.git` folder.
+
+**Your settings file is yours.** Only Trellis's own hooks are added or removed (a hook counts as
+Trellis's when its program is named `trellis` or `trellis-app` and its first argument is `hook` or
+`session`); every other key stays, in the order it was in. The previous file is kept next to it as
+`settings.json.trellis-backup`, the new one is renamed into place, and a link is followed, not
+replaced. A file that is not valid JSON, or whose `hooks` are not in the shape Claude Code
+documents, is refused and left as it is. Connecting twice changes nothing.
+
+**Repairing.** The row reads **Reconnect Claude Code…** when Trellis's hooks are there but not
+right: the app has moved (its hooks run a program that is gone), one was removed, or they are the
+`trellis session …` hooks earlier versions of this README had you write by hand. Reconnecting
+replaces them.
+
+Checked with Claude Code 2.1.334 on macOS, headless (`claude -p`) with only these hooks loaded: the
+record carried the real session id, the `claude` process and the prompt as its task, read *waiting*
+after the reply, and was gone once the session ended. Interactive sessions and Windows were not
+checked (connecting is refused on Windows: the command is a POSIX shell line). New sessions pick the
+hooks up; one that is already running may need a restart. Other agents sign in with
+`trellis session start` and friends, above. An agent can still name its own task with
+`trellis session update --status working --task "…"`; the next long enough prompt replaces it.
+Claude Code's own transcripts are not read: their format is internal to Claude Code.
 
 ## Running
 

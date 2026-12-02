@@ -5,6 +5,7 @@
 
 pub mod avatars;
 pub mod conflict;
+pub mod connect;
 pub mod files;
 pub mod fixture;
 pub mod git;
@@ -97,6 +98,10 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             let repo = read::resolve(Path::new(text(args, "root")?))?;
             to_value(workspaces::loss(&repo, text(args, "path")?)?)
         }
+        // Claude Code's hooks, which sign its sessions in to their worktrees.
+        "agentSetup" => to_value(connect::status()),
+        "agentConnect" => to_value(connect::connect()?),
+        "agentDisconnect" => to_value(connect::disconnect()?),
         "commitInfo" => to_value(read::commit_info(Path::new(text(args, "root")?))),
         "blame" => to_value(read::blame(Path::new(text(args, "root")?), text(args, "path")?, opt(args, "rev"))?),
         "conflict" => {
