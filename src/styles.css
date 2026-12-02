@@ -2195,7 +2195,14 @@ td.del .wd {
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
 }
 
+.menu:focus {
+  outline: none;
+}
+
+/* Items: an optional leading glyph (or check mark), the label with an
+   optional line of explanation, a shortcut, and a chevron for a submenu. */
 .menu-item {
+  position: relative;
   display: block;
   width: 100%;
   padding: 6px 12px;
@@ -2212,6 +2219,33 @@ td.del .wd {
   gap: 8px;
 }
 
+.menu.with-lead .menu-item {
+  padding-left: 32px;
+}
+
+.menu-item.nested {
+  padding-right: 28px;
+}
+
+.menu-lead {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  display: inline-flex;
+  justify-content: center;
+  width: 14px;
+  transform: translateY(-50%);
+  color: var(--dim);
+}
+
+.menu-item[aria-checked='true'] .menu-lead {
+  color: var(--accent);
+}
+
+.menu-item.danger .menu-lead {
+  color: inherit;
+}
+
 .menu-label {
   flex: 1;
   min-width: 0;
@@ -2219,15 +2253,11 @@ td.del .wd {
   text-overflow: ellipsis;
 }
 
-.menu.with-checks .menu-item {
-  position: relative;
-  padding-left: 28px;
-}
-
-.menu-check {
-  position: absolute;
-  left: 11px;
-  color: var(--accent);
+.menu-detail {
+  display: block;
+  color: var(--dim);
+  font-size: var(--fs-2);
+  white-space: normal;
 }
 
 .menu-hint {
@@ -2237,12 +2267,33 @@ td.del .wd {
   font-size: var(--fs-2);
 }
 
-.menu-item:hover:not(:disabled) {
+.menu-chevron {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--dim);
+}
+
+.menu-item:hover:not(:disabled),
+.menu-item:focus-visible,
+.menu-item.open {
   background: var(--select);
+  outline: none;
+}
+
+.menu-item:disabled .menu-lead,
+.menu-item:disabled .menu-chevron {
+  opacity: 0.5;
 }
 
 .menu-item.danger {
   color: var(--danger);
+}
+
+/* A submenu with explanations stays readable rather than one long line. */
+.menu.submenu {
+  max-width: 340px;
 }
 
 .menu-sep {

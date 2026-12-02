@@ -173,7 +173,7 @@ export default async function ({ page, port, work, check, ghState }) {
   check(!(await page.locator('.row .ref-badge[data-ref="refs/heads/main"]').getAttribute('data-synced')), 'and the local branch has none folded in');
   // Its menu has the remote copy's own actions too.
   await login.click({ button: 'right' });
-  check((await page.locator('.menu-item:text-is("Checkout feature/login")').count()) === 1, 'menu: the branch');
+  check((await page.locator('.menu-item:text-is("Check out feature/login")').count()) === 1, 'menu: the branch');
   check((await page.locator('.menu-item:text-is("Delete feature/login from origin…")').count()) === 1, 'menu: the remote copy');
   await page.click('.menu-item:text-is("Hide origin/feature/login in graph")');
   await idle(page);
