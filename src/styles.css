@@ -1234,12 +1234,65 @@ button.side-group:hover {
   color: var(--text);
 }
 
-.stash-actions,
-.detail-refs {
+.stash-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 0 14px 10px;
+  padding: 0 16px 12px;
+}
+
+/* A commit's panel: its subject is the one heading; the hash and refs make
+   one line, and who, when and its parents follow without a label column. */
+.commit-panel .commit-message {
+  padding-top: 14px;
+}
+
+.commit-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 16px 10px;
+}
+
+.commit-kind {
+  font-size: var(--fs-2);
+  font-weight: 600;
+  color: var(--dim);
+}
+
+.commit-line .chip.current {
+  color: var(--accent);
+}
+
+.commit-people {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 16px 12px;
+}
+
+.author-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.commit-author {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.author-line > .dim {
+  flex: none;
+}
+
+.commit-parents .link {
+  margin-right: 0;
 }
 
 .commit-message {
@@ -2954,12 +3007,6 @@ button.blame-tag:hover {
   fill: var(--select);
 }
 
-.meta dd.author-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 /* ---- pull requests ---- */
 
 .ci-icon {
@@ -3467,58 +3514,6 @@ button.blame-tag:hover {
   margin-left: 2px;
 }
 
-.ws-attention {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 12px 12px;
-  padding: 8px 10px;
-  border-radius: var(--r-2);
-  border: 1px solid var(--border);
-  background: var(--panel-2);
-  font-size: var(--fs-2);
-  line-height: 1.45;
-}
-
-.ws-attention > svg {
-  flex: none;
-}
-
-.ws-attention > span {
-  flex: 1;
-  min-width: 0;
-}
-
-.ws-attention .btn {
-  flex: none;
-}
-
-.ws-attention.needs-you {
-  border-color: color-mix(in srgb, var(--warn) 55%, transparent);
-  background: color-mix(in srgb, var(--warn) 10%, var(--panel));
-}
-
-.ws-attention.needs-you > svg {
-  color: var(--warn);
-}
-
-.ws-attention.review {
-  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
-}
-
-.ws-attention.review > svg {
-  color: var(--accent);
-}
-
-.ws-attention.trouble {
-  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
-}
-
-.ws-attention.quiet {
-  color: var(--dim);
-}
-
 .ws-dot.ws-stale {
   background: transparent;
   border: 2px solid var(--danger);
@@ -3554,82 +3549,134 @@ button.blame-tag:hover {
   }
 }
 
-.chip.ws-pill {
-  gap: 6px;
+/* A workspace's panel, led by its state: a status line, the task, one
+   sentence, the next action; session details folded at the end. */
+.ws-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 16px 6px;
+  font-size: var(--fs-2);
+  min-width: 0;
+}
+
+.ws-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  font-weight: 600;
   color: var(--text);
 }
 
-.chip.ws-pill .ws-dot {
+.ws-pill .ws-dot {
   width: 8px;
   height: 8px;
   margin: 0;
 }
 
+.ws-pill[data-attention='needs-you'] {
+  color: var(--warn);
+}
+
+.ws-pill[data-attention='review'] {
+  color: var(--accent);
+}
+
+.ws-pill[data-attention='trouble'] {
+  color: var(--danger);
+}
+
+.ws-where {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.ws-status .pr-chip {
+  flex: none;
+}
+
 .ws-heading {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
+  gap: 4px;
   padding: 0 16px 12px;
 }
 
-.ws-path {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
+.ws-heading p {
+  margin: 0;
+}
+
+.ws-summary {
   color: var(--dim);
-  font-family: var(--mono);
-  font-size: var(--fs-2);
-  text-align: left;
 }
 
-.ws-path span {
-  overflow-wrap: anywhere;
+.ws-op,
+.ws-problems {
+  color: var(--warn);
 }
 
-.ws-path:hover {
-  color: var(--text);
+.ws-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 16px 14px;
 }
 
 .ws-actions .btn svg {
   flex: none;
 }
 
-.ws-reason {
-  margin: 0;
-  padding: 10px 16px;
+.ws-more {
+  padding-left: 7px;
+  padding-right: 7px;
+}
+
+.ws-details {
+  flex: none;
   border-top: 1px solid var(--border);
 }
 
-.ws-reason-stale,
-.ws-reason-failed {
-  color: var(--danger);
+.ws-details > summary {
+  padding: 10px 16px;
+  font-size: var(--fs-2);
+  font-weight: 600;
+  color: var(--dim);
+  cursor: pointer;
 }
 
-.ws-reason-idle {
-  color: var(--warn);
+.ws-details > summary:hover {
+  color: var(--text);
 }
 
-.ws-agent .meta {
-  border-top: none;
+.ws-details .meta {
+  border-top: 0;
   padding-top: 0;
+}
+
+/* Plain text that copies on click: teal is kept for what is current. */
+.ws-path,
+.ws-session {
+  color: var(--text);
+}
+
+.ws-path {
+  display: inline;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.ws-path svg {
+  vertical-align: -1px;
 }
 
 .ws-session {
   margin: 0;
   text-align: left;
   overflow-wrap: anywhere;
-}
-
-.ws-problems {
-  padding: 0 16px 10px;
-  color: var(--warn);
-  font-size: var(--fs-2);
-}
-
-.ws-op {
-  color: var(--warn);
 }
 
 .ws-commits .file-list {

@@ -534,12 +534,47 @@ function CommitPanel({ sha }: { sha: string }) {
   const visibleParents = stash ? detail.parents.slice(0, 1) : detail.parents;
 
   return (
-    <div className="detail">
-      <div className="detail-title">
-        <h2>{stash ? 'Stash' : 'Commit'}</h2>
+    <div className="detail commit-panel">
+      <div className="commit-message">
+        <h2 className="commit-subject">{subject}</h2>
+        {body && <Markdown text={body} flavour="commit" className="commit-body" />}
+      </div>
+      {/* What it is, in one line: the hash (or stash), then its refs. */}
+      <div className="commit-line">
+        {stash && <span className="commit-kind">Stash</span>}
         <button className="sha-chip" data-tip="Copy full hash" onClick={() => ctx.copy(sha, 'Commit hash')}>
           {shortSha(sha)} <Copy size={11} />
         </button>
+        {refs.map((r) => (
+          <span key={r.name} className={`chip ${r.current ? 'current' : ''}`}>
+            {r.short}
+          </span>
+        ))}
+      </div>
+      <div className="commit-people">
+        <div className="author-line">
+          <Avatar email={detail.email} name={detail.author} size={20} enabled={avatarsEnabled()} />
+          <span className="commit-author" data-tip={`${detail.author} <${detail.email}>`}>
+            {detail.author}
+          </span>
+          <span className="dim">{formatDate(detail.date)}</span>
+        </div>
+        {detail.committer !== detail.author && <div className="dim">Committed by {detail.committer}</div>}
+        <div className="dim commit-parents">
+          {visibleParents.length === 0
+            ? 'Root commit: no parent'
+            : visibleParents.length > 1
+              ? 'Merge of '
+              : 'Parent '}
+          {visibleParents.map((p, i) => (
+            <span key={p}>
+              {i > 0 && ' and '}
+              <button className="link mono" onClick={() => ctx.select(p, true)}>
+                {shortSha(p)}
+              </button>
+            </span>
+          ))}
+        </div>
       </div>
       {stash && (
         <div className="stash-actions">
@@ -554,45 +589,6 @@ function CommitPanel({ sha }: { sha: string }) {
           </button>
         </div>
       )}
-      <div className="commit-message">
-        <div className="commit-subject">{subject}</div>
-        {body && <Markdown text={body} flavour="commit" className="commit-body" />}
-      </div>
-      {refs.length > 0 && (
-        <div className="detail-refs">
-          {refs.map((r) => (
-            <span key={r.name} className="chip">
-              {r.short}
-            </span>
-          ))}
-        </div>
-      )}
-      <dl className="meta">
-        <dt>Author</dt>
-        <dd className="author-line">
-          <Avatar email={detail.email} name={detail.author} size={20} enabled={avatarsEnabled()} />
-          <span>
-            {detail.author} <span className="dim">&lt;{detail.email}&gt;</span>
-          </span>
-        </dd>
-        <dt>Date</dt>
-        <dd>{formatDate(detail.date)}</dd>
-        {detail.committer !== detail.author && (
-          <>
-            <dt>Committer</dt>
-            <dd>{detail.committer}</dd>
-          </>
-        )}
-        <dt>{visibleParents.length > 1 ? 'Parents' : 'Parent'}</dt>
-        <dd>
-          {visibleParents.length === 0 && <span className="dim">none (root commit)</span>}
-          {visibleParents.map((p) => (
-            <button key={p} className="link mono" onClick={() => ctx.select(p, true)}>
-              {shortSha(p)}
-            </button>
-          ))}
-        </dd>
-      </dl>
       <div className="file-group grow">
         <header>
           <span>

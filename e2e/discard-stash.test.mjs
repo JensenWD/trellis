@@ -56,7 +56,7 @@ export default async function ({ page, port, work, check }) {
   // Apply a single file from the new stash.
   await expandSidebar(page);
   await page.click('.sidebar .side-item:has-text("Two of them")');
-  await page.waitForSelector('.detail h2:text-is("Stash")');
+  await page.waitForSelector('.detail .commit-kind:text-is("Stash")');
   const stashRow = (path) => page.locator(`.detail .file-row:has(.file-name:text-is("${path}"))`);
   check(await stashRow('notes.txt').locator('.status-new').count() === 1, 'the stash lists its untracked file');
   await stashRow('notes.txt').hover();

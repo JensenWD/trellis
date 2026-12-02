@@ -1,6 +1,19 @@
 // Agent workspaces: worktrees an agent works in, with what Trellis knows
 // about each, and the actions to start, review, land or discard one.
 import { Fragment, createElement, useEffect, useSyncExternalStore } from 'react';
+import {
+  CheckCheck,
+  Copy,
+  ExternalLink,
+  Eye,
+  FolderOpen,
+  GitCommitHorizontal,
+  GitMerge,
+  GitPullRequest,
+  SquareTerminal,
+  Trash2,
+  Undo2,
+} from 'lucide-react';
 import { core, wakeAttention } from './api.ts';
 import { reveal } from './actions.ts';
 import { createPullRequest, prForRef } from './pulls.ts';
@@ -25,6 +38,29 @@ export const LIVENESS_LABEL: Record<string, string> = {
   failed: 'Failed',
   unknown: 'Unknown',
 };
+
+/** A workspace's state in words: `short` for a row in the queue, `long`
+ *  for the status line of its panel. Said once, by one of these. */
+export function stateWords(agent: Agent | null | undefined, bucket: AttentionBucket): { short: string; long: string } {
+  const same = (words: string) => ({ short: words, long: words });
+  switch (bucket) {
+    case 'needs-you':
+      return same('Needs you');
+    case 'review':
+      return { short: 'Review', long: 'Ready to review' };
+    case 'trouble':
+      if (agent?.unreadable) return { short: 'Unreadable', long: 'Agent record unreadable' };
+      if (agent?.liveness === 'failed') return same('Failed');
+      if (agent?.liveness === 'unknown') return { short: 'Unknown', long: 'Unknown state' };
+      return { short: 'Stopped', long: 'Stopped without finishing' };
+    case 'quiet':
+      return same(agent?.reviewed ? 'Reviewed' : 'Finished');
+    case 'working':
+      return same(LIVENESS_LABEL[agent?.liveness ?? 'live'] ?? 'Working');
+    default:
+      return same(agent ? LIVENESS_LABEL[agent.liveness] ?? 'Unknown' : 'No agent');
+  }
+}
 
 /** The attention queue, most urgent first. */
 export const ATTENTION_ORDER: AttentionBucket[] = ['needs-you', 'review', 'trouble', 'working', 'quiet', 'none'];
@@ -424,19 +460,24 @@ export async function openTerminal(ctx: Ctx, wt: Worktree) {
   }
 }
 
-export function workspaceItems(ctx: Ctx, wt: Worktree): MenuItem[] {
+/** A workspace's actions. `inPanel`: for the ••• button of its own panel,
+ *  which is already the review, and where the graph is a step away. */
+export function workspaceItems(ctx: Ctx, wt: Worktree, inPanel = false): MenuItem[] {
   const ws = stateOf(ctx, wt.path);
   const pr = workspacePr(ctx, wt);
   const current = ctx.snap.branch;
+  const drawn = !!wt.head && ctx.snap.rows.some((r) => r.id === wt.head);
   const items: MenuItem[] = [
-    { label: 'Review changes', onClick: () => ctx.select(wsKey(wt.path)) },
-    { label: 'Open in a tab', disabled: wt.current || wt.prunable, onClick: () => void ctx.openRepo(wt.path) },
-    { label: 'Open in Ghostty', disabled: wt.prunable, onClick: () => void openTerminal(ctx, wt) },
-    { label: 'Show in file manager', disabled: wt.prunable, onClick: () => reveal(ctx, wt.path) },
-    { label: 'Copy path', onClick: () => ctx.copy(wt.path, 'Path') },
+    ...(inPanel ? [] : [{ label: 'Review changes', icon: Eye, onClick: () => ctx.select(wsKey(wt.path)) }]),
+    { label: 'Open in a tab', icon: ExternalLink, disabled: wt.current || wt.prunable, onClick: () => void ctx.openRepo(wt.path) },
+    { label: 'Open in Ghostty', icon: SquareTerminal, disabled: wt.prunable, onClick: () => void openTerminal(ctx, wt) },
+    ...(inPanel ? [{ label: 'Show in graph', icon: GitCommitHorizontal, disabled: !drawn, onClick: () => wt.head && ctx.showCommit(wt.head) }] : []),
+    { label: 'Show in file manager', icon: FolderOpen, disabled: wt.prunable, onClick: () => reveal(ctx, wt.path) },
+    { label: 'Copy path', icon: Copy, onClick: () => ctx.copy(wt.path, 'Path') },
     { separator: true },
     {
       label: current ? `Merge ${wt.branch ?? 'its HEAD'} into ${current}…` : 'Merge into the current branch…',
+      icon: GitMerge,
       disabled: wt.current || !current || !wt.head,
       onClick: () => void mergeWorkspace(ctx, wt),
     },
@@ -444,21 +485,21 @@ export function workspaceItems(ctx: Ctx, wt: Worktree): MenuItem[] {
   if (ctx.prs?.repo && wt.branch && !wt.current) {
     items.push(
       pr
-        ? { label: `Show pull request #${pr.number}`, onClick: () => ctx.openPr(pr.number) }
-        : { label: 'Create pull request…', onClick: () => void workspacePullRequest(ctx, wt) },
+        ? { label: `Show pull request #${pr.number}`, icon: GitPullRequest, onClick: () => ctx.openPr(pr.number) }
+        : { label: 'Create pull request…', icon: GitPullRequest, onClick: () => void workspacePullRequest(ctx, wt) },
     );
   }
   if (ws?.agent && canMarkReviewed(ws.agent)) {
     items.push(
       ws.agent.reviewed
-        ? { label: 'Put back in the review queue', onClick: () => void markReviewed(ctx, wt, false) }
-        : { label: 'Mark as reviewed', onClick: () => void markReviewed(ctx, wt, true) },
+        ? { label: 'Put back in the review queue', icon: Undo2, onClick: () => void markReviewed(ctx, wt, false) }
+        : { label: 'Mark as reviewed', icon: CheckCheck, onClick: () => void markReviewed(ctx, wt, true) },
     );
   }
-  if (ws?.agent?.session) items.push({ label: 'Copy session id', onClick: () => ctx.copy(ws.agent!.session!, 'Session id') });
+  if (ws?.agent?.session) items.push({ label: 'Copy session id', icon: Copy, onClick: () => ctx.copy(ws.agent!.session!, 'Session id') });
   items.push(
     { separator: true },
-    { label: 'Discard workspace…', danger: true, disabled: wt.main || wt.current, onClick: () => void discardWorkspace(ctx, wt) },
+    { label: 'Discard workspace…', icon: Trash2, danger: true, disabled: wt.main || wt.current, onClick: () => void discardWorkspace(ctx, wt) },
   );
   return items;
 }
