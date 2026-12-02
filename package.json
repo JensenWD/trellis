@@ -1,6 +1,6 @@
 {
   "name": "trellis",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "An AI-native, GitKraken-style Git client: a fast visual Git GUI with an attention queue for your coding agents.",

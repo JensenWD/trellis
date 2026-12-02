@@ -3695,7 +3695,7 @@ dependencies = [
 
 [[package]]
 name = "trellis"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "notify",
  "serde_json",
@@ -3707,7 +3707,7 @@ dependencies = [
 
 [[package]]
 name = "trellis-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -3716,7 +3716,7 @@ dependencies = [
 
 [[package]]
 name = "trellis-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "serde",
@@ -3726,7 +3726,7 @@ dependencies = [
 
 [[package]]
 name = "trellis-devserver"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "tiny_http",
