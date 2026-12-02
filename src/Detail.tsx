@@ -217,6 +217,18 @@ function WipPanel() {
     setSel({ staged: inStaged, paths: new Set([file.path]) });
     ctx.menu(e, fileMenu(ctx, file, inStaged));
   };
+  // Stepping through files in the diff moves the list's mark with it, unless
+  // several are selected (that selection is for the header's buttons).
+  const { viewing } = ctx;
+  useEffect(() => {
+    if (!viewing || viewing.root || !['staged', 'unstaged', 'untracked'].includes(viewing.kind)) return;
+    const inStaged = viewing.kind === 'staged';
+    setSel((s) => {
+      if (s.paths.size > 1 || (s.staged === inStaged && s.paths.has(viewing.path))) return s;
+      anchor.current = viewing.path;
+      return { staged: inStaged, paths: new Set([viewing.path]) };
+    });
+  }, [viewing]);
   const selectedUnstaged = many(false);
   const selectedStaged = many(true);
   const selecting = !!(selectedUnstaged || selectedStaged);
@@ -597,10 +609,11 @@ function CommitPanel({ sha }: { sha: string }) {
                 : { kind: 'commit', sha, parent: detail.parents[0] ?? null, path: x.path, orig: x.orig };
             const open = () => ctx.openDiff(specOf(f), all.map(specOf));
             const inHistory = !f.source;
+            const viewed = ctx.viewing?.kind === 'commit' && ctx.viewing.path === f.path && ctx.viewing.sha === (f.source ?? sha);
             return (
               <div
                 key={`${f.source ?? ''}:${f.path}`}
-                className="file-row"
+                className={`file-row ${viewed ? 'selected' : ''}`}
                 role="button"
                 tabIndex={0}
                 onClick={open}

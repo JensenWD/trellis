@@ -601,7 +601,7 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
               className="icon-btn"
               aria-label="Previous file"
               data-tip={before ? `Previous file: ${baseName(before.path)}` : 'Previous file'}
-              disabled={!before}
+              disabled={!before || acting}
               onClick={() => step(before)}
             >
               <ChevronUp size={15} />
@@ -611,7 +611,7 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
               className="icon-btn"
               aria-label="Next file"
               data-tip={after ? `Next file: ${baseName(after.path)}` : 'Next file'}
-              disabled={!after}
+              disabled={!after || acting}
               onClick={() => step(after)}
             >
               <ChevronDown size={15} />
@@ -648,7 +648,8 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
         {n === 0 && wip && stillThere && (
           <button
             className="btn small"
-            disabled={ctx.busy}
+            // Not while another file's diff is still on screen under this name.
+            disabled={ctx.busy || shown !== spec}
             onClick={() => {
               const paths = spec.orig ? [spec.path, spec.orig] : [spec.path];
               void ctx.op(staged ? 'unstage' : 'stage', { paths });

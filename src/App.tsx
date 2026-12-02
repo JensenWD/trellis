@@ -288,9 +288,23 @@ export function App() {
     () =>
       onFolderDrop((paths) => {
         // Nor before the last session's tabs are back, which would replace it.
-        if (booted && !document.querySelector('.overlay')) paths.slice(0, 4).forEach((p) => void openRepo(p));
+        if (!booted || document.querySelector('.overlay')) return;
+        // Only what is a repository opens; anything else is said once.
+        void Promise.all(
+          paths.slice(0, 4).map((p) =>
+            core('resolve', { path: p }).then(
+              () => p,
+              () => null,
+            ),
+          ),
+        ).then((found) => {
+          const repos = found.filter((p): p is string => p !== null);
+          for (const p of repos) void openRepo(p);
+          if (!repos.length)
+            toast({ title: 'Nothing to open', detail: 'Drop the folder of a Git repository to open it in a tab.' }, 'error');
+        });
       }),
-    [openRepo, booted],
+    [openRepo, booted, toast],
   );
 
   // Tab shortcuts: ⌘/Ctrl+T or O opens, ⌘/Ctrl+1…9 jumps, Ctrl+Tab cycles.

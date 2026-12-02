@@ -118,6 +118,11 @@ export interface Ctx {
   /** Shows a diff over the graph; `null` closes whatever covers it. */
   /** `siblings`: the list the file was opened from, to step through. */
   openDiff(spec: DiffSpec | null, siblings?: DiffSpec[]): void;
+  /** The file whose diff is open, for the list it came from to mark. */
+  viewing: DiffSpec | null;
+  /** A workspace's file list changed while one of its diffs is open: the
+   *  diff steps through the new list, and re-reads its file from it. */
+  syncDiff(root: string, siblings: DiffSpec[]): void;
   openConflict(path: string): void;
   /** File history or blame, at `rev` (null: HEAD / the working copy). */
   openFile(path: string, tab: FileTab, rev?: string | null): void;
@@ -169,7 +174,13 @@ const thisYearFormat = new Intl.DateTimeFormat(undefined, {
 });
 const otherYearFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const currentYear = new Date().getFullYear();
-/** Compact date for table columns: time for this year's commits, year for older ones. */
+/** Compact date: time for this year's commits, year for older ones. */
+export function formatCalendarDate(seconds: number): string {
+  if (!seconds) return '';
+  const date = new Date(seconds * 1000);
+  return (date.getFullYear() === currentYear ? thisYearFormat : otherYearFormat).format(date);
+}
+/** Compact date for table columns: an age for the last week, then the date. */
 export function formatShortDate(seconds: number, now = Date.now()): string {
   if (!seconds) return '';
   const date = new Date(seconds * 1000);
@@ -187,7 +198,7 @@ export function formatShortDate(seconds: number, now = Date.now()): string {
     if (days <= 0) return `${Math.floor(age / 3600)}h ago`;
     return days === 1 ? 'Yesterday' : `${days}d ago`;
   }
-  return (date.getFullYear() === currentYear ? thisYearFormat : otherYearFormat).format(date);
+  return formatCalendarDate(seconds);
 }
 /** The time, re-read every minute: ages on screen (`5m ago`) stay true while
  *  the window sits open. */

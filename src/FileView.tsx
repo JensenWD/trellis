@@ -9,7 +9,7 @@ import { DiffView } from './DiffView.tsx';
 import { languageOf, lineHtml, loadHighlighter } from './highlight.ts';
 import type { Highlighter } from './highlight.ts';
 import type { Blame, BlameCommit, DiffSpec, FileHistory, FileTab } from './types.ts';
-import { StatusBadge, formatDate, formatShortDate, shortSha, useApp, useMinute } from './ui.tsx';
+import { StatusBadge, formatCalendarDate, formatDate, formatShortDate, shortSha, useApp, useMinute } from './ui.tsx';
 
 /** Files longer than this are blamed without highlighting. */
 const MAX_HIGHLIGHT_LINES = 5000;
@@ -148,7 +148,8 @@ function BlameTag({ commit }: { commit: BlameCommit }) {
     >
       <span className="sha">{shortSha(commit.sha)}</span>
       <span className="who">{commit.author}</span>
-      <span className="when">{formatShortDate(commit.date)}</span>
+      {/* A date, not an age: the margin is not re-rendered as time passes. */}
+      <span className="when">{formatCalendarDate(commit.date)}</span>
       <span className="what">{commit.summary}</span>
     </button>
   );
