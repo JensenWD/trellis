@@ -53,6 +53,12 @@ export function onRepoChanged(cb: () => void): () => void {
   return () => void pending.then((off) => off());
 }
 
+/** Asks for the attention queue to be read now (after marking work
+ *  reviewed, merging or discarding a workspace) rather than at the next tick. */
+export function wakeAttention(): void {
+  window.dispatchEvent(new Event('trellis-attention'));
+}
+
 /** Tells the app which repositories feed the attention queue (every open
  *  tab). It reads their agents on a thread of its own, sets the dock badge
  *  and sends each reading to `onAttention`. */

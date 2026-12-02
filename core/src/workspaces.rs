@@ -35,6 +35,10 @@ const DEADLINE: Duration = Duration::from_millis(2500);
 const GIT_TIMEOUT: u64 = 15;
 /// Activity this recent (seconds) counts as an agent working.
 pub const ACTIVE_WINDOW: i64 = 15 * 60;
+/// With no process to check, an agent waiting for input this long with
+/// nothing happening is taken to be gone (a terminal closed without the
+/// session ending): waiting is quiet, but not for this long.
+pub const WAITING_WINDOW: i64 = 12 * 3600;
 /// A process that started this much later than the session it is named in
 /// is another program that was given the same process id.
 const START_SLACK: i64 = 120;
@@ -189,6 +193,8 @@ fn process_start(_pid: u32) -> Option<i64> {
 
 /// Trellis's verdict on an agent: `(liveness, reason)`. `activity` is the
 /// latest sign of work in the worktree (or of the record being written).
+/// `asked`: something has been asked in the session; a new one waiting for
+/// its first question is idle, not waiting for you.
 pub fn judge(
     status: Option<&str>,
     started: Option<i64>,
@@ -196,6 +202,7 @@ pub fn judge(
     process: Process,
     activity: Option<i64>,
     now: i64,
+    asked: bool,
 ) -> (&'static str, String) {
     let waiting = match status {
         Some("done") => return ("done", "The agent says it is done.".into()),
@@ -213,13 +220,25 @@ pub fn judge(
             "stale",
             format!("Process {pid} started after this session did, so it is another program: the agent is gone."),
         ),
+        Process::Running(_) if waiting && !asked => ("idle", format!("A new session, with nothing asked yet. Process {pid} is running.")),
         Process::Running(_) if waiting => ("waiting", format!("Waiting for your input. Process {pid} is running.")),
         Process::Running(_) if recent => ("live", format!("Working. Process {pid} is running.")),
         Process::Running(_) => {
             ("idle", format!("Process {pid} is running, but nothing has changed in the last {minutes} minutes."))
         }
-        // Nothing happening is what waiting looks like: it never goes stale.
-        Process::Unknown if waiting => ("waiting", "Waiting for your input (no process to check).".into()),
+        // Nothing happening is what waiting looks like, so it goes stale
+        // only after a long while.
+        Process::Unknown if waiting && activity.is_some_and(|a| now - a <= WAITING_WINDOW) => {
+            if asked {
+                ("waiting", "Waiting for your input (no process to check).".into())
+            } else {
+                ("idle", "A new session, with nothing asked yet (no process to check).".into())
+            }
+        }
+        Process::Unknown if waiting => (
+            "stale",
+            format!("No process to check, and nothing has changed in the last {} hours: the agent is gone.", WAITING_WINDOW / 3600),
+        ),
         Process::Unknown if !recent => {
             ("stale", format!("No process to check, and nothing has changed in the last {minutes} minutes."))
         }
@@ -245,7 +264,8 @@ fn agent(admin: Option<&Path>, activity: Option<i64>, now: i64) -> Option<Agent>
     };
     let proc = record.pid.map_or(Process::Unknown, process);
     let activity = activity.max(written);
-    let (liveness, reason) = judge(record.status, record.started, record.pid, proc, activity, now);
+    let asked = record.prompted.unwrap_or(true);
+    let (liveness, reason) = judge(record.status, record.started, record.pid, proc, activity, now, asked);
     Some(Agent {
         name: record.agent,
         session: record.session,
@@ -493,7 +513,13 @@ fn inspect(job: &Job, now: i64) -> Workspace {
     }
     ws.last_activity = activity;
     ws.agent = agent(job.admin.as_deref(), activity, now);
-    ws.attention = bucket(ws.agent.as_ref(), has_work(&ws));
+    // Work to review is work done during the session: a branch that was
+    // already ahead, or files already changed, when it started are not its.
+    let during = match (ws.last_activity, ws.agent.as_ref().and_then(|a| a.started)) {
+        (Some(last), Some(started)) => last >= started,
+        _ => true,
+    };
+    ws.attention = bucket(ws.agent.as_ref(), if during { has_work(&ws) } else { Some(false) });
     ws
 }
 
@@ -1009,7 +1035,7 @@ mod tests {
         let recent = Some(now - 60);
         let quiet = Some(now - ACTIVE_WINDOW - 1);
         let run = Process::Running(Some(now - 3600));
-        let j = |status, process, activity| judge(Some(status), Some(now - 600), Some(77), process, activity, now).0;
+        let j = |status, process, activity| judge(Some(status), Some(now - 600), Some(77), process, activity, now, true).0;
         assert_eq!(j("working", run, recent), "live");
         assert_eq!(j("working", run, quiet), "idle");
         assert_eq!(j("waiting", run, recent), "waiting", "waiting for input is its own verdict, not idle");
@@ -1022,7 +1048,13 @@ mod tests {
         assert_eq!(j("working", Process::Unknown, quiet), "stale");
         assert_eq!(j("done", Process::Gone, None), "done");
         assert_eq!(j("failed", run, recent), "failed");
-        assert_eq!(judge(None, None, None, Process::Unknown, recent, now).0, "unknown");
+        assert_eq!(judge(None, None, None, Process::Unknown, recent, now, true).0, "unknown");
+        let fresh = |process, activity| judge(Some("waiting"), Some(now - 600), Some(77), process, activity, now, false).0;
+        assert_eq!(fresh(run, recent), "idle", "a new session with nothing asked is not waiting for you");
+        assert_eq!(fresh(Process::Unknown, recent), "idle");
+        let long_ago = Some(now - WAITING_WINDOW - 1);
+        assert_eq!(j("waiting", Process::Unknown, long_ago), "stale", "with no process to check, waiting ends after a long while");
+        assert_eq!(j("waiting", run, long_ago), "waiting", "with a running process, it doesn't");
     }
 
     #[test]

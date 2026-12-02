@@ -40,6 +40,9 @@ pub struct Record {
     pub ended: Option<i64>,
     /// When someone marked its work as reviewed (Trellis does, on request).
     pub reviewed: Option<i64>,
+    /// `false` while nothing has been asked in the session yet (a hook
+    /// writes it); absent counts as asked.
+    pub prompted: Option<bool>,
     pub problems: Vec<String>,
 }
 
@@ -135,6 +138,14 @@ pub fn parse_record(bytes: &[u8]) -> Result<Record, String> {
     r.started = time("started");
     r.ended = time("ended");
     r.reviewed = time("reviewed");
+    r.prompted = match obj.get("prompted") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => {
+            problems.push("\"prompted\" is not true or false".into());
+            None
+        }
+    };
     r.pid = match obj.get("pid") {
         None | Some(Value::Null) => None,
         Some(v) => match v.as_u64().filter(|n| valid_pid(*n)) {

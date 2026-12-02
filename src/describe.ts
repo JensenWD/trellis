@@ -22,7 +22,9 @@ const sha7 = (v: unknown) => shortSha(str(v));
 const quote = (s: string, max = 60) => `“${s.length > max ? `${s.slice(0, max - 1)}…` : s}”`;
 
 function files(p: Record<string, unknown>, all = 'all changes'): string {
-  const paths = Array.isArray(p.paths) ? p.paths.filter((x): x is string => typeof x === 'string') : [];
+  // Most operations name their files `paths`; a discard, `tracked` and `untracked`.
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const paths = [...list(p.paths), ...list(p.tracked), ...list(p.untracked)];
   if (!paths.length) return all;
   return paths.length === 1 ? paths[0] : `${paths.length} files`;
 }

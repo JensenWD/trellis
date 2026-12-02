@@ -54,13 +54,14 @@ needs nothing from the agent:
   | --- | --- | --- |
   | filled, pulsing | working | the record says *working*, its process is running and something changed in the last 15 minutes |
   | amber, haloed | needs you | the record says *waiting* (for your input) and its process is running, however long it has waited |
-  | muted teal | idle | the record says *working* and its process is running, but nothing changed for 15 minutes |
+  | muted teal | idle | the record says *working* and its process is running, but nothing changed for 15 minutes; or the session has just started and nothing has been asked yet (`prompted: false`) |
   | red ring | stale | the record says *working* or *waiting*, but its process is gone (or the process id now belongs to a program that started after the session did): the agent crashed or was killed |
   | grey / red | finished / failed | the record says *done* (or the session ended) / *failed* |
 
-  Without a process id, the verdict rests on activity alone: working (or needs you) while
-  something changed in the last 15 minutes, stale after that. The record's own word is never taken
-  for whether the agent is still there.
+  Without a process id, the verdict rests on activity alone: working while something changed in
+  the last 15 minutes, stale after that; waiting for you until nothing has happened for 12 hours
+  (a terminal closed without the session ending), stale after that. The record's own word is
+  never taken for whether the agent is still there.
 
 <a id="attention-queue"></a>
 **The attention queue.** The list is sorted, and grouped under headings, by what each workspace
@@ -68,7 +69,8 @@ needs from you (in git's order within a group):
 
 1. **Needs you**: its agent is waiting for your input. Answer it where the agent runs; Trellis can't.
 2. **Ready to review**: its agent finished (said *done*, or its session ended) and left work, commits
-   ahead of its base or uncommitted files. It stays here, record and all, until you merge it
+   ahead of its base or uncommitted files, with something changed since its session started (a
+   session that only answered questions on a branch that was already ahead leaves nothing). It stays here, record and all, until you merge it
    (merging a finished workspace from Trellis marks it reviewed), discard it, or *Mark reviewed*
    (panel or right-click; *Put back in review* undoes that). A finished agent that left nothing to
    review goes straight to *Finished*.
@@ -152,6 +154,7 @@ is deleted with the worktree. The [`trellis` tool](#for-agents) writes it for yo
 | `session` | recommended | The agent's own session id. Up to 100 characters. |
 | `started` | recommended | When this process began this session, in seconds since 1970 (milliseconds are accepted). With `pid`, it tells a reused process id from the agent's. |
 | `pid` | recommended | The agent's long-lived process (not a shell that exits right away). Without it, liveness rests on activity alone. |
+| `prompted` | optional | `false` while nothing has been asked in the session yet: it is then idle, not waiting for you. Absent counts as `true`. |
 | `ended` | optional | When the session ended, in seconds. Written by `trellis session end`; the record then stays, as finished work to review. |
 | `reviewed` | optional | When its work was marked reviewed, in seconds. Written by Trellis (*Mark reviewed*, or merging a finished workspace); takes it out of the review queue. A status of `working` or `waiting` set by `trellis session update` clears it and `ended`. |
 
@@ -230,14 +233,16 @@ until it is merged, discarded or marked reviewed (an unreadable record is remove
 
 Until Claude Code is connected, the *Workspaces* section shows **Connect Claude Code…** at the top
 of its list (afterwards, *Disconnect* is in the section's **⋯** menu). One click, after a dialog
-that says exactly what it does: Trellis adds four hooks to your Claude Code settings
+that says exactly what it does: Trellis adds six hooks to your Claude Code settings
 (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`), and from then on every session
 signs in to the worktree it works in, in any repository:
 
 | Hook | The session's record |
 | --- | --- |
-| `SessionStart` | written: the session id, the `claude` process, status *waiting* |
+| `SessionStart` | written: the session id, the `claude` process, status *waiting* with nothing asked yet (`prompted: false`), shown as idle: a session you just opened doesn't need you |
 | `UserPromptSubmit` | *working*, and the first line of the prompt becomes the task (a command or a reply under 16 characters, a "yes" or "go on", leaves the task as it was) |
+| `Notification` | *waiting* (for you): Claude Code asks for a permission, or has sat idle (after an interrupt, say). A "login worked" notice changes nothing |
+| `PostToolUse` | *working* again, if it was waiting (a permission was granted); after any other tool, nothing is written |
 | `Stop` | *waiting* (for you) |
 | `SessionEnd` | finished, if it is this session's: *done* and ended now, as `trellis session end` does |
 
@@ -254,9 +259,10 @@ nothing. Nothing leaves your computer: the record is a file in the repository's 
 **Your settings file is yours.** Only Trellis's own hooks are added or removed (a hook counts as
 Trellis's when its program is named `trellis` or `trellis-app` and what follows is `hook claude-code`
 or the older `session start`, `update` or `end`); every other key stays, in the order it was in. The previous file is kept next to it as
-`settings.json.trellis-backup`, the new one is renamed into place, and a link is followed, not
-replaced. A file that is not valid JSON, or whose `hooks` are not in the shape Claude Code
-documents, is refused and left as it is. Connecting twice changes nothing.
+`settings.json.trellis-backup` (next to the file a link points to), the new one is renamed into
+place, and a link is followed, not replaced. A file that is not valid JSON, or whose `hooks` are not in the shape Claude Code
+documents, is refused and left as it is, and so is a link to a file that isn't there. Connecting
+twice changes nothing. A hook that runs a bare `trellis` counts when `trellis` is on your `PATH`.
 
 **Repairing.** The row reads **Reconnect Claude Code…** when Trellis's hooks are there but not
 right: the app has moved (its hooks run a program that is gone), one was removed, or they are the

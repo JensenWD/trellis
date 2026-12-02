@@ -1,7 +1,7 @@
 // Agent workspaces: worktrees an agent works in, with what Trellis knows
 // about each, and the actions to start, review, land or discard one.
 import { createElement, useEffect, useSyncExternalStore } from 'react';
-import { core } from './api.ts';
+import { core, wakeAttention } from './api.ts';
 import { reveal } from './actions.ts';
 import { createPullRequest, prForRef } from './pulls.ts';
 import type { Agent, AttentionBucket, PullRequest, Queued, RefInfo, WorkspaceLoss, WorkspaceState, Worktree } from './types.ts';
@@ -167,6 +167,7 @@ export async function newWorkspace(ctx: Ctx) {
   if (!res.ok || !path) return;
   ctx.select(wsKey(path));
   void ctx.loadWorkspaces(true);
+  wakeAttention();
   await ctx.ask({
     title: 'Workspace ready',
     message: createElement(
@@ -220,13 +221,16 @@ export async function mergeWorkspace(ctx: Ctx, wt: Worktree) {
   // Merged: the agent's finished work has been dealt with.
   // (Refused, quietly, if the agent went back to work meanwhile.)
   if (res.ok && finished) await markReviewed(ctx, wt, true, true);
+  else if (res.ok) wakeAttention();
 }
 
 /** Takes a finished agent's work out of the review queue, or puts it back. */
 export async function markReviewed(ctx: Ctx, wt: Worktree, reviewed: boolean, quiet = false) {
   // Only the record changes: no need to read the repository again.
   const res = await ctx.op('workspaceReviewed', { path: wt.path, reviewed }, { quiet, refresh: false });
-  if (res.ok) void ctx.loadWorkspaces(true);
+  if (!res.ok) return;
+  void ctx.loadWorkspaces(true);
+  wakeAttention();
 }
 
 /** Pushes a workspace's branch from the workspace itself; returns the remote. */
@@ -357,6 +361,7 @@ export async function discardWorkspace(ctx: Ctx, wt: Worktree) {
   }
   if (wsPath(ctx.selected) === wt.path) ctx.select(null);
   void ctx.loadWorkspaces(true);
+  wakeAttention();
 }
 
 export function workspaceItems(ctx: Ctx, wt: Worktree): MenuItem[] {
@@ -475,7 +480,7 @@ export async function connectAgents(ctx: Ctx) {
       'div',
       { className: 'ws-connect-text' },
       para('Every Claude Code session will sign in to the worktree it works in, so it shows up under Workspaces with what it is doing: working, waiting for you, or gone.'),
-      para('Trellis adds four hooks to ', path(setup.settings), ' and keeps the previous file as ', path(baseName(setup.backup)), '. Nothing else in it changes.'),
+      para('Trellis adds its hooks to ', path(setup.settings), ' and keeps the previous file as ', path(setup.backup), '. Nothing else in it changes.'),
       setup.state === 'outdated' ? para('The Trellis hooks already there are replaced: they are an older kind, incomplete, or run a copy of Trellis that is gone.') : null,
       para(
         'The hooks write a small record in the repository’s .git folder: the session, its process, whether it is working or waiting, and the first line of your latest prompt as its task. Nothing leaves this computer.',

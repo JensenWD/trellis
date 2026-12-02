@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use trellis_core::connect::{claude_hook, connect_at, disconnect_at, status_at, BACKUP_SUFFIX};
+use trellis_core::connect::{claude_hook, connect_at, disconnect_at, status_at, BACKUP_SUFFIX, EVENTS};
 use trellis_core::{dispatch, fixture};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -43,14 +43,16 @@ fn a_session_signs_in_works_waits_and_leaves() {
     claude_hook(&work, &start, Some(me)).unwrap();
     let r = record(&work).unwrap();
     assert_eq!((r["version"].as_u64(), r["agent"].as_str(), r["session"].as_str()), (Some(1), Some("claude-code"), Some("s-1")));
-    assert_eq!((r["status"].as_str(), r["pid"].as_u64()), (Some("waiting"), Some(me)), "signed in, nothing asked yet");
+    assert_eq!((r["status"].as_str(), r["pid"].as_u64(), r["prompted"].as_bool()), (Some("waiting"), Some(me), Some(false)), "signed in, nothing asked yet");
+    let ws = dispatch("workspaces", &json!({ "root": work })).unwrap();
+    assert_eq!((ws["list"][0]["agent"]["liveness"].as_str(), ws["list"][0]["attention"].as_str()), (Some("idle"), Some("working")), "a new session doesn't need you yet");
     assert!(r.get("task").is_none(), "no made-up task");
     let started = r["started"].as_i64().unwrap();
 
     // The prompt's first line is the task.
     claude_hook(&work, &prompt("s-1", "\n  Add rate limiting to the\tupload endpoint  \nand tests, and docs"), Some(me)).unwrap();
     let r = record(&work).unwrap();
-    assert_eq!((r["status"].as_str(), r["task"].as_str()), (Some("working"), Some("Add rate limiting to the upload endpoint")));
+    assert_eq!((r["status"].as_str(), r["task"].as_str(), r["prompted"].as_bool()), (Some("working"), Some("Add rate limiting to the upload endpoint"), Some(true)));
     assert_eq!(r["started"].as_i64(), Some(started), "the same process: started stands");
 
     claude_hook(&work, &event("Stop", "s-1"), Some(me)).unwrap();
@@ -67,6 +69,18 @@ fn a_session_signs_in_works_waits_and_leaves() {
     let mut compact = event("SessionStart", "s-1");
     compact["source"] = json!("compact");
     claude_hook(&work, &compact, Some(me)).unwrap();
+    assert_eq!(record(&work).unwrap()["status"], "working");
+
+    // Asking for a permission is waiting for you; the tool running after it
+    // is work again. A login message is neither.
+    claude_hook(&work, &event("Notification", "s-1"), Some(me)).unwrap();
+    assert_eq!(record(&work).unwrap()["status"], "waiting");
+    claude_hook(&work, &event("PostToolUse", "s-1"), Some(me)).unwrap();
+    assert_eq!(record(&work).unwrap()["status"], "working");
+    let mut login = event("Notification", "s-1");
+    login["notification_type"] = json!("auth_success");
+    claude_hook(&work, &login, Some(me)).unwrap();
+    claude_hook(&work, &event("PostToolUse", "s-1"), Some(me)).unwrap();
     assert_eq!(record(&work).unwrap()["status"], "working");
 
     // The app reads it as an agent that is there.
@@ -134,7 +148,7 @@ const THEIRS: &str = r#"{
     "PreToolUse": [
       { "matcher": "Bash", "hooks": [{ "type": "command", "command": "./check.sh" }] }
     ],
-    "Notification": []
+    "PreCompact": []
   },
   "permissions": { "allow": ["Bash(git status)"] }
 }
@@ -155,7 +169,7 @@ fn read(path: &Path) -> Value {
 }
 
 #[test]
-fn connecting_adds_four_hooks_and_touches_nothing_else() {
+fn connecting_adds_its_hooks_and_touches_nothing_else() {
     let dir = temp("settings");
     let program = dir.join("My Apps").join("trellis");
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
@@ -170,7 +184,7 @@ fn connecting_adds_four_hooks_and_touches_nothing_else() {
     assert!(!backup.exists(), "nothing to back up");
     let expected = format!("'{}' hook claude-code --pid \"$PPID\" >/dev/null 2>&1 || true", program.display());
     let made = read(&path);
-    for event in ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"] {
+    for event in EVENTS {
         assert_eq!(commands(&made, event), [expected.clone()], "{event}");
     }
     assert_eq!(disconnect_at(&path).unwrap().state, "none");
@@ -192,7 +206,7 @@ fn connecting_adds_four_hooks_and_touches_nothing_else() {
     assert_eq!(commands(&made, "Stop"), ["say done".to_string(), expected.clone()]);
     assert_eq!(commands(&made, "PreToolUse"), ["./check.sh"]);
     assert_eq!(made["hooks"]["PreToolUse"][0]["matcher"], "Bash");
-    assert_eq!(made["hooks"]["Notification"], json!([]));
+    assert_eq!(made["hooks"]["PreCompact"], json!([]), "their empty list stays");
     assert_eq!(made["permissions"], json!({ "allow": ["Bash(git status)"] }));
     #[cfg(unix)]
     {
@@ -210,7 +224,7 @@ fn connecting_adds_four_hooks_and_touches_nothing_else() {
     assert_eq!(disconnect_at(&path).unwrap().state, "none");
     assert_eq!(read(&path), serde_json::from_str::<Value>(THEIRS).unwrap());
     let keys: Vec<String> = read(&path)["hooks"].as_object().unwrap().keys().cloned().collect();
-    assert_eq!(keys, ["Stop", "PreToolUse", "Notification"]);
+    assert_eq!(keys, ["Stop", "PreToolUse", "PreCompact"]);
     assert!(std::fs::read_dir(path.parent().unwrap()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -237,8 +251,8 @@ fn older_and_broken_connections_are_repaired() {
     assert_eq!(status_at(&path).state, "outdated");
     assert_eq!(connect_at(&path, &program).unwrap().state, "connected");
     let made = read(&path);
-    let all: Vec<String> = ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"].iter().flat_map(|e| commands(&made, e)).collect();
-    assert_eq!(all.len(), 5, "four hooks and theirs: {all:?}");
+    let all: Vec<String> = EVENTS.iter().flat_map(|e| commands(&made, e)).collect();
+    assert_eq!(all.len(), EVENTS.len() + 1, "Trellis's hooks and theirs: {all:?}");
     assert!(all.iter().all(|c| !c.contains(" session ")), "the old ones are gone: {all:?}");
     assert_eq!(commands(&made, "UserPromptSubmit")[0], "./remember.sh");
 
@@ -250,7 +264,7 @@ fn older_and_broken_connections_are_repaired() {
     let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     assert_eq!(connect_at(&middle, &program).unwrap().state, "connected");
     assert_eq!(keys(&read(&middle)), ["model", "hooks", "permissions", "env"]);
-    assert_eq!(keys(&read(&middle)["hooks"]), ["SessionStart", "PreToolUse", "Stop", "Notification", "UserPromptSubmit", "SessionEnd"], "events stay where they were; new ones go last");
+    assert_eq!(keys(&read(&middle)["hooks"]), ["SessionStart", "PreToolUse", "Stop", "Notification", "UserPromptSubmit", "PostToolUse", "SessionEnd"], "events stay where they were; new ones go last");
     assert_eq!(disconnect_at(&middle).unwrap().state, "none");
     assert_eq!(keys(&read(&middle)), ["model", "hooks", "permissions", "env"]);
     assert_eq!(keys(&read(&middle)["hooks"]), ["PreToolUse", "Notification"]);
@@ -308,10 +322,20 @@ fn settings_trellis_does_not_understand_are_left_alone() {
         std::fs::write(&real, r#"{"model":"opus"}"#).unwrap();
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(&real, &path).unwrap();
-        assert_eq!(connect_at(&path, &program).unwrap().state, "connected");
+        let setup = connect_at(&path, &program).unwrap();
+        assert_eq!(setup.state, "connected");
         assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
         assert_eq!(read(&real)["model"], "opus");
         assert_eq!(commands(&read(&real), "Stop").len(), 1);
+        let real_backup = format!("{}{BACKUP_SUFFIX}", std::fs::canonicalize(&real).unwrap().display());
+        assert_eq!(setup.backup, real_backup, "the backup is said to be where it is: next to the real file");
+        assert!(Path::new(&real_backup).exists());
+
+        // A link to nothing is refused, not replaced by a file.
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(dir.join("gone.json"), &path).unwrap();
+        assert!(connect_at(&path, &program).unwrap_err().contains("link to a file that isn't there"));
+        assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

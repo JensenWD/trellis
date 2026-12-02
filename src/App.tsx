@@ -344,10 +344,15 @@ export function App() {
     const list = rootsKey ? rootsKey.split('\n') : [];
     if (inTauri) {
       attentionRoots(list);
-      // Coming back to the window: read again now rather than at the next tick.
+      // Coming back to the window, or something changed here: read again now
+      // rather than at the next tick.
       const onFocus = () => attentionRoots(list);
       window.addEventListener('focus', onFocus);
-      return () => window.removeEventListener('focus', onFocus);
+      window.addEventListener('trellis-attention', onFocus);
+      return () => {
+        window.removeEventListener('focus', onFocus);
+        window.removeEventListener('trellis-attention', onFocus);
+      };
     }
     let stop = false;
     let timer = 0;
@@ -364,10 +369,12 @@ export function App() {
     void tick();
     const onFocus = () => void read();
     window.addEventListener('focus', onFocus);
+    window.addEventListener('trellis-attention', onFocus);
     return () => {
       stop = true;
       window.clearTimeout(timer);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('trellis-attention', onFocus);
     };
   }, [booted, rootsKey, reading]);
 

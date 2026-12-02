@@ -106,6 +106,20 @@ fn gh_json(answer: Result<String, String>) -> Result<Value, String> {
     serde_json::from_str(&answer.map_err(gh_error)?).map_err(|_| "GitHub CLI gave an answer Trellis could not read".to_string())
 }
 
+/// What `gh api --paginate` printed for a list: one JSON array per page, one
+/// after another, as one array.
+fn gh_pages(answer: Result<String, String>) -> Result<Value, String> {
+    let text = answer.map_err(gh_error)?;
+    let mut all = Vec::new();
+    for page in serde_json::Deserializer::from_str(&text).into_iter::<Value>() {
+        match page {
+            Ok(Value::Array(items)) => all.extend(items),
+            _ => return Err("GitHub CLI gave an answer Trellis could not read".into()),
+        }
+    }
+    Ok(Value::Array(all))
+}
+
 fn str_at<'a>(v: &'a Value, pointer: &str) -> &'a str {
     v.pointer(pointer).and_then(Value::as_str).unwrap_or("")
 }
@@ -260,6 +274,7 @@ pub struct Conversation {
 /// Lines of diff context kept with an inline comment.
 const HUNK_LINES: usize = 6;
 /// Review comments read (GitHub's largest page).
+/// Review comments read per page (GitHub's largest); every page is read.
 const INLINE_PAGE: &str = "100";
 
 /// The comments, reviews and review comments of `gh pr view --json
@@ -330,10 +345,10 @@ pub fn conversation(root: &Path, number: u64) -> Conversation {
     let api = format!("repos/{slug}/pulls/{n}/comments?per_page={INLINE_PAGE}");
     let (view, inline) = std::thread::scope(|s| {
         let view = s.spawn(|| git::run_program(&program, &["pr", "view", &n, "--repo", &slug, "--json", "comments,reviews"], TIMEOUT));
-        let inline = s.spawn(|| git::run_program(&program, &["api", &api], TIMEOUT));
+        let inline = s.spawn(|| git::run_program(&program, &["api", &api, "--paginate"], TIMEOUT));
         (view.join().unwrap_or_else(|_| Err(String::new())), inline.join().unwrap_or_else(|_| Err(String::new())))
     });
-    let (view, inline) = (gh_json(view), gh_json(inline));
+    let (view, inline) = (gh_json(view), gh_pages(inline));
     let error = match (&view, &inline) {
         (Err(e), _) => Some(e.clone()),
         (Ok(_), Err(e)) => Some(format!("Comments on the diff could not be read: {e}")),
@@ -468,6 +483,14 @@ mod tests {
         assert_eq!((c[0].url.as_deref(), c[0].line, c[1].reply_to, c[1].line), (None, Some(12), Some(5), None), "only web links");
         assert_eq!(c[3].state.as_deref(), Some("APPROVED"));
         assert!(parse_conversation(&Value::Null, &Value::Null).is_empty());
+    }
+
+    #[test]
+    fn every_page_of_review_comments_is_read() {
+        let pages = gh_pages(Ok("[{\"id\":1},{\"id\":2}]\n[{\"id\":3}]".into())).unwrap();
+        assert_eq!(pages.as_array().unwrap().len(), 3);
+        assert_eq!(gh_pages(Ok("[]".into())).unwrap(), json!([]));
+        assert!(gh_pages(Ok("[1] {".into())).is_err());
     }
 
     #[test]

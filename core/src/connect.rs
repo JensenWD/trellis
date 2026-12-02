@@ -1,4 +1,4 @@
-//! Connecting Claude Code: four hooks in the user's Claude Code settings
+//! Connecting Claude Code: six hooks in the user's Claude Code settings
 //! that run `<trellis> hook claude-code`, so every session signs in to the
 //! worktree it works in (see [`claude_hook`]).
 //!
@@ -17,8 +17,10 @@ use std::sync::OnceLock;
 
 /// The agent name the hooks write.
 pub const CLAUDE_CODE: &str = "claude-code";
-/// The Claude Code events Trellis hooks and handles, in the order they are written.
-const EVENTS: [&str; 4] = ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"];
+/// The Claude Code events Trellis hooks and handles, in the order they are
+/// written. `Notification` is how Claude Code says it waits for a permission
+/// (or has sat idle after an interrupt); `PostToolUse` says it got going again.
+pub const EVENTS: [&str; 6] = ["SessionStart", "UserPromptSubmit", "Notification", "PostToolUse", "Stop", "SessionEnd"];
 /// The previous settings file, kept next to it on every change.
 pub const BACKUP_SUFFIX: &str = ".trellis-backup";
 /// More than any hook input Trellis reads a task from.
@@ -79,8 +81,13 @@ fn prompt_task(prompt: &str) -> Option<String> {
 /// Code session, from the JSON one of its hooks hands over (`payload`) and
 /// the `claude` process (`pid`):
 ///
-/// * `SessionStart`: the session signs in, waiting for input.
+/// * `SessionStart`: the session signs in, waiting for its first question
+///   (`prompted` false: nobody is waiting on it yet).
 /// * `UserPromptSubmit`: working, and the prompt's first line is the task.
+/// * `Notification`: waiting for input (a permission to grant, or idle after
+///   an interrupt), except the one saying a login worked.
+/// * `PostToolUse`: working again, after waiting (a permission was granted);
+///   otherwise nothing is written, since it comes after every tool.
 /// * `Stop`: waiting for input.
 /// * `SessionEnd`: finished (`done`, ended now), if the record is this session's.
 ///
@@ -107,6 +114,13 @@ pub fn claude_hook(cwd: &Path, payload: &Value, pid: Option<u64>) -> Result<(), 
         return session::write(&path, &record);
     }
     let fresh = mine.is_none();
+    let status = mine.as_ref().and_then(|r| r.get("status")).and_then(Value::as_str).map(str::to_string);
+    match event {
+        // After every tool: only news when it was waiting.
+        "PostToolUse" if !fresh && status.as_deref() != Some("waiting") => return Ok(()),
+        "Notification" if field("notification_type") == Some("auth_success") => return Ok(()),
+        _ => {}
+    }
     let mut record = mine.unwrap_or_else(|| session::new_record(CLAUDE_CODE, &id));
     session::reopen(&mut record);
     // A resumed session is a new process: `started` goes with the process
@@ -120,14 +134,23 @@ pub fn claude_hook(cwd: &Path, payload: &Value, pid: Option<u64>) -> Result<(), 
     match event {
         "UserPromptSubmit" => {
             record.insert("status".into(), json!("working"));
+            record.insert("prompted".into(), json!(true));
             if let Some(task) = field("prompt").and_then(prompt_task) {
                 record.insert("task".into(), json!(task));
             }
+        }
+        "PostToolUse" => {
+            record.insert("status".into(), json!("working"));
         }
         // Compacting happens in the middle of work: the status stands.
         "SessionStart" if !fresh && field("source") == Some("compact") => {}
         _ => {
             record.insert("status".into(), json!("waiting"));
+            // A session that signs in has been asked nothing yet; one already
+            // signed in keeps what it had.
+            if fresh && event == "SessionStart" {
+                record.insert("prompted".into(), json!(false));
+            }
         }
     }
     session::write(&path, &record)
@@ -291,7 +314,7 @@ fn strip(settings: &mut Map<String, Value>, tidy: bool) -> Result<(), String> {
 /// permissions. A link is followed, so the file it points to is the one
 /// replaced, never the link.
 fn write_settings(path: &Path, settings: &Map<String, Value>) -> Result<(), String> {
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = target(path)?;
     let dir = path.parent().ok_or("The settings file has no folder")?;
     let fail = |what: &str, e: std::io::Error| format!("Could not {what} {}: {e}", path.display());
     std::fs::create_dir_all(dir).map_err(|e| fail("make the folder of", e))?;
@@ -306,13 +329,37 @@ fn write_settings(path: &Path, settings: &Map<String, Value>) -> Result<(), Stri
     crate::write_atomic(&path, &tmp, text.as_bytes(), previous.map(|m| m.permissions())).map_err(|e| fail("write", e))
 }
 
+/// The file `path` names: where a link points, or `path` itself (which may
+/// not exist yet). A link to nothing is refused rather than replaced by a file.
+fn target(path: &Path) -> Result<PathBuf, String> {
+    match std::fs::canonicalize(path) {
+        Ok(real) => Ok(real),
+        Err(_) if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) => {
+            Err(format!("{} is a link to a file that isn't there, so Trellis leaves it alone", path.display()))
+        }
+        Err(_) => Ok(path.to_path_buf()),
+    }
+}
+
+/// Whether `program` can be run: a path to a file, or a bare name found on `PATH`.
+fn runnable(program: &str) -> bool {
+    runnable_on(program, std::env::var_os("PATH"))
+}
+
+fn runnable_on(program: &str, path: Option<std::ffi::OsString>) -> bool {
+    if program.contains('/') {
+        return Path::new(program).is_file();
+    }
+    path.is_some_and(|dirs| std::env::split_paths(&dirs).any(|d| d.join(program).is_file()))
+}
+
 // ---- status, connect, disconnect -----------------------------------------------------
 
 /// Whether Claude Code is connected, for the workspace list.
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Setup {
-    /// `connected`: all four hooks are there and the program they run
+    /// `connected`: all of Trellis's hooks are there and the program they run
     /// exists. `outdated`: some Trellis hooks are there, but not those (an
     /// older form, a few missing, or their program is gone): connecting
     /// again repairs it. `none`: no Trellis hooks.
@@ -334,7 +381,7 @@ fn state_of(settings: &Map<String, Value>) -> Result<&'static str, String> {
     if hooks.is_empty() {
         return Ok("none");
     }
-    let complete = EVENTS.iter().all(|event| hooks.iter().any(|(e, f)| e == event && f.current && Path::new(&f.program).is_file()));
+    let complete = EVENTS.iter().all(|event| hooks.iter().any(|(e, f)| e == event && f.current && runnable(&f.program)));
     let stray = hooks.iter().any(|(e, f)| !f.current || !EVENTS.contains(&e.as_str()));
     Ok(if complete && !stray { "connected" } else { "outdated" })
 }
@@ -345,7 +392,9 @@ fn setup(path: &Path, state: Result<&'static str, String>) -> Setup {
         Ok(state) => (state, None),
         Err(why) => ("none", Some(why)),
     };
-    Setup { state, backup: format!("{settings}{BACKUP_SUFFIX}"), settings, problem }
+    // The backup is kept next to the file a link points to.
+    let real = target(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| settings.clone());
+    Setup { state, backup: format!("{real}{BACKUP_SUFFIX}"), settings, problem }
 }
 
 pub fn status_at(path: &Path) -> Setup {
@@ -364,6 +413,12 @@ pub fn connect_at(path: &Path, program: &Path) -> Result<Setup, String> {
     }
     let command = hook_command(program)?;
     let before = read_settings(path)?;
+    // Already there, running this program: nothing to change (rewriting
+    // would only move them, and replace the backup).
+    let program_text = program.to_string_lossy();
+    if state_of(&before)? == "connected" && found(&before)?.iter().all(|(_, f)| f.program == program_text) {
+        return Ok(setup(path, Ok("connected")));
+    }
     let mut settings = before.clone();
     // Checks the shape, and leaves emptied events where they are to be refilled.
     strip(&mut settings, false)?;
@@ -428,6 +483,19 @@ mod tests {
         for other in ["", "trellis", "trellis hook", "trellis hook other-agent", "trellis session list", "trellis status --json", "/bin/trellis-sync hook claude-code", "echo trellis hook claude-code", "'unterminated hook claude-code", "npx trellis-lint session end"] {
             assert!(hook(other).is_none(), "{other:?}");
         }
+    }
+
+    #[test]
+    fn a_bare_program_name_is_looked_for_on_path() {
+        let dir = std::env::temp_dir().join(format!("trellis-runnable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("trellis"), "").unwrap();
+        let on = |path: &Path| runnable_on("trellis", Some(path.as_os_str().to_owned()));
+        assert!(on(&dir), "found on PATH");
+        assert!(!on(&dir.join("nowhere")));
+        assert!(!runnable_on("trellis", None));
+        assert!(runnable_on(dir.join("trellis").to_str().unwrap(), None), "a path is checked as it is");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { idle, open } from './lib.mjs';
 
-const EVENTS = ['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd'];
+const EVENTS = ['SessionStart', 'UserPromptSubmit', 'Notification', 'PostToolUse', 'Stop', 'SessionEnd'];
 
 export default async function ({ page, port, work, check }) {
   const dir = path.dirname(work);
@@ -61,13 +61,25 @@ export default async function ({ page, port, work, check }) {
   };
   fire('SessionStart', { source: 'startup' });
   await reload();
-  check((await item.getAttribute('data-liveness')) === 'waiting', 'a session that started and waits for its first prompt needs you', await item.getAttribute('data-liveness'));
+  check(
+    (await item.getAttribute('data-liveness')) === 'idle' && (await item.getAttribute('data-attention')) === 'working',
+    'a session that just started, with nothing asked yet, does not need you yet',
+    await item.getAttribute('data-liveness'),
+  );
   check((await item.locator('.ws-sub').textContent()).startsWith('claude-code'), 'it is named', await item.textContent());
 
   fire('UserPromptSubmit', { prompt: 'Fix the flaky upload test\nand tell me why it was flaky' });
   await reload();
   check((await item.getAttribute('data-liveness')) === 'live', 'working after a prompt', await item.getAttribute('data-liveness'));
   check((await item.locator('.ws-title').textContent()) === 'Fix the flaky upload test', 'its task is the first line of the prompt', await item.textContent());
+
+  // Asking for a permission is waiting for you; the tool running after it is work.
+  fire('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' });
+  await reload();
+  check((await item.getAttribute('data-attention')) === 'needs-you', 'a permission prompt needs you', await item.getAttribute('data-attention'));
+  fire('PostToolUse', { tool_name: 'Bash' });
+  await reload();
+  check((await item.getAttribute('data-liveness')) === 'live', 'working again once the tool ran');
 
   fire('Stop');
   await reload();

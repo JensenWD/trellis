@@ -191,6 +191,17 @@ fn session_records_are_read_and_judged_by_trellis() {
     f.record("worktrees/work-hotfix", &format!(r#"{{"version":1,"agent":"codex","pid":{dead},"status":"done"}}"#));
     assert_eq!(f.get(&f.hotfix)["agent"]["liveness"], "done");
 
+    // Work to review is work done during the session: the worktree held a
+    // commit ahead of its base before this session started, and nothing
+    // changed since, so there is nothing of its own to review.
+    let now = workspaces::now();
+    let ws = f.get(&f.hotfix);
+    assert!(ws["ahead"].as_u64().unwrap_or(0) + ws["changed"].as_u64().unwrap_or(0) > 0, "{ws}");
+    f.record("worktrees/work-hotfix", &format!(r#"{{"version":1,"agent":"codex","started":{},"status":"done"}}"#, now + 3600));
+    assert_eq!(f.get(&f.hotfix)["attention"], "quiet", "only asked questions");
+    f.record("worktrees/work-hotfix", &format!(r#"{{"version":1,"agent":"codex","started":{},"status":"done"}}"#, now - 30 * 86_400));
+    assert_eq!(f.get(&f.hotfix)["attention"], "review", "worked on it");
+
     // No pid: judged by activity alone (the record was just written).
     f.record("worktrees/work-hotfix", r#"{"version":1,"agent":"script","status":"working"}"#);
     assert_eq!(f.get(&f.hotfix)["agent"]["liveness"], "live");
