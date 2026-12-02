@@ -71,7 +71,9 @@ for (const file of tests) {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'trellis-e2e-'));
   const { child, work } = await startServer(++port, fixture);
   const ghState = path.join(fixture, 'gh-state.json');
-  const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
+  // Motion is off, as for anyone who asks their system to reduce it: tests
+  // then never have to wait out an entrance.
+  const context = await browser.newContext({ viewport: { width: 1500, height: 950 }, reducedMotion: 'reduce' });
   // Tests never reach the internet (author pictures, for one); a test that
   // needs a remote host stubs it with page.route.
   await context.route((url) => !['127.0.0.1', 'localhost'].includes(url.hostname), (route) => route.abort());
