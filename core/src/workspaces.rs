@@ -8,7 +8,7 @@
 //!   of and behind the worktree's base, and when anything last happened.
 //! * **The agent session record**: `trellis-agent.json` in the worktree's own
 //!   git directory, which any agent, hook or script may write (the format is
-//!   documented in the README). It is untrusted input. It is size-capped and
+//!   documented in docs/guide.md). It is untrusted input. It is size-capped and
 //!   read without following links, every field is checked and cleaned, its
 //!   strings are only ever displayed (never run, never used as a path or an
 //!   argument), and whether the agent is still there is decided here, from

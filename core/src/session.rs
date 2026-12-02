@@ -1,6 +1,6 @@
 //! The agent session record: one small JSON file in a worktree's own git
 //! directory saying which agent works there, on what, and how it is doing.
-//! The format is a public contract (see the README): the app reads it for
+//! The format is a public contract (see docs/guide.md): the app reads it for
 //! the workspace list, and the `trellis` command-line tool writes it, both
 //! through this module.
 //!

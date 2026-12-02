@@ -2,6 +2,7 @@
 name = "trellis-cli"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "trellis: repository state and agent session records, as JSON, for agents and hook scripts"
 
 [[bin]]

@@ -3,7 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "A fast visual Git client: commit graph, branches, stashes, worktrees, and undoable actions.",
+  "description": "An AI-native, GitKraken-style Git client: a fast visual Git GUI with an attention queue for your coding agents.",
+  "license": "MIT",
   "scripts": {
     "start": "tauri dev",
     "build": "tauri build",
