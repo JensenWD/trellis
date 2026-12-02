@@ -22,8 +22,8 @@ export default async function ({ page, port, work, check }) {
   fs.rmSync(path.join(work, '.git/worktrees/work-hotfix/trellis-agent.json'), { force: true });
 
   await open(page, port, work);
-  await page.click('.sidebar [data-section="worktrees"]');
-  const row = page.locator('.sidebar .ws-connect');
+  // In the agents queue, pinned at the top: no section to open.
+  const row = page.locator('.sidebar .agent-queue .ws-connect');
   await row.waitFor();
   check((await row.textContent()) === 'Connect agents…', 'the list offers to connect while nothing is', await row.textContent());
   // It offers every agent Trellis knows.
@@ -114,8 +114,8 @@ export default async function ({ page, port, work, check }) {
   // Hooks written by hand from older instructions: offered as a repair, and replaced.
   const old = { ...theirs, hooks: { ...theirs.hooks, SessionEnd: [{ hooks: [{ type: 'command', command: '/old/bin/trellis session end' }] }] } };
   fs.writeFileSync(settings, JSON.stringify(old, null, 2));
-  await page.click('.sidebar [data-section="worktrees"]');
-  await page.click('.sidebar [data-section="worktrees"]');
+  // Read again on refresh (and whenever the window comes back).
+  await page.click('button[aria-label="Refresh workspaces"]');
   await page.waitForSelector('.sidebar .ws-connect .side-label:text-is("Reconnect Claude Code…")');
   await row.click();
   await page.waitForSelector('.dialog h2:text-is("Reconnect Claude Code")');
@@ -126,8 +126,7 @@ export default async function ({ page, port, work, check }) {
 
   // Settings Trellis can't read are never rewritten.
   fs.writeFileSync(settings, '{ "hooks": ');
-  await page.click('.sidebar [data-section="worktrees"]');
-  await page.click('.sidebar [data-section="worktrees"]');
+  await page.click('button[aria-label="Refresh workspaces"]');
   await page.waitForSelector('.sidebar .ws-connect .side-label:text-is("Connect agents…")');
   await pick('Connect Claude Code…');
   await page.waitForSelector('.dialog h2:has-text("Claude Code can’t be connected")');

@@ -10,7 +10,7 @@ export default async function ({ page, port, work, check }) {
   await open(page, port, work);
   await expandSidebar(page);
 
-  const remoteSection = page.locator('.side-section:has(button.side-toggle span:text-is("Remote"))');
+  const remoteSection = page.locator('.side-section:has(button.side-toggle span:text-is("Remotes"))');
   const group = (name) => remoteSection.locator(`[data-remote="${name}"]`);
   const remoteItem = (remote, label) => remoteSection.locator(`[data-ref="refs/remotes/${remote}/${label}"]`);
   const menu = async (locator, item) => {

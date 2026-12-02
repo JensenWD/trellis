@@ -102,7 +102,7 @@ export default async function ({ page, port, work, check }) {
 
   // Tabs: open the other worktree, switch, close.
   await expandSidebar(page);
-  await page.locator('.side-item.worktree:has-text("work-hotfix")').dblclick();
+  await page.locator('.ws-item[data-worktree$="/work-hotfix"]').dblclick();
   await page.waitForFunction(() => document.querySelectorAll('.tab').length === 2);
   await page.waitForSelector('.app:not([hidden]) .row');
   await idle(page);

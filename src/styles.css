@@ -873,6 +873,13 @@ button.side-group:hover {
   font-size: var(--fs-3);
 }
 
+/* Stashes, then tags, in their one quiet section. */
+.side-heading {
+  padding: 6px 12px 2px 28px;
+  font-size: var(--fs-1);
+  color: var(--dim);
+}
+
 /* ---- graph ---- */
 
 .graph {
@@ -3040,14 +3047,13 @@ button.blame-tag:hover {
   background: var(--select);
 }
 
-.side-pr {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: var(--r-1);
-}
-
-.side-pr:hover {
-  background: var(--select);
+.chip.side-pr {
+  flex: none;
+  gap: 3px;
+  padding: 0 5px;
+  font-size: var(--fs-1);
+  font-weight: 400;
+  line-height: 16px;
 }
 
 .side-pr-item .pr-number {
@@ -3328,16 +3334,78 @@ button.blame-tag:hover {
 
 /* ---- agent workspaces ---- */
 
-.ws-item {
+/* The agents queue, pinned above the filter: never scrolled away. A long
+   queue scrolls on its own, below its header. */
+.agent-queue {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: 45%;
+  border-bottom: 1px solid var(--border);
+}
+
+.agent-queue > header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 6px 4px 12px;
+}
+
+.queue-title {
+  margin: 0;
+  font-size: var(--fs-2);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.queue-tools {
+  display: flex;
+  margin-left: auto;
+}
+
+.queue-items {
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 6px;
+}
+
+.agent-queue .side-item {
+  padding-left: 12px;
+}
+
+.agent-queue .side-empty {
+  padding-left: 12px;
+}
+
+.agent-item {
   align-items: flex-start;
   padding-top: 5px;
   padding-bottom: 5px;
   contain-intrinsic-size: auto 46px;
 }
 
-.ws-item > svg:first-child,
-.ws-item > .ws-dot {
+.agent-item > .ws-dot {
   margin-top: 4px;
+}
+
+/* The state, in a word: coloured by what it asks of you. */
+.ws-state {
+  flex: none;
+  font-size: var(--fs-1);
+  font-weight: 600;
+  color: var(--dim);
+}
+
+.ws-state[data-attention='needs-you'] {
+  color: var(--warn);
+}
+
+.ws-state[data-attention='review'] {
+  color: var(--accent);
+}
+
+.ws-state[data-attention='trouble'] {
+  color: var(--danger);
 }
 
 .ws-text {
@@ -3369,15 +3437,14 @@ button.blame-tag:hover {
   white-space: nowrap;
 }
 
-.ws-meta .chip {
+.ws-changed {
   flex: none;
-  padding: 0 5px;
-  font-size: var(--fs-1);
-  line-height: 16px;
-}
-
-.chip.ws-changed {
+  display: inline-flex;
+  align-items: center;
   gap: 3px;
+  font-size: var(--fs-1);
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
 }
 
 .ws-age {
@@ -3410,13 +3477,25 @@ button.blame-tag:hover {
   color: var(--text);
 }
 
-.side-pr.ws-pr {
-  flex: none;
-  align-items: center;
-  gap: 3px;
-  font-size: var(--fs-1);
-  font-weight: 400;
-  color: var(--dim);
+/* In the queue it costs its row's sentence no room: it sits over the end of
+   the line while shown, except where the agent waits for you. */
+.agent-item {
+  position: relative;
+}
+
+.agent-item:not([data-attention='needs-you']) .ws-term {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  background: var(--hover);
+}
+
+.agent-item.active:not([data-attention='needs-you']) .ws-term {
+  background: var(--select);
+}
+
+.agent-item .ws-term:hover {
+  background: var(--hover-2);
 }
 
 .ws-dot {
@@ -3444,45 +3523,9 @@ button.blame-tag:hover {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 30%, transparent);
 }
 
-/* ---- the attention queue ---- */
+/* ---- the attention queue's badges ---- */
 
-.ws-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 12px 3px 14px;
-  font-size: var(--fs-1);
-  font-weight: 600;
-  color: var(--dim);
-}
-
-.ws-group .count {
-  font-weight: 400;
-}
-
-.ws-group-needs-you {
-  color: var(--warn);
-}
-
-.ws-group-review {
-  color: var(--accent);
-}
-
-.ws-group-trouble {
-  color: var(--danger);
-}
-
-.chip.ws-state.needs-you {
-  flex: none;
-  padding: 0 5px;
-  font-size: var(--fs-1);
-  line-height: 16px;
-  background: color-mix(in srgb, var(--warn) 20%, transparent);
-  color: var(--warn);
-}
-
-/* Counts of workspaces that need you or are ready to review: on the
-   Workspaces section's header (open or not) and on each tab. */
+/* Counts of workspaces that need you or are ready to review, on each tab. */
 .attn-badge {
   flex: none;
   min-width: 17px;
@@ -3508,10 +3551,6 @@ button.blame-tag:hover {
 
 .attn-badge + .attn-badge {
   margin-left: 3px;
-}
-
-.side-toggle .attn-badge {
-  margin-left: 2px;
 }
 
 .ws-dot.ws-stale {

@@ -41,15 +41,17 @@ export default async function ({ page, port, work, check }) {
   const item = (p) => page.locator(`.sidebar .ws-item[data-worktree="${p}"]`);
   await page.waitForSelector(`.sidebar .ws-item[data-worktree="${agent}"][data-liveness="live"]`);
   check((await page.locator('.sidebar .ws-item').count()) === 3, 'every worktree is listed');
-  check((await page.locator('.sidebar [data-section="worktrees"] span').first().textContent()) === 'Workspaces', 'section title');
+  check((await page.locator('.sidebar .agent-queue .queue-title').textContent()) === 'Agents' && (await page.locator('.sidebar .agent-queue .ws-item').count()) === 2, 'agents pinned in their own queue');
+  check((await page.locator('.sidebar [data-section="worktrees"] span').first().textContent()) === 'Worktrees', 'the plain worktree beside the branches');
+  check((await page.locator(`.side-section:has([data-section="worktrees"]) [data-worktree="${work}"]`).count()) === 1, 'listed there');
 
   // The live agent: task, agent name, commits ahead of main, uncommitted files.
   const live = item(agent);
   check((await live.locator('.ws-title').textContent()) === 'Tune search <b>ranking</b>', 'task shown as text');
   check(!(await live.locator('b').count()), 'markup in the record never renders');
-  check((await live.locator('.ws-sub').textContent()).startsWith('claude-code · work-agent'), 'agent name and folder');
-  check((await live.locator('.chip:has-text("↑2")').count()) === 1, '2 commits ahead of its base');
-  check((await live.locator('.ws-changed').textContent()) === '2', '2 uncommitted files');
+  check((await live.locator('.ws-state').textContent()) === 'Working', 'its state in a word');
+  check((await live.locator('.ws-sub').textContent()) === 'claude-code · 2 commits, 2 uncommitted', 'who, and its work so far, in one line', await live.locator('.ws-sub').textContent());
+  check((await live.locator('.chip').count()) === 0, 'no row of chips');
   // The fixture's crashed agent: its record says working, its process is gone.
   check((await item(hotfix).getAttribute('data-liveness')) === 'stale', 'a crashed agent shows as stale');
   check((await item(hotfix).getAttribute('data-tip')).includes('is not running'), 'and says why');
@@ -86,7 +88,7 @@ export default async function ({ page, port, work, check }) {
 
   // The attention queue. Waiting for input is its own state, first in the list.
   const order = () => page.locator('.sidebar .ws-item').evaluateAll((els) => els.map((e) => e.getAttribute('data-worktree')));
-  const groups = () => page.locator('.sidebar .ws-group').evaluateAll((els) => els.map((e) => e.firstChild.textContent));
+  const states = () => page.locator('.sidebar .agent-queue .ws-state').allTextContents();
   const badge = () => page.evaluate(() => document.documentElement.dataset.attention);
   check(JSON.stringify(await order()) === JSON.stringify([hotfix, agent, work]), 'failed or stale before working, then the rest', await order());
   trellis(agent, 'session', 'update', '--status', 'waiting');
@@ -94,16 +96,15 @@ export default async function ({ page, port, work, check }) {
   await page.waitForSelector(`.sidebar .ws-item[data-worktree="${agent}"][data-liveness="waiting"][data-attention="needs-you"]`);
   check(true, 'waiting for input is not idle: it needs you');
   check((await order())[0] === agent, 'needs you comes first', await order());
-  check(JSON.stringify(await groups()) === JSON.stringify(['Needs you', 'Failed or stale', 'No agent']), 'grouped by what each needs', await groups());
-  check((await live.locator('.ws-state').textContent()) === 'needs you', 'marked on the item');
+  check(JSON.stringify(await states()) === JSON.stringify(['Needs you', 'Stopped']), 'each says what it needs in a word', await states());
+  check((await live.locator('.ws-sub').textContent()).startsWith('claude-code · asked '), 'and when it asked', await live.locator('.ws-sub').textContent());
   await page.waitForSelector('.ws-panel[data-attention="needs-you"]');
   check((await page.locator('.ws-panel .ws-pill').textContent()) === 'Needs you', 'panel verdict');
   check((await page.locator('.ws-panel .ws-summary').textContent()).startsWith('claude-code is waiting for your answer'), 'said once, in a sentence');
   // The queue across tabs: the badge counts it (the dock's, in the app), so do the section and the tab.
   await refresh(page);
   await page.waitForFunction(() => document.documentElement.dataset.attention === '1');
-  check((await page.locator('.sidebar [data-section="worktrees"] .attn-badge.needs-you').textContent()) === '1', 'section header counts it');
-  check((await page.locator('.tab.active .attn-badge.needs-you').textContent()) === '1', 'so does the tab');
+  check((await page.locator('.tab.active .attn-badge.needs-you').textContent()) === '1', 'the tab counts it');
   check((await page.locator('.toast:has-text("claude-code is waiting for you in work-agent")').count()) === 1, 'a notice when it starts waiting');
 
   // A session that ends keeps its record: finished, ready to review.
@@ -112,7 +113,8 @@ export default async function ({ page, port, work, check }) {
   await page.click('button[aria-label="Refresh workspaces"]');
   await page.waitForSelector(`.sidebar .ws-item[data-worktree="${agent}"][data-liveness="done"][data-attention="review"]`);
   check((await live.locator('.ws-title').textContent()) === 'Tune search <b>ranking</b>', 'still named by its task');
-  check(JSON.stringify(await groups()) === JSON.stringify(['Ready to review', 'Failed or stale', 'No agent']), 'ready to review, second', await groups());
+  check(JSON.stringify(await states()) === JSON.stringify(['Review', 'Stopped']), 'ready to review, still first', await states());
+  check((await live.locator('.ws-sub').textContent()) === 'claude-code · 2 commits, 2 uncommitted', 'what there is to review', await live.locator('.ws-sub').textContent());
   await page.waitForSelector('.ws-panel[data-attention="review"]');
   check((await page.locator('.ws-panel .ws-pill').textContent()) === 'Ready to review', 'ready to review');
   check((await page.locator('.ws-panel .ws-actions .btn.primary').textContent()).trim() === 'Review changes', 'reviewing is the next step');
@@ -126,7 +128,7 @@ export default async function ({ page, port, work, check }) {
   // Marking it reviewed takes it out; putting it back returns it.
   await page.click('.ws-panel .ws-actions button:has-text("Mark reviewed")');
   await page.waitForSelector(`.sidebar .ws-item[data-worktree="${agent}"][data-attention="quiet"]`);
-  check((await live.locator('.chip:text-is("reviewed")').count()) === 1, 'marked reviewed');
+  check((await live.locator('.ws-state').textContent()) === 'Reviewed' && (await live.locator('.ws-sub').textContent()) === 'claude-code · reviewed just now', 'marked reviewed', await live.textContent());
   await page.click('.ws-panel .ws-actions button:has-text("Put back in review")');
   await page.waitForSelector(`.sidebar .ws-item[data-worktree="${agent}"][data-attention="review"]`);
   check(true, 'back in the review queue');

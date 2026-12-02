@@ -41,7 +41,10 @@ export const LIVENESS_LABEL: Record<string, string> = {
 
 /** A workspace's state in words: `short` for a row in the queue, `long`
  *  for the status line of its panel. Said once, by one of these. */
-export function stateWords(agent: Agent | null | undefined, bucket: AttentionBucket): { short: string; long: string } {
+export function stateWords(
+  agent: Pick<Agent, 'liveness'> & Partial<Pick<Agent, 'reviewed' | 'unreadable'>> | null | undefined,
+  bucket: AttentionBucket,
+): { short: string; long: string } {
   const same = (words: string) => ({ short: words, long: words });
   switch (bucket) {
     case 'needs-you':
@@ -65,16 +68,6 @@ export function stateWords(agent: Agent | null | undefined, bucket: AttentionBuc
 /** The attention queue, most urgent first. */
 export const ATTENTION_ORDER: AttentionBucket[] = ['needs-you', 'review', 'trouble', 'working', 'quiet', 'none'];
 
-/** Headings of the workspace list's groups. */
-export const ATTENTION_LABEL: Record<AttentionBucket, string> = {
-  'needs-you': 'Needs you',
-  review: 'Ready to review',
-  trouble: 'Failed or stale',
-  working: 'Working',
-  quiet: 'Finished',
-  none: 'No agent',
-};
-
 /** Whether the agent is still there (working, idle or waiting for input). */
 export const agentPresent = (agent: Agent | null | undefined) =>
   agent?.liveness === 'live' || agent?.liveness === 'idle' || agent?.liveness === 'waiting';
@@ -95,9 +88,9 @@ export function attentionOf(ctx: Ctx, path: string): AttentionBucket {
   return ctx.queue.find((q) => q.path === path)?.attention ?? ws?.attention ?? 'none';
 }
 
-/** The badges on a tab and on the Workspaces section's header, one per group
- *  with anything in it: agents waiting for you (amber, as their dot), work
- *  ready to review, agents at work (green). Nothing when no agent is there. */
+/** The badges on a tab, one per group with anything in it: agents waiting
+ *  for you (amber, as their dot), work ready to review, agents at work
+ *  (green). Nothing when no agent is there. */
 const BADGES: [AttentionBucket, string][] = [
   ['needs-you', 'waiting for you'],
   ['review', 'ready to review'],
@@ -188,6 +181,45 @@ export function ago(seconds: number | null | undefined): string {
   if (d < 3600) return `${plural(Math.floor(d / 60), 'minute')} ago`;
   if (d < 86400) return `${plural(Math.floor(d / 3600), 'hour')} ago`;
   return `${plural(Math.floor(d / 86400), 'day')} ago`;
+}
+
+/** `just now`, `5m ago`: short, for a row. */
+const since = (seconds: number) => {
+  const a = age(seconds);
+  return a === 'now' ? 'just now' : `${a} ago`;
+};
+
+/** What a workspace has to show for itself: `2 commits, 3 uncommitted`;
+ *  null while unknown. */
+function progressWords(ws: WorkspaceState | undefined): string | null {
+  if (!ws || ws.pending || (ws.ahead === null && ws.changed === null)) return null;
+  const parts = [];
+  if (ws.ahead) parts.push(plural(ws.ahead, 'commit'));
+  if (ws.changed) parts.push(`${ws.changed} uncommitted`);
+  return parts.length ? parts.join(', ') : null;
+}
+
+/** An agent's row in the queue, after its state word: who, then one short
+ *  sentence on what it means. `claude-code · asked 5m ago`. */
+export function queueLine(wt: Worktree, ws: WorkspaceState | undefined, name: string, agent: Agent | null, bucket: AttentionBucket): string {
+  const last = ws?.lastActivity ?? agent?.written ?? null;
+  const progress = progressWords(ws);
+  let what: string | null = null;
+  if (wt.prunable) what = 'its folder is missing';
+  else if (ws?.opState) what = `${ws.opState} in progress`;
+  else if (bucket === 'needs-you') {
+    const asked = agent?.written ?? last;
+    what = asked ? `asked ${since(asked)}` : 'waiting for your answer';
+  } else if (bucket === 'review') what = progress ?? (agent?.ended ? `finished ${since(agent.ended)}` : null);
+  else if (bucket === 'trouble') {
+    if (agent?.unreadable) what = 'its record can’t be read';
+    else if (agent?.liveness === 'failed') what = agent.ended ? `ended ${since(agent.ended)}` : null;
+    else what = last ? `last seen ${since(last)}` : null;
+  } else if (bucket === 'working') {
+    if (agent?.liveness === 'idle') what = last ? `last active ${since(last)}` : null;
+    else what = progress ?? (agent?.started ? `started ${since(agent.started)}` : null);
+  } else if (bucket === 'quiet') what = agent?.reviewed ? `reviewed ${since(agent.reviewed)}` : 'nothing left to review';
+  return what ? `${name} · ${what}` : name;
 }
 
 export function stateOf(ctx: Ctx, path: string): WorkspaceState | undefined {
@@ -555,6 +587,19 @@ export function useAgentSetups(): AgentSetup[] | null {
   useEffect(() => void loadAgentSetups(), []);
   return useSyncExternalStore(subscribeSetup, currentSetups);
 }
+
+/** Reads them again, for a component that stays: on refresh, and whenever
+ *  the window comes back (the settings may have changed meanwhile). */
+export function useAgentSetupsLive(): AgentSetup[] | null {
+  useEffect(() => {
+    const again = () => void loadAgentSetups();
+    window.addEventListener('focus', again);
+    return () => window.removeEventListener('focus', again);
+  }, []);
+  return useAgentSetups();
+}
+
+export const refreshAgentSetups = () => loadAgentSetups();
 
 /** `Connect` or, when Trellis's hooks are there but need repairing, `Reconnect`. */
 export const connectVerb = (setup: AgentSetup | null) => (setup?.state === 'outdated' ? 'Reconnect' : 'Connect');

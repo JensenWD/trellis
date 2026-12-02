@@ -75,7 +75,7 @@ export default async function ({ page, port, work, check, ghState }) {
 
   // ---- inactive for weeks ----------------------------------------------------------------
   check((await item(old).getAttribute('data-stale')) === 'true', 'a workspace still for a month is marked');
-  check((await item(old).locator('.ws-age.inactive').textContent()) === '30d', 'its age, as a warning', await item(old).locator('.ws-meta').textContent());
+  check((await item(old).locator('.ws-age.inactive').textContent()) === '30d', 'its age, as a warning', await item(old).textContent());
   check((await item(old).getAttribute('data-tip')).includes('Inactive: no changes for 30 days'), 'and says so', await item(old).getAttribute('data-tip'));
   for (const [p, why] of [
     [work, 'the main worktree is the repository itself'],
