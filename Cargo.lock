@@ -3704,9 +3704,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "trellis-cli"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "trellis-core",
+]
+
+[[package]]
 name = "trellis-core"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "wait-timeout",

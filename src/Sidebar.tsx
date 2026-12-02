@@ -1,7 +1,7 @@
 // Left panel: branches, remotes, tags, stashes and worktrees. Sections start
 // collapsed; names with slashes are grouped into folders (`astra/feature-101`
 // sits in an `astra` folder). What is open is remembered per repository.
-import { createContext, useContext, useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Archive,
@@ -16,6 +16,8 @@ import {
   FolderOpen,
   FolderTree,
   GitBranch,
+  MoreHorizontal,
+  Pencil,
   Plus,
   RefreshCw,
   Server,
@@ -30,9 +32,9 @@ import {
   remoteMenu,
   stashChanges,
   stashMenu,
-  worktreeMenu,
 } from './actions.ts';
-import type { RefInfo } from './types.ts';
+import type { RefInfo, WorkspaceState, Worktree } from './types.ts';
+import { LIVENESS_LABEL, age, ago, newWorkspace, stateOf, workspaceItems, workspacePr, wsKey } from './workspaces.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { canCheckout, checkoutPr, checksSummary, ciLabel, createPullRequest, openLink, prForRef } from './pulls.ts';
 import { isHidden, isShown, isSoloed, toggleHidden } from './filter.ts';
@@ -375,7 +377,6 @@ export function Sidebar() {
   const remoteRefs = snap.refs.filter((r) => r.kind === 'remote' && match(r.short));
   const tags = snap.refs.filter((r) => r.kind === 'tag' && match(r.short)).reverse();
   const stashes = snap.stashes.filter((s) => match(s.message));
-  const worktrees = snap.worktrees.filter((w) => match(w.path) || match(w.branch ?? ''));
 
   return (
     <OpenContext.Provider value={openness}>
@@ -431,28 +432,7 @@ export function Sidebar() {
               </button>
             ))}
           </Section>
-          <Section
-            id="worktrees"
-            title="Worktrees" count={worktrees.length} onAdd={() => void addWorktree(ctx)} addLabel="Add worktree">
-            {worktrees.map((w) => (
-              <button
-                key={w.path}
-                className={`side-item worktree ${w.current ? 'current' : ''}`}
-                data-tip={`${w.path}${w.current ? ' (open)' : ' — double-click to open'}`}
-                onClick={() => w.head && ctx.select(w.head, true)}
-                onDoubleClick={() => !w.current && !w.prunable && void ctx.openRepo(w.path)}
-                onContextMenu={(e) => ctx.menu(e, worktreeMenu(ctx, w))}
-              >
-                {w.current ? <Check size={13} /> : <FolderTree size={13} />}
-                <span className="side-label">
-                  {baseName(w.path)}
-                  <span className="side-sub">{w.branch ?? (w.head ? `detached ${w.head.slice(0, 7)}` : 'bare')}</span>
-                </span>
-                {w.prunable && <span className="chip warn">missing</span>}
-                {w.locked && <span className="chip">locked</span>}
-              </button>
-            ))}
-          </Section>
+          <WorkspaceSection match={match} />
         </div>
       </aside>
     </OpenContext.Provider>
@@ -553,5 +533,162 @@ function PullRequestSection({ match }: { match: (text: string) => boolean }) {
         </button>
       ))}
     </Section>
+  );
+}
+
+// ---- workspaces ----------------------------------------------------------------
+
+/** Every worktree, as a place an agent may be working: its agent (from the
+ *  session record) and Trellis's verdict on it, commits ahead of and behind
+ *  its base, uncommitted files, last activity and pull request. */
+function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
+  const ctx = useApp();
+  const [loading, setLoading] = useState(false);
+  const items = ctx.snap.worktrees.filter((w) => {
+    const agent = stateOf(ctx, w.path)?.agent;
+    return [w.path, w.branch ?? '', agent?.task ?? '', agent?.name ?? ''].some(match);
+  });
+  const reload = () => {
+    setLoading(true);
+    void ctx.loadWorkspaces(true).finally(() => setLoading(false));
+  };
+  return (
+    <Section
+      id="worktrees"
+      title="Workspaces"
+      count={items.length}
+      onAdd={() => void newWorkspace(ctx)}
+      addLabel="New agent workspace"
+      extra={
+        <>
+          <button className={`icon-btn ${loading ? 'spinning' : ''}`} aria-label="Refresh workspaces" data-tip="Refresh workspaces" onClick={reload}>
+            <RefreshCw size={13} />
+          </button>
+          <button
+            className="icon-btn"
+            aria-label="More worktree actions"
+            data-tip="More"
+            onClick={(e) =>
+              ctx.menu(e, [
+                { label: 'New agent workspace…', onClick: () => void newWorkspace(ctx) },
+                { label: 'Add worktree for a branch…', onClick: () => void addWorktree(ctx) },
+                { separator: true },
+                { label: 'Prune missing worktrees', onClick: () => void ctx.op('worktreePrune') },
+              ])
+            }
+          >
+            <MoreHorizontal size={14} />
+          </button>
+        </>
+      }
+    >
+      <WorkspaceList items={items} />
+    </Section>
+  );
+}
+
+/** Mounted only while the section is open: that is when workspaces are polled. */
+function WorkspaceList({ items }: { items: Worktree[] }) {
+  const { watchWorkspaces } = useApp();
+  useEffect(() => watchWorkspaces(), [watchWorkspaces]);
+  if (!items.length) return <div className="side-empty">No worktrees</div>;
+  return (
+    <>
+      {items.map((w) => (
+        <WorkspaceItem key={w.path} wt={w} />
+      ))}
+    </>
+  );
+}
+
+const OP_CHIP: Record<string, string> = { merge: 'merging', rebase: 'rebasing', 'cherry-pick': 'cherry-picking', revert: 'reverting' };
+
+/** A workspace in words, for its tooltip. */
+function workspaceTip(wt: Worktree, ws: WorkspaceState | undefined): string {
+  const lines = [wt.path];
+  const where = wt.branch ? `On ${wt.branch}` : wt.head ? `Detached at ${wt.head.slice(0, 7)}` : 'Bare';
+  lines.push(ws?.base && ws.ahead !== null ? `${where}: ${ws.ahead} ahead of ${ws.base}, ${ws.behind ?? 0} behind` : where);
+  if (ws?.pending) lines.push('Reading…');
+  else if (ws) {
+    const parts = [];
+    if (ws.changed !== null) parts.push(ws.changed ? `${ws.changed} uncommitted file${ws.changed === 1 ? '' : 's'}` : 'No uncommitted changes');
+    if (ws.opState) parts.push(`${ws.opState} in progress${ws.conflicted ? ` (${ws.conflicted} conflicted)` : ''}`);
+    if (parts.length) lines.push(parts.join(' · '));
+    if (ws.lastActivity) lines.push(`Last activity ${ago(ws.lastActivity)}`);
+    if (ws.error) lines.push(`Could not read everything: ${ws.error}`);
+  }
+  const agent = ws?.agent;
+  if (agent) {
+    lines.push(`Agent ${agent.name ?? '(unnamed)'}: ${LIVENESS_LABEL[agent.liveness]}. ${agent.reason}`);
+    if (agent.task) lines.push(`Task: ${agent.task}`);
+  }
+  lines.push(wt.current ? 'Open in this tab' : 'Click to review, double-click to open in a tab');
+  return lines.join('\n');
+}
+
+function WorkspaceItem({ wt }: { wt: Worktree }) {
+  const ctx = useApp();
+  const ws = stateOf(ctx, wt.path);
+  const agent = ws?.agent ?? null;
+  const pr = workspacePr(ctx, wt);
+  const folder = baseName(wt.path);
+  const where = wt.branch ?? (wt.head ? `detached ${wt.head.slice(0, 7)}` : 'bare');
+  const title = agent?.task ?? folder;
+  const sub = agent ? `${agent.name ?? 'Agent'} · ${agent.task ? folder : where}` : where;
+  const key = wsKey(wt.path);
+  return (
+    <button
+      className={`side-item worktree ws-item ${wt.current ? 'current' : ''} ${ctx.selected === key ? 'active' : ''}`}
+      data-worktree={wt.path}
+      data-liveness={agent?.liveness ?? 'none'}
+      data-tip={workspaceTip(wt, ws)}
+      onClick={() => ctx.select(key)}
+      onDoubleClick={() => !wt.current && !wt.prunable && void ctx.openRepo(wt.path)}
+      onContextMenu={(e) => ctx.menu(e, workspaceItems(ctx, wt))}
+    >
+      {agent ? (
+        <span className={`ws-dot ws-${agent.liveness}`} role="img" aria-label={LIVENESS_LABEL[agent.liveness]} />
+      ) : wt.current ? (
+        <Check size={13} />
+      ) : (
+        <FolderTree size={13} />
+      )}
+      <span className="ws-text">
+        <span className="ws-line">
+          <span className="side-label ws-title">{title}</span>
+          {pr && (
+            <span
+              className="side-pr ws-pr"
+              aria-hidden="true"
+              data-tip={`Pull request #${pr.number}: ${ciLabel[pr.ci]}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                ctx.openPr(pr.number);
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+            >
+              <CiIcon state={pr.ci} size={12} />#{pr.number}
+            </span>
+          )}
+        </span>
+        <span className="ws-line ws-meta">
+          <span className="ws-sub">{sub}</span>
+          {wt.prunable && <span className="chip warn">missing</span>}
+          {wt.locked && <span className="chip">locked</span>}
+          {ws?.pending && <span className="ws-age">…</span>}
+          {ws && !ws.pending && ws.changed === null && !wt.prunable && <span className="chip warn">unknown</span>}
+          {ws?.opState && <span className="chip warn">{OP_CHIP[ws.opState] ?? ws.opState}</span>}
+          {!!ws?.ahead && <span className="chip">↑{ws.ahead}</span>}
+          {!!ws?.behind && <span className="chip">↓{ws.behind}</span>}
+          {!!ws?.changed && (
+            <span className="chip ws-changed">
+              <Pencil size={9} />
+              {ws.changed}
+            </span>
+          )}
+          {ws?.lastActivity ? <span className="ws-age">{age(ws.lastActivity)}</span> : null}
+        </span>
+      </span>
+    </button>
   );
 }

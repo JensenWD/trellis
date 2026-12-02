@@ -97,8 +97,10 @@ export async function checkoutPr(ctx: Ctx, pr: PullRequest) {
 }
 
 /** Opens a pull request for `ref` (default: the checked-out branch), pushing
- *  the current branch first when GitHub doesn't have all of it yet. */
-export async function createPullRequest(ctx: Ctx, ref?: RefInfo) {
+ *  the current branch first when GitHub doesn't have all of it yet. A branch
+ *  checked out elsewhere (a workspace) is pushed by `pushOther`, which
+ *  returns the remote it went to. */
+export async function createPullRequest(ctx: Ctx, ref?: RefInfo, pushOther?: () => Promise<string | null>) {
   const info = ctx.prs;
   if (!info?.repo || !info.remote) return;
   const branch = ref ?? ctx.snap.refs.find((r) => r.current);
@@ -113,7 +115,7 @@ export async function createPullRequest(ctx: Ctx, ref?: RefInfo) {
   }
   const head = headOf(ctx, branch);
   const unpushed = branch.kind === 'head' && (!head || branch.ahead > 0);
-  if (unpushed && !branch.current) {
+  if (unpushed && !branch.current && !pushOther) {
     ctx.toast(`${branch.short} has commits GitHub doesn't have. Check it out and push it first.`, 'error');
     return;
   }
@@ -148,7 +150,7 @@ export async function createPullRequest(ctx: Ctx, ref?: RefInfo) {
   if (!a) return;
   let headRemote = head?.remote ?? null;
   if (unpushed) {
-    headRemote = await push(ctx);
+    headRemote = branch.current || !pushOther ? await push(ctx) : await pushOther();
     if (!headRemote) return;
   }
   try {

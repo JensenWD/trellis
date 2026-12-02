@@ -2,7 +2,7 @@
 import { pickDirectory, core } from './api.ts';
 import { isHidden, isSoloed, toggleHidden, toggleSolo } from './filter.ts';
 import { createPullRequest, prForRef } from './pulls.ts';
-import type { FileStatus, RefInfo, Row, Stash, Worktree } from './types.ts';
+import type { FileStatus, RefInfo, Row, Stash } from './types.ts';
 import type { CoAuthor, Ctx, MenuItem, OpResult } from './ui.tsx';
 import { baseName, shortSha } from './ui.tsx';
 
@@ -224,27 +224,6 @@ export async function addWorktree(ctx: Ctx) {
   const path = `${parent.replace(/\/+$/, '')}/${folder}`;
   const exists = ctx.snap.refs.some((r) => r.kind === 'head' && r.short === branch);
   await ctx.op('worktreeAdd', exists ? { path, branch } : { path, newBranch: branch });
-}
-
-export async function removeWorktree(ctx: Ctx, wt: Worktree) {
-  const ok = await ctx.ask({
-    title: `Remove worktree ${baseName(wt.path)}?`,
-    message: `${wt.path} is deleted from disk. Its branch is kept.`,
-    confirmLabel: 'Remove',
-    danger: true,
-  });
-  if (!ok) return;
-  const res = await ctx.op('worktreeRemove', { path: wt.path }, { quiet: true });
-  if (res.ok) return;
-  if (res.error?.includes('--force') || res.error?.includes('modified or untracked')) {
-    const force = await ctx.ask({
-      title: 'Worktree has uncommitted changes',
-      message: 'Removing it permanently discards those changes.',
-      confirmLabel: 'Remove and discard',
-      danger: true,
-    });
-    if (force) await ctx.op('worktreeRemove', { path: wt.path, force: true });
-  } else if (res.error) ctx.toast(res.error, 'error');
 }
 
 /** Discards the unstaged changes of `files` (staged changes are kept). */
@@ -613,17 +592,6 @@ export function commitMenu(ctx: Ctx, row: Row): MenuItem[] {
     sep,
     { label: 'Copy commit hash', onClick: () => ctx.copy(sha, 'Commit hash') },
     { label: 'Copy commit message', onClick: () => ctx.copy(row.subject, 'Message') },
-  ];
-}
-
-export function worktreeMenu(ctx: Ctx, wt: Worktree): MenuItem[] {
-  return [
-    { label: 'Open this worktree', disabled: wt.current || wt.prunable, onClick: () => ctx.openRepo(wt.path) },
-    { label: 'Show in file manager', disabled: wt.prunable, onClick: () => reveal(ctx, wt.path) },
-    { label: 'Copy path', onClick: () => ctx.copy(wt.path, 'Path') },
-    sep,
-    { label: 'Remove worktree…', danger: true, disabled: wt.main || wt.current, onClick: () => removeWorktree(ctx, wt) },
-    { label: 'Prune missing worktrees', onClick: () => ctx.op('worktreePrune') },
   ];
 }
 

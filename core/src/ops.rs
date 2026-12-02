@@ -15,6 +15,7 @@ use crate::git;
 use crate::ignore;
 use crate::patch;
 use crate::read::{self, RepoInfo};
+use crate::workspaces;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -378,6 +379,8 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
     let root = root.as_path();
     let before = snap(root);
     let mut message: Option<String> = None;
+    // Anything else the operation hands back.
+    let mut data = serde_json::Map::new();
 
     let entry: Option<Entry> = match op {
         "undo" => {
@@ -1031,6 +1034,96 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
             git::write(root, &["worktree", "prune"])?;
             None
         }
+        // A worktree on a new branch for an agent to work in. Without a
+        // `path` it goes next to the main worktree; the path is returned.
+        "workspaceCreate" => {
+            let branch = safe(text(p, "branch")?)?;
+            git::read(root, &["check-ref-format", "--branch", branch])
+                .map_err(|_| format!("\"{branch}\" is not a valid branch name"))?;
+            if rev(root, &format!("refs/heads/{branch}")).is_some() {
+                return Err(format!("A branch named {branch} already exists"));
+            }
+            let start = safe(opt_text(p, "startPoint").unwrap_or("HEAD"))?;
+            let start_sha = commit_sha(root, start).ok_or_else(|| format!("Unknown start point {start}"))?;
+            let dir = match opt_text(p, "path") {
+                Some(dir) => {
+                    let dir = PathBuf::from(safe(dir)?);
+                    if !dir.is_absolute() {
+                        return Err("Give the workspace's folder as a full path".into());
+                    }
+                    if std::fs::symlink_metadata(&dir).is_ok() {
+                        return Err(format!("{} already exists", dir.display()));
+                    }
+                    dir
+                }
+                None => workspaces::default_location(&repo, branch)?,
+            };
+            let dir_text = dir.to_str().ok_or("The folder's name is not valid text")?.to_string();
+            // From a commit, so the new branch never tracks the start point:
+            // an agent's push can't land on someone else's branch.
+            git::write(root, &["worktree", "add", "-b", branch, &dir_text, &start_sha])?;
+            message = Some(format!("Created workspace {dir_text} on {branch}"));
+            data.insert("path".into(), Value::String(dir_text));
+            None
+        }
+        // Removes a worktree and optionally deletes its branch. Uncommitted
+        // work in it is lost for good, so the caller must say what it showed
+        // the user (`expectChanged`, `expectCommits`): if there is more to
+        // lose now, nothing happens. A running agent needs `agentRunning`.
+        // Deleting the branch is undoable like any branch delete.
+        "workspaceDiscard" => {
+            let loss = workspaces::loss(&repo, file_arg(p, "path")?)?;
+            if loss.main {
+                return Err("The main worktree can't be discarded".into());
+            }
+            if read::canonical(&loss.path) == repo.root {
+                return Err("This workspace is open here. Open the repository from another worktree to discard it.".into());
+            }
+            if loss.locked {
+                return Err(format!("{} is locked. Unlock it first (git worktree unlock).", loss.path));
+            }
+            let delete_branch = flag(p, "deleteBranch") && loss.branch.is_some();
+            // Commits lost: those on no other branch, when the branch goes
+            // (or there is none: a detached HEAD keeps them only here).
+            let lost = if delete_branch || loss.branch.is_none() { loss.unmerged } else { 0 };
+            let expected = |key: &str| p.get(key).and_then(Value::as_u64).unwrap_or(0);
+            if u64::from(loss.changed) > expected("expectChanged") || u64::from(lost) > expected("expectCommits") {
+                return Err(format!(
+                    "{}it now has {} uncommitted file{} and {} commit{} on no other branch.",
+                    workspaces::MORE_TO_LOSE,
+                    loss.changed,
+                    if loss.changed == 1 { "" } else { "s" },
+                    lost,
+                    if lost == 1 { "" } else { "s" },
+                ));
+            }
+            if workspaces::is_running(loss.agent.as_ref()) && !flag(p, "agentRunning") {
+                let reason = loss.agent.as_ref().map(|a| a.reason.as_str()).unwrap_or_default();
+                return Err(format!("{}{reason}", workspaces::AGENT_RUNNING));
+            }
+            let sha = loss.branch.as_ref().and_then(|b| rev(root, &format!("refs/heads/{b}")));
+            let upstream = loss
+                .branch
+                .as_ref()
+                .and_then(|b| git::try_read(root, &["rev-parse", "--abbrev-ref", &format!("{b}@{{upstream}}")]));
+            // Also forgets a worktree whose folder is already gone.
+            git::write(root, &["worktree", "remove", "--force", &loss.path])?;
+            let name = Path::new(&loss.path).file_name().and_then(|n| n.to_str()).unwrap_or(&loss.path).to_string();
+            match (delete_branch, loss.branch, sha) {
+                (true, Some(branch), Some(sha)) => {
+                    git::write(root, &["branch", "-D", "--", &branch])?;
+                    message = Some(format!("Discarded workspace {name} and deleted branch {branch}. Undo brings the branch back."));
+                    Some(Entry {
+                        label: format!("Delete branch {branch}"),
+                        action: Action::BranchDelete { name: branch, sha, upstream },
+                    })
+                }
+                _ => {
+                    message = Some(format!("Discarded workspace {name}"));
+                    None
+                }
+            }
+        }
 
         other => return Err(format!("Unknown operation {other}")),
     };
@@ -1038,7 +1131,9 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
     // `recorded`: the action can be undone.
     let recorded = entry.is_some();
     record(&repo, entry);
-    Ok(json!({ "message": message, "recorded": recorded }))
+    data.insert("message".into(), json!(message));
+    data.insert("recorded".into(), json!(recorded));
+    Ok(Value::Object(data))
 }
 
 fn is_merge(root: &Path, sha: &str) -> bool {

@@ -23,7 +23,7 @@ import { Graph } from './Graph.tsx';
 import { loadFilter, normalize, prune, same, saveFilter } from './filter.ts';
 import type { GraphFilter } from './filter.ts';
 import { Sidebar } from './Sidebar.tsx';
-import type { DiffSpec, FileTab, Overlay, PullRequests, RepoInfo, Snapshot } from './types.ts';
+import type { DiffSpec, FileTab, Overlay, PullRequests, RepoInfo, Snapshot, Workspaces } from './types.ts';
 import { PrView } from './PrView.tsx';
 import { CiIcon } from './CiIcon.tsx';
 import { checksSummary, ciLabel, createPullRequest, prForRef } from './pulls.ts';
@@ -35,6 +35,10 @@ const PAGE = 3000;
 const REMOTE_OPS = new Set(['push', 'fetch', 'fetchRemote', 'pull']);
 /** Rows requested for the first paint of a repository with no cache. */
 const FIRST_PAGE = 400;
+/** How often workspaces are read while they are shown, and how soon after
+ *  the last read a reload may read them again. */
+const WORKSPACE_POLL = 10_000;
+const WORKSPACE_GAP = 2_000;
 
 /** App-level services shared by every tab. */
 export interface Shell {
@@ -266,14 +270,93 @@ export function RepoView({
     if (active && snap && !snap.partial) void loadPrs();
   }, [active, snap, loadPrs]);
 
+  // Every worktree's state and agent record. Read apart from the snapshot
+  // (never slowing a load), only while something shows it: a slow poll
+  // while the workspace list or a workspace's panel is open and this tab is
+  // visible, plus a read after each complete snapshot (an operation, a
+  // change on disk), at most every two seconds. Agents rewriting their
+  // records never cause a reload: the file watcher ignores those files.
+  const [workspaces, setWorkspaces] = useState<Workspaces | null>(null);
+  const wsText = useRef('');
+  const wsLoading = useRef<Promise<void> | null>(null);
+  const wsAgain = useRef(false);
+  const wsAt = useRef(0);
+  const loadWorkspaces = useCallback((force = false): Promise<void> => {
+    if (!infoRef.current) return Promise.resolve();
+    if (wsLoading.current) {
+      if (force) wsAgain.current = true;
+      return wsLoading.current;
+    }
+    if (!force && Date.now() - wsAt.current < WORKSPACE_GAP) return Promise.resolve();
+    wsLoading.current = (async () => {
+      try {
+        do {
+          wsAgain.current = false;
+          wsAt.current = Date.now();
+          try {
+            const next = await core<Workspaces>('workspaces', { root: rootRef.current });
+            // Unchanged answers leave the view alone (no re-render every poll).
+            const text = JSON.stringify(next);
+            if (text !== wsText.current) {
+              wsText.current = text;
+              setWorkspaces(next);
+            }
+          } catch {
+            /* keep what is shown */
+          }
+        } while (wsAgain.current);
+      } finally {
+        wsLoading.current = null;
+      }
+    })();
+    return wsLoading.current;
+  }, []);
+  const [wsWatchers, setWsWatchers] = useState(0);
+  const watchWorkspaces = useCallback(() => {
+    setWsWatchers((n) => n + 1);
+    let done = false;
+    return () => {
+      if (!done) setWsWatchers((n) => n - 1);
+      done = true;
+    };
+  }, []);
+  const wsWatched = wsWatchers > 0;
+  useEffect(() => {
+    if (!active || !wsWatched) return;
+    let stop = false;
+    let timer = 0;
+    const tick = async () => {
+      if (stop) return;
+      if (document.visibilityState !== 'hidden') await loadWorkspaces(true);
+      if (!stop) timer = window.setTimeout(() => void tick(), WORKSPACE_POLL);
+    };
+    void tick();
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+    };
+  }, [active, wsWatched, loadWorkspaces]);
+  useEffect(() => {
+    if (active && wsWatched && snap && !snap.partial) void loadWorkspaces();
+  }, [active, wsWatched, snap, loadWorkspaces]);
+
   const op = useCallback(
-    async (name: string, params: Record<string, unknown> = {}, opts: { quiet?: boolean } = {}): Promise<OpResult> => {
+    async (
+      name: string,
+      params: Record<string, unknown> = {},
+      opts: { quiet?: boolean; root?: string } = {},
+    ): Promise<OpResult> => {
       setBusy((n) => n + 1);
       try {
-        const res = await core<{ message: string | null; recorded?: boolean }>('op', { root: rootRef.current, op: name, params });
+        const res = await core<{ message: string | null; recorded?: boolean } & Record<string, unknown>>('op', {
+          root: opts.root ?? rootRef.current,
+          op: name,
+          params,
+        });
         if (res.message) toast(res.message);
         if (REMOTE_OPS.has(name) && prsRef.current?.repo) void loadPrs(true);
-        return { ok: true, recorded: !!res.recorded };
+        const { message: _message, recorded, ...data } = res;
+        return { ok: true, recorded: !!recorded, data };
       } catch (e) {
         const error = (e as Error).message;
         if (!opts.quiet) toast(error, 'error');
@@ -378,10 +461,16 @@ export function RepoView({
         filter,
         setFilter,
         toast,
+        workspaces,
+        loadWorkspaces,
+        watchWorkspaces,
         openRepo: shell.openRepo,
         copy,
       },
     [
+      workspaces,
+      loadWorkspaces,
+      watchWorkspaces,
       snap,
       busy,
       selected,

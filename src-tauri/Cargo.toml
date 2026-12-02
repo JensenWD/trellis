@@ -3,6 +3,12 @@ name = "trellis"
 version = "0.1.0"
 edition = "2021"
 
+# The desktop app. Its binary is `trellis-app`: `trellis` is the
+# command-line tool for agents (../cli).
+[[bin]]
+name = "trellis-app"
+path = "src/main.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

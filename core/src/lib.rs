@@ -14,6 +14,8 @@ pub mod ignore;
 pub mod ops;
 pub mod patch;
 pub mod read;
+pub mod session;
+pub mod workspaces;
 
 use serde_json::{json, Value};
 use std::path::Path;
@@ -83,6 +85,18 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             to_value(github::create(Path::new(&repo.root), args)?)
         }
         "openUrl" => github::open_url(text(args, "url")?).map(|_| Value::Null),
+        // Agent workspaces: every worktree with its state and agent record.
+        // Read separately from the snapshot, so it never slows a load.
+        "workspaces" => to_value(workspaces::list(Path::new(text(args, "root")?))?),
+        "workspaceReview" => {
+            let repo = read::resolve(Path::new(text(args, "root")?))?;
+            to_value(workspaces::review(&repo, text(args, "path")?)?)
+        }
+        // What discarding a workspace would lose, counted now.
+        "workspaceLoss" => {
+            let repo = read::resolve(Path::new(text(args, "root")?))?;
+            to_value(workspaces::loss(&repo, text(args, "path")?)?)
+        }
         "commitInfo" => to_value(read::commit_info(Path::new(text(args, "root")?))),
         "blame" => to_value(read::blame(Path::new(text(args, "root")?), text(args, "path")?, opt(args, "rev"))?),
         "conflict" => {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "src-tauri", "devserver"]
+members = ["core", "src-tauri", "devserver", "cli"]
 
 [profile.release]
 opt-level = 3

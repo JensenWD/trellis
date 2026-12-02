@@ -123,11 +123,86 @@ export interface CommitDetail {
 }
 
 export interface DiffSpec {
-  kind: 'commit' | 'staged' | 'unstaged' | 'untracked';
+  /** `base`: the working tree against commit `sha` (a workspace's changes). */
+  kind: 'commit' | 'staged' | 'unstaged' | 'untracked' | 'base';
   path: string;
   orig?: string | null;
   sha?: string;
   parent?: string | null;
+  /** Another worktree to read the diff in. Such diffs are read-only. */
+  root?: string;
+  /** Shown in place of the usual source label. */
+  label?: string;
+}
+
+/** Trellis's verdict on an agent, from its process and recent activity. */
+export type Liveness = 'live' | 'idle' | 'stale' | 'done' | 'failed' | 'unknown';
+
+/** A worktree's agent session record, as Trellis understood it. */
+export interface Agent {
+  name: string | null;
+  session: string | null;
+  task: string | null;
+  started: number | null;
+  pid: number | null;
+  /** What the record says. */
+  status: 'working' | 'waiting' | 'done' | 'failed' | null;
+  /** When the record was last written. */
+  written: number | null;
+  liveness: Liveness;
+  reason: string;
+  problems: string[];
+  unreadable: boolean;
+}
+
+/** What is going on in one worktree. Null counts are unknown. */
+export interface WorkspaceState {
+  path: string;
+  branch: string | null;
+  head: string | null;
+  /** Not read yet. */
+  pending: boolean;
+  error: string | null;
+  changed: number | null;
+  conflicted: number | null;
+  opState: OpState | null;
+  /** What ahead and behind count against. */
+  base: string | null;
+  ahead: number | null;
+  behind: number | null;
+  lastActivity: number | null;
+  agent: Agent | null;
+}
+
+export interface Workspaces {
+  defaultBranch: string | null;
+  list: WorkspaceState[];
+}
+
+/** What discarding a workspace would lose, counted just now. */
+export interface WorkspaceLoss {
+  path: string;
+  branch: string | null;
+  main: boolean;
+  locked: boolean;
+  changed: number;
+  untracked: number;
+  /** Commits on no other branch, remote branch or tag. */
+  unmerged: number;
+  agent: Agent | null;
+}
+
+/** Everything a workspace changed since it left its base. */
+export interface WorkspaceReview {
+  path: string;
+  branch: string | null;
+  head: string | null;
+  base: string | null;
+  /** The commit files are compared with. */
+  from: string;
+  commits: { sha: string; author: string; date: number; subject: string }[];
+  moreCommits: boolean;
+  files: { status: string; path: string; orig: string | null; uncommitted: boolean; untracked: boolean }[];
 }
 
 export interface ConflictSide {

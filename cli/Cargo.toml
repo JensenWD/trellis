@@ -1,0 +1,13 @@
+[package]
+name = "trellis-cli"
+version = "0.1.0"
+edition = "2021"
+description = "trellis: repository state and agent session records, as JSON, for agents and hook scripts"
+
+[[bin]]
+name = "trellis"
+path = "src/main.rs"
+
+[dependencies]
+trellis-core = { path = "../core" }
+serde_json = "1"

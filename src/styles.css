@@ -1660,6 +1660,8 @@ td.del .wd {
 .dialog-message {
   color: var(--dim);
   overflow-wrap: anywhere;
+  /* Paragraphs of a message are separated by blank lines. */
+  white-space: pre-line;
 }
 
 .field {
@@ -2523,4 +2525,249 @@ button.blame-tag:hover {
     border-top: 1px solid var(--border);
     overflow: visible;
   }
+}
+
+/* ---- agent workspaces ---- */
+
+.ws-item {
+  align-items: flex-start;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  contain-intrinsic-size: auto 46px;
+}
+
+.ws-item > svg:first-child,
+.ws-item > .ws-dot {
+  margin-top: 4px;
+}
+
+.ws-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ws-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ws-meta {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--dim);
+}
+
+.ws-sub {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-meta .chip {
+  flex: none;
+  padding: 0 5px;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.chip.ws-changed {
+  gap: 3px;
+}
+
+.ws-age {
+  flex: none;
+  min-width: 20px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.side-pr.ws-pr {
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--dim);
+}
+
+.ws-dot {
+  flex: none;
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin: 0 2px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+
+.ws-dot.ws-live {
+  background: var(--accent);
+  animation: ws-pulse 2s ease-out infinite;
+}
+
+.ws-dot.ws-idle {
+  background: var(--warn);
+}
+
+.ws-dot.ws-stale {
+  background: transparent;
+  border: 2px solid var(--danger);
+}
+
+.ws-dot.ws-done {
+  background: var(--dim);
+}
+
+.ws-dot.ws-failed {
+  background: var(--danger);
+}
+
+.ws-dot.ws-unknown {
+  background: transparent;
+  border: 2px dashed var(--dim);
+}
+
+@keyframes ws-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(94, 234, 212, 0.55);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 5px rgba(94, 234, 212, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ws-dot.ws-live {
+    animation: none;
+  }
+}
+
+.chip.ws-pill {
+  gap: 6px;
+  color: var(--text);
+}
+
+.chip.ws-pill .ws-dot {
+  width: 8px;
+  height: 8px;
+  margin: 0;
+}
+
+.ws-heading {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 0 16px 12px;
+}
+
+.ws-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: left;
+}
+
+.ws-path span {
+  overflow-wrap: anywhere;
+}
+
+.ws-path:hover {
+  color: var(--text);
+}
+
+.ws-actions .btn svg {
+  flex: none;
+}
+
+.ws-reason {
+  margin: 0;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.ws-reason-stale,
+.ws-reason-failed {
+  color: var(--danger);
+}
+
+.ws-reason-idle {
+  color: var(--warn);
+}
+
+.ws-agent .meta {
+  border-top: none;
+  padding-top: 0;
+}
+
+.ws-session {
+  margin: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.ws-problems {
+  padding: 0 16px 10px;
+  color: var(--warn);
+  font-size: 12px;
+}
+
+.ws-op {
+  color: var(--warn);
+}
+
+.ws-commits .file-list {
+  max-height: 170px;
+}
+
+.ws-commit-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-uncommitted {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.ws-ready p {
+  margin: 0;
+}
+
+.ws-path-box {
+  display: block;
+  margin: 10px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.ws-ready-actions {
+  display: flex;
+  gap: 6px;
 }

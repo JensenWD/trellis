@@ -260,9 +260,13 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
     () => (parsed && !plain ? decorate(parsed, hl, language) : new Map<string, string>()),
     [parsed, plain, hl, language],
   );
-  const file = snap.files.find((f) => f.path === spec.path);
-  const wip = spec.kind === 'staged' || spec.kind === 'unstaged';
+  // A diff read in another worktree (a workspace's) is only ever looked
+  // at: this window's files and operations belong to its own worktree.
+  const foreign = !!spec.root;
+  const file = foreign ? undefined : snap.files.find((f) => f.path === spec.path);
+  const wip = !foreign && (spec.kind === 'staged' || spec.kind === 'unstaged');
   const stillThere =
+    foreign ||
     spec.kind === 'commit' ||
     (file && (spec.kind === 'staged' ? file.x !== '.' : file.y !== '.' || file.conflicted));
   // Untracked, renamed and conflicted files are staged as a whole.
@@ -511,7 +515,16 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
   };
 
   const source =
-    spec.kind === 'commit' ? shortSha(spec.sha ?? '') : spec.kind === 'staged' ? 'Staged' : 'Unstaged';
+    spec.label ??
+    (spec.kind === 'commit'
+      ? shortSha(spec.sha ?? '')
+      : spec.kind === 'staged'
+        ? 'Staged'
+        : spec.kind === 'untracked'
+          ? 'Untracked'
+          : spec.kind === 'base'
+            ? `Since ${shortSha(spec.sha ?? '')}`
+            : 'Unstaged');
   const n = selected.size;
   const staged = spec.kind === 'staged';
 

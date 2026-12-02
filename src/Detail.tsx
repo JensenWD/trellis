@@ -24,6 +24,8 @@ import { Avatar, avatarsEnabled } from './Avatar.tsx';
 import type { CommitDetail, CommitInfo, FileStatus } from './types.ts';
 import { FilePath, StatusBadge, formatDate, shortSha, useApp } from './ui.tsx';
 import type { Ctx, MenuItem } from './ui.tsx';
+import { WorkspacePanel } from './WorkspacePanel.tsx';
+import { wsPath } from './workspaces.ts';
 
 function WipFile({
   file,
@@ -652,6 +654,8 @@ function CommitPanel({ sha }: { sha: string }) {
 
 export function Detail() {
   const { selected, snap } = useApp();
+  const workspace = wsPath(selected);
+  if (workspace) return <WorkspacePanel key={workspace} path={workspace} />;
   if (selected === 'WIP' && snap.files.length > 0) return <WipPanel />;
   if (selected && selected !== 'WIP') return <CommitPanel sha={selected} />;
   if (snap.files.length > 0) return <WipPanel />;

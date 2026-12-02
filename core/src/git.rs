@@ -191,6 +191,12 @@ pub fn read(cwd: &Path, args: &[&str]) -> Result<String, String> {
     check(args, run(cwd, args, false, READ_TIMEOUT)?)
 }
 
+/// Read-only git call with its own timeout, for background reads that must
+/// give up sooner than [`READ_TIMEOUT`].
+pub fn read_within(cwd: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
+    check(args, run(cwd, args, false, timeout_secs)?)
+}
+
 /// Read-only call that yields `None` on failure (missing ref, unborn HEAD, ...).
 pub fn try_read(cwd: &Path, args: &[&str]) -> Option<String> {
     read(cwd, args).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())

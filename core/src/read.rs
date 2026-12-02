@@ -248,7 +248,7 @@ pub struct CommitDetail {
     pub files: Vec<ChangedFile>,
 }
 
-fn canonical(p: &str) -> String {
+pub(crate) fn canonical(p: &str) -> String {
     std::fs::canonicalize(p)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| p.to_string())
@@ -461,11 +461,14 @@ pub fn refs(root: &Path, remotes: &[String], track: bool) -> Result<Vec<RefInfo>
     Ok(result)
 }
 
+pub const STATUS_ARGS: [&str; 5] = ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"];
+
 pub fn status(root: &Path) -> Result<Status, String> {
-    let out = git::read(
-        root,
-        &["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"],
-    )?;
+    Ok(parse_status(&git::read(root, &STATUS_ARGS)?))
+}
+
+/// Parses `git status` run with [`STATUS_ARGS`].
+pub fn parse_status(out: &str) -> Status {
     let mut st = Status::default();
     let mut parts = out.split('\0');
     while let Some(entry) = parts.next() {
@@ -526,7 +529,7 @@ pub fn status(root: &Path) -> Result<Status, String> {
             _ => {}
         }
     }
-    Ok(st)
+    st
 }
 
 pub fn stashes(root: &Path) -> Vec<Stash> {
@@ -860,7 +863,7 @@ pub fn cached(path: &Path) -> Option<String> {
     (root == repo.root).then(|| json.to_string())
 }
 
-fn parse_name_status(out: &str) -> Vec<ChangedFile> {
+pub(crate) fn parse_name_status(out: &str) -> Vec<ChangedFile> {
     let mut files = Vec::new();
     let mut parts = out.split('\0');
     while let Some(status) = parts.next() {
@@ -958,7 +961,8 @@ pub fn wip_diff(root: &Path, staged: bool, path: &str) -> Result<Vec<u8>, String
     git::read_bytes(root, &args)
 }
 
-/// Unified diff for one file. `kind` is `commit`, `staged`, `unstaged` or `untracked`.
+/// Unified diff for one file. `kind` is `commit`, `base` (the working tree
+/// against commit `sha`), `staged`, `unstaged` or `untracked`.
 pub fn diff(
     root: &Path,
     kind: &str,
@@ -997,6 +1001,14 @@ pub fn diff(
                     args.push(sha);
                 }
             }
+        }
+        // The working tree (committed and uncommitted changes together)
+        // against a commit: a workspace's changes since its base.
+        "base" => {
+            let sha = ops::safe(sha.ok_or("Missing base commit")?)?;
+            args.push("diff");
+            args.extend(base);
+            args.push(sha);
         }
         "staged" => {
             args.push("diff");
@@ -1277,4 +1289,87 @@ pub fn commit_info(root: &Path) -> CommitInfo {
         email: git::try_read(root, &["config", "user.email"]),
         template,
     }
+}
+
+// ---- for agents ------------------------------------------------------------
+
+/// One changed file, for `trellis status`: what is staged and unstaged as
+/// git's status letters (`M`, `A`, `D`, `R`, `T`…), `null` when nothing.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefFile {
+    pub path: String,
+    /// The path before a staged rename.
+    pub orig: Option<String>,
+    pub staged: Option<String>,
+    pub unstaged: Option<String>,
+    pub untracked: bool,
+    pub conflicted: bool,
+}
+
+/// A merge, rebase, cherry-pick or revert in progress, or conflicts left by
+/// something else (a stash apply).
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Operation {
+    /// `merge`, `rebase`, `cherry-pick`, `revert`, or `null`.
+    pub kind: Option<&'static str>,
+    /// Files still conflicted.
+    pub conflicted: Vec<String>,
+    /// What the two sides of each conflict are (branch names, commits).
+    pub ours: String,
+    pub theirs: String,
+}
+
+/// The state of one worktree as an agent needs it (`trellis status`): no
+/// graph, nothing for drawing.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Brief {
+    /// The worktree's top folder.
+    pub root: String,
+    /// `null` when HEAD is detached.
+    pub branch: Option<String>,
+    /// `null` before the first commit.
+    pub head: Option<String>,
+    pub upstream: Option<String>,
+    /// Commits ahead of and behind the upstream (0 without one).
+    pub ahead: u32,
+    pub behind: u32,
+    pub files: Vec<BriefFile>,
+    pub operation: Option<Operation>,
+}
+
+pub fn brief(path: &Path) -> Result<Brief, String> {
+    let repo = resolve(path)?;
+    let st = status(Path::new(&repo.root))?;
+    let state = op_state(&repo.git_dir);
+    let conflicted: Vec<String> = st.files.iter().filter(|f| f.conflicted).map(|f| f.path.clone()).collect();
+    let operation = (state.is_some() || !conflicted.is_empty()).then(|| {
+        let sides = conflict::sides(&repo, state);
+        Operation { kind: state, conflicted, ours: sides.ours, theirs: sides.theirs }
+    });
+    let letter = |l: &str, keep: bool| (keep && l != "." && l != "?").then(|| l.to_string());
+    let files = st
+        .files
+        .into_iter()
+        .map(|f| BriefFile {
+            staged: letter(&f.x, !f.conflicted),
+            unstaged: letter(&f.y, !f.conflicted),
+            path: f.path,
+            orig: f.orig,
+            untracked: f.untracked,
+            conflicted: f.conflicted,
+        })
+        .collect();
+    Ok(Brief {
+        root: repo.root,
+        branch: st.branch,
+        head: st.head,
+        upstream: st.upstream,
+        ahead: st.ahead,
+        behind: st.behind,
+        files,
+        operation,
+    })
 }

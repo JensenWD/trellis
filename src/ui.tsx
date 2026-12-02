@@ -2,7 +2,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import type { GraphFilter } from './filter.ts';
-import type { DiffSpec, FileTab, PullRequests, Snapshot } from './types.ts';
+import type { DiffSpec, FileTab, PullRequests, Snapshot, Workspaces } from './types.ts';
 
 export const LANE_COLORS = [
   '#5eead4',
@@ -54,6 +54,8 @@ export interface OpResult {
   error?: string;
   /** The action went into the undo history. */
   recorded?: boolean;
+  /** Anything else the operation handed back (a created workspace's path). */
+  data?: Record<string, unknown>;
 }
 
 /** The commit message being written. `loaded` is the previous commit's
@@ -79,7 +81,9 @@ export interface Ctx {
   selected: string | null;
   draft: Draft;
   setDraft(draft: Draft): void;
-  op(op: string, params?: Record<string, unknown>, opts?: { quiet?: boolean }): Promise<OpResult>;
+  /** Runs an operation, then reloads. `root`: run it in another worktree
+   *  of this repository (pushing a workspace's branch). */
+  op(op: string, params?: Record<string, unknown>, opts?: { quiet?: boolean; root?: string }): Promise<OpResult>;
   ask(config: AskConfig): Promise<Answers | null>;
   menu(e: MouseEvent, items: MenuItem[]): void;
   select(id: string | null, reveal?: boolean): void;
@@ -99,6 +103,12 @@ export interface Ctx {
   /** Reads them again; without `force`, at most once a minute. */
   loadPrs(force?: boolean): Promise<void>;
   openPr(number: number): void;
+  /** Every worktree's state and agent, once read (see `watchWorkspaces`). */
+  workspaces: Workspaces | null;
+  /** Reads them again; without `force`, not within two seconds of the last read. */
+  loadWorkspaces(force?: boolean): Promise<void>;
+  /** Keeps them fresh (a slow poll) until the returned function is called. */
+  watchWorkspaces(): () => void;
   openRepo(path: string): Promise<void>;
   copy(text: string, what?: string): void;
 }

@@ -57,6 +57,9 @@ fn write(repo: &Path, file: &str, body: &str) -> Result<(), String> {
 pub const PAGE_V1: &str = "<!doctype html>\n<p>Hello <img src=x onerror=window.__xss=1> &lt;world&gt;</p>\n<p>footer</p>\n";
 pub const PAGE_V2: &str = "<!doctype html>\n<p>Goodbye <img src=x onerror=window.__xss=2> &lt;there&gt;</p>\n<p>footer</p>\n";
 
+/// A process id no system hands out (above Linux's and macOS's limits).
+pub const STALE_PID: u32 = 4_194_305;
+
 /// Creates the fixture inside `dir` (which must be empty or missing) and
 /// returns the path of the main working repository.
 pub fn build(dir: &Path) -> Result<PathBuf, String> {
@@ -98,6 +101,16 @@ pub fn build(dir: &Path) -> Result<PathBuf, String> {
     b.git(&work, &["worktree", "add", "-q", hotfix.to_str().unwrap(), "hotfix"])?;
     b.identity(&hotfix, "Ada Fixture")?;
     b.commit(&hotfix, "HOTFIX.md", "urgent fix\n", "Fix crash on startup")?;
+    // An agent worked there and crashed: its session record still says
+    // "working", but its process (an id no system hands out) is gone.
+    write(
+        &work,
+        ".git/worktrees/work-hotfix/trellis-agent.json",
+        &format!(
+            r#"{{"version":1,"agent":"claude-code","session":"fixture-session-1","task":"Fix the crash on startup","started":{},"pid":{STALE_PID},"status":"working"}}"#,
+            b.clock
+        ),
+    )?;
 
     // A teammate pushes to main, so the local branch ends up behind.
     b.git(&dir, &["clone", "-q", origin.to_str().unwrap(), "other"])?;

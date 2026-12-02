@@ -1,0 +1,311 @@
+// Agent workspaces: worktrees an agent works in, with what Trellis knows
+// about each, and the actions to start, review, land or discard one.
+import { createElement } from 'react';
+import { core } from './api.ts';
+import { reveal } from './actions.ts';
+import { createPullRequest, prForRef } from './pulls.ts';
+import type { PullRequest, RefInfo, WorkspaceLoss, WorkspaceState, Worktree } from './types.ts';
+import type { Ctx, MenuItem } from './ui.tsx';
+import { baseName } from './ui.tsx';
+
+/** Selection key of a workspace (the detail panel shows it). */
+export const wsKey = (path: string) => `ws:${path}`;
+export const wsPath = (selected: string | null) => (selected?.startsWith('ws:') ? selected.slice(3) : null);
+
+/** Errors the core starts with when discarding needs another yes. */
+const AGENT_RUNNING = 'An agent is still running in this workspace: ';
+const MORE_TO_LOSE = 'The workspace changed since you confirmed: ';
+
+export const LIVENESS_LABEL: Record<string, string> = {
+  live: 'Working',
+  idle: 'Idle',
+  stale: 'Stale',
+  done: 'Done',
+  failed: 'Failed',
+  unknown: 'Unknown',
+};
+
+export const STATUS_LABEL: Record<string, string> = {
+  working: 'working',
+  waiting: 'waiting for input',
+  done: 'done',
+  failed: 'failed',
+};
+
+const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+
+/** Compact age: `now`, `5m`, `3h`, `2d`. */
+export function age(seconds: number | null | undefined): string {
+  if (!seconds) return '';
+  const d = Math.max(0, Date.now() / 1000 - seconds);
+  if (d < 60) return 'now';
+  if (d < 3600) return `${Math.floor(d / 60)}m`;
+  if (d < 86400) return `${Math.floor(d / 3600)}h`;
+  return `${Math.floor(d / 86400)}d`;
+}
+
+/** Age in words: `just now`, `5 minutes ago`. */
+export function ago(seconds: number | null | undefined): string {
+  if (!seconds) return 'unknown';
+  const d = Math.max(0, Date.now() / 1000 - seconds);
+  if (d < 60) return 'just now';
+  if (d < 3600) return `${plural(Math.floor(d / 60), 'minute')} ago`;
+  if (d < 86400) return `${plural(Math.floor(d / 3600), 'hour')} ago`;
+  return `${plural(Math.floor(d / 86400), 'day')} ago`;
+}
+
+export function stateOf(ctx: Ctx, path: string): WorkspaceState | undefined {
+  return ctx.workspaces?.list.find((w) => w.path === path);
+}
+
+/** The local branch checked out in a workspace. */
+export function branchRef(ctx: Ctx, ws: { branch: string | null }): RefInfo | undefined {
+  return ws.branch ? ctx.snap.refs.find((r) => r.kind === 'head' && r.short === ws.branch) : undefined;
+}
+
+export function workspacePr(ctx: Ctx, ws: { branch: string | null }): PullRequest | undefined {
+  return prForRef(ctx, branchRef(ctx, ws));
+}
+
+/** Creates a worktree on a new branch for an agent, then shows its path. */
+export async function newWorkspace(ctx: Ctx) {
+  const { snap } = ctx;
+  const heads = snap.refs.filter((r) => r.kind === 'head');
+  const remotes = snap.refs.filter((r) => r.kind === 'remote');
+  const fallback = ctx.workspaces?.defaultBranch ?? snap.branch;
+  const start = heads.some((r) => r.short === fallback) || remotes.some((r) => r.short === fallback) ? fallback! : 'HEAD';
+  const main = snap.worktrees.find((w) => w.main);
+  const a = await ctx.ask({
+    title: 'New agent workspace',
+    message: 'A new worktree on a new branch, for an agent to work in. Trellis gives you its folder; it does not start the agent.',
+    fields: [
+      { name: 'branch', label: 'New branch', placeholder: 'agent/short-task-name' },
+      {
+        name: 'start',
+        label: 'Start from',
+        type: 'select',
+        value: start,
+        options: [
+          { value: 'HEAD', label: `HEAD (${snap.branch ?? `detached ${snap.head?.slice(0, 7) ?? ''}`})` },
+          ...heads.map((r) => ({ value: r.short, label: r.short })),
+          ...remotes.map((r) => ({ value: r.short, label: r.short })),
+        ],
+      },
+      {
+        name: 'path',
+        label: 'Folder',
+        optional: true,
+        placeholder: main ? `Beside ${baseName(main.path)}: ${baseName(main.path)}-<branch>` : 'Beside the repository',
+      },
+    ],
+    confirmLabel: 'Create workspace',
+  });
+  if (!a) return;
+  const res = await ctx.op('workspaceCreate', {
+    branch: String(a.branch).trim(),
+    startPoint: a.start === 'HEAD' ? undefined : a.start,
+    path: String(a.path).trim() || undefined,
+  });
+  const path = typeof res.data?.path === 'string' ? res.data.path : null;
+  if (!res.ok || !path) return;
+  ctx.select(wsKey(path));
+  void ctx.loadWorkspaces(true);
+  await ctx.ask({
+    title: 'Workspace ready',
+    message: createElement(
+      'div',
+      { className: 'ws-ready' },
+      createElement('p', null, `Start your agent in this folder (branch ${String(a.branch).trim()}):`),
+      createElement('code', { className: 'ws-path-box', 'data-ws-path': path }, path),
+      createElement(
+        'div',
+        { className: 'ws-ready-actions' },
+        createElement('button', { type: 'button', className: 'btn small', onClick: () => ctx.copy(path, 'Path') }, 'Copy path'),
+        createElement(
+          'button',
+          { type: 'button', className: 'btn small', onClick: () => ctx.copy(`cd ${shellQuote(path)}`, 'Command') },
+          'Copy cd command',
+        ),
+      ),
+    ),
+    confirmLabel: 'Done',
+  });
+}
+
+/** Single-quotes a path for a POSIX shell. */
+export const shellQuote = (s: string) => (/^[\w./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
+
+/** Merges a workspace's branch into the checked-out branch, through the
+ *  ordinary (undoable) merge. */
+export async function mergeWorkspace(ctx: Ctx, wt: Worktree) {
+  const current = ctx.snap.branch;
+  const ws = stateOf(ctx, wt.path);
+  if (!current) {
+    ctx.toast('Check out the branch to merge into first', 'error');
+    return;
+  }
+  const what = wt.branch ?? wt.head?.slice(0, 7);
+  if (!what) return;
+  const notes: string[] = [];
+  if (ws?.changed) notes.push(`Its ${plural(ws.changed, 'uncommitted file')} ${ws.changed === 1 ? 'is' : 'are'} not included: only commits are merged.`);
+  if (ws?.agent && (ws.agent.liveness === 'live' || ws.agent.liveness === 'idle'))
+    notes.push('The agent is still there; anything it commits later is not included.');
+  const ok = await ctx.ask({
+    title: `Merge ${what} into ${current}?`,
+    message: [`Merges the workspace's commits into ${current}. You can undo this.`, ...notes].join('\n\n'),
+    confirmLabel: 'Merge',
+  });
+  if (!ok) return;
+  // The full ref name, so a tag with the branch's name is never taken instead.
+  await ctx.op('merge', { ref: wt.branch ? `refs/heads/${wt.branch}` : wt.head });
+}
+
+/** Pushes a workspace's branch from the workspace itself; returns the remote. */
+async function pushWorkspace(ctx: Ctx, wt: Worktree): Promise<string | null> {
+  const { remotes } = ctx.snap;
+  if (!remotes.length) {
+    ctx.toast('This repository has no remotes', 'error');
+    return null;
+  }
+  const ref = branchRef(ctx, wt);
+  const tracked = ref?.upstream && remotes.filter((r) => ref.upstream!.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
+  let remote = tracked || (remotes.includes('origin') ? 'origin' : remotes[0]);
+  if (!tracked && remotes.length > 1) {
+    const a = await ctx.ask({
+      title: `Publish ${wt.branch}`,
+      fields: [{ name: 'remote', label: 'Remote', type: 'select', value: remote, options: remotes.map((r) => ({ value: r, label: r })) }],
+      confirmLabel: 'Push',
+    });
+    if (!a) return null;
+    remote = String(a.remote);
+  }
+  const res = await ctx.op('push', { remote }, { root: wt.path });
+  return res.ok ? remote : null;
+}
+
+/** Shows the workspace branch's pull request, or opens one (pushing first). */
+export async function workspacePullRequest(ctx: Ctx, wt: Worktree) {
+  const ref = branchRef(ctx, wt);
+  if (!ref) {
+    ctx.toast('The workspace has no branch to open a pull request for', 'error');
+    return;
+  }
+  const pr = prForRef(ctx, ref);
+  if (pr) ctx.openPr(pr.number);
+  else await createPullRequest(ctx, ref, () => pushWorkspace(ctx, wt));
+}
+
+/** Removes a workspace, optionally with its branch. Says exactly what is
+ *  lost first, and asks again while an agent is still running there. */
+export async function discardWorkspace(ctx: Ctx, wt: Worktree) {
+  const name = baseName(wt.path);
+  let loss: WorkspaceLoss;
+  try {
+    loss = await core<WorkspaceLoss>('workspaceLoss', { root: ctx.snap.repo.root, path: wt.path });
+  } catch (e) {
+    ctx.toast((e as Error).message, 'error');
+    return;
+  }
+  if (loss.main || wt.current) {
+    ctx.toast(loss.main ? 'The main worktree cannot be discarded' : 'This workspace is open here. Open the repository from another worktree to discard it.', 'error');
+    return;
+  }
+  const running = loss.agent?.liveness === 'live' || loss.agent?.liveness === 'idle';
+  const lines: string[] = [];
+  lines.push(
+    loss.changed
+      ? `Lost for good: ${plural(loss.changed, 'uncommitted file')}${loss.untracked ? ` (${loss.untracked} untracked)` : ''} in ${loss.path}, and any ignored files there. This cannot be undone.`
+      : `The folder ${loss.path} is deleted, with any ignored files in it. It has no uncommitted changes.`,
+  );
+  if (loss.branch) {
+    lines.push(
+      loss.unmerged
+        ? `The branch ${loss.branch} is kept unless you tick the box. It has ${plural(loss.unmerged, 'commit')} on no other branch: deleting it deletes ${loss.unmerged === 1 ? 'that commit' : 'those commits'} too. Undo brings the branch back.`
+        : `The branch ${loss.branch} is kept unless you tick the box. All its commits are on other branches too. Undo brings it back.`,
+    );
+  } else if (loss.unmerged) {
+    lines.push(`Lost: ${plural(loss.unmerged, 'commit')} made on its detached HEAD that no branch holds.`);
+  }
+  if (running) lines.push(`An agent is still running here (${loss.agent?.reason}) You will be asked again.`);
+  const a = await ctx.ask({
+    title: `Discard workspace ${name}?`,
+    message: lines.join('\n\n'),
+    fields: loss.branch
+      ? [
+          {
+            name: 'deleteBranch',
+            label: loss.unmerged
+              ? `Also delete branch ${loss.branch} and its ${plural(loss.unmerged, 'unmerged commit')}`
+              : `Also delete branch ${loss.branch}`,
+            type: 'checkbox',
+            value: false,
+          },
+        ]
+      : [],
+    confirmLabel: 'Discard workspace',
+    danger: true,
+  });
+  if (!a) return;
+  const deleteBranch = !!a.deleteBranch;
+  const params = {
+    path: loss.path,
+    deleteBranch,
+    expectChanged: loss.changed,
+    expectCommits: deleteBranch || !loss.branch ? loss.unmerged : 0,
+    agentRunning: false,
+  };
+  const again = async (reason: string) =>
+    ctx.ask({
+      title: `An agent is still running in ${name}`,
+      message: `${reason}\n\nDiscarding now deletes its folder while it works. Its uncommitted work is lost for good.`,
+      confirmLabel: 'Discard anyway',
+      danger: true,
+    });
+  if (running) {
+    if (!(await again(loss.agent?.reason ?? ''))) return;
+    params.agentRunning = true;
+  }
+  let res = await ctx.op('workspaceDiscard', params, { quiet: true });
+  if (!res.ok && res.error?.startsWith(AGENT_RUNNING)) {
+    if (!(await again(res.error.slice(AGENT_RUNNING.length)))) return;
+    res = await ctx.op('workspaceDiscard', { ...params, agentRunning: true }, { quiet: true });
+  }
+  if (!res.ok) {
+    const error = res.error ?? 'Could not discard the workspace';
+    ctx.toast(error.startsWith(MORE_TO_LOSE) ? `${error} Nothing was discarded; look again before discarding.` : error, 'error');
+    return;
+  }
+  if (wsPath(ctx.selected) === wt.path) ctx.select(null);
+  void ctx.loadWorkspaces(true);
+}
+
+export function workspaceItems(ctx: Ctx, wt: Worktree): MenuItem[] {
+  const ws = stateOf(ctx, wt.path);
+  const pr = workspacePr(ctx, wt);
+  const current = ctx.snap.branch;
+  const items: MenuItem[] = [
+    { label: 'Review changes', onClick: () => ctx.select(wsKey(wt.path)) },
+    { label: 'Open in a tab', disabled: wt.current || wt.prunable, onClick: () => void ctx.openRepo(wt.path) },
+    { label: 'Show in file manager', disabled: wt.prunable, onClick: () => reveal(ctx, wt.path) },
+    { label: 'Copy path', onClick: () => ctx.copy(wt.path, 'Path') },
+    { separator: true },
+    {
+      label: current ? `Merge ${wt.branch ?? 'its HEAD'} into ${current}…` : 'Merge into the current branch…',
+      disabled: wt.current || !current || !wt.head,
+      onClick: () => void mergeWorkspace(ctx, wt),
+    },
+  ];
+  if (ctx.prs?.repo && wt.branch && !wt.current) {
+    items.push(
+      pr
+        ? { label: `Show pull request #${pr.number}`, onClick: () => ctx.openPr(pr.number) }
+        : { label: 'Create pull request…', onClick: () => void workspacePullRequest(ctx, wt) },
+    );
+  }
+  if (ws?.agent?.session) items.push({ label: 'Copy session id', onClick: () => ctx.copy(ws.agent!.session!, 'Session id') });
+  items.push(
+    { separator: true },
+    { label: 'Discard workspace…', danger: true, disabled: wt.main || wt.current, onClick: () => void discardWorkspace(ctx, wt) },
+  );
+  return items;
+}

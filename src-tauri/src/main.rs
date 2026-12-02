@@ -27,8 +27,10 @@ fn initial_repo() -> Option<String> {
 }
 
 /// Files Trellis itself keeps in a git directory (each also written through
-/// a temporary copy next to it).
-const OWN_FILES: [&str; 3] = ["trellis-cache.json", "trellis-journal.json", "trellis-avatars.json"];
+/// a temporary copy next to it), and agent session records, which agents
+/// rewrite as often as they like: the workspace list reads those on a timer
+/// of its own, so they must never reload the repository.
+const OWN_FILES: [&str; 4] = ["trellis-cache.json", "trellis-journal.json", "trellis-avatars.json", "trellis-agent.json"];
 
 /// Whether a change under the watched git directory needs no reload: lock
 /// files, the object store, and the files Trellis writes itself (in the git
@@ -120,6 +122,9 @@ mod tests {
             "trellis-journal.json",
             "trellis-avatars.json.tmp",
             "worktrees/trellis-feature/trellis-avatars.json",
+            "trellis-agent.json",
+            "worktrees/agent-1/trellis-agent.json",
+            "worktrees/agent-1/trellis-agent.json.tmp",
         ] {
             assert!(noise(rel), "{rel} is noise");
         }
@@ -132,6 +137,7 @@ mod tests {
             "packed-refs",
             "worktrees/trellis-feature/HEAD",
             "worktrees/trellis-feature/index",
+            "worktrees/agent-1/trellis-agent.jsonx",
         ] {
             assert!(!noise(rel), "{rel} is a change");
         }
