@@ -361,10 +361,10 @@ export function ContextMenu({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const r = el.getBoundingClientRect();
+    // The laid-out size: the menu scales in, so its drawn box starts smaller.
     setPos({
-      left: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)),
-      top: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)),
+      left: Math.max(4, Math.min(x, window.innerWidth - el.offsetWidth - 4)),
+      top: Math.max(4, Math.min(y, window.innerHeight - el.offsetHeight - 4)),
     });
   }, [x, y]);
   useEffect(() => {
