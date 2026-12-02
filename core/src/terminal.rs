@@ -82,7 +82,7 @@ fn script(source: &str, args: &[&str]) -> Result<String, String> {
         } else if e.contains("-600") || e.contains("isn’t running") || e.contains("isn't running") {
             "Ghostty isn't running.".into()
         } else if e.contains("-1728") || e.contains("Can’t get") || e.contains("Can't get") {
-            "This Ghostty can't be scripted: Trellis needs Ghostty 1.3 or later.".into()
+            "This Ghostty can't be scripted the way Trellis asks (checked with Ghostty 1.4).".into()
         } else if e.contains("timed out") {
             "Ghostty did not answer. If macOS asked whether Trellis may control Ghostty, allow it and try again.".into()
         } else {

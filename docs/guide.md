@@ -24,7 +24,7 @@ A fast, native visual Git client. Rust core, Tauri shell, a small React UI for t
 - **Diffs** — inline or side by side (remembered), syntax highlighting chosen by file extension, and word-level highlights where a removed line is paired with an added one. The highlighter loads the first time a diff opens, so it never slows the first paint; very long lines and very large diffs are shown plain. File content is always displayed as text.
 - **Hunk and line staging** — in a working-tree diff, stage, unstage or discard one hunk at a time, or pick single lines by clicking their line numbers (shift-click or drag for a range) and act on just those. Discards ask first and can be undone; hunks discarded together undo in one step. Untracked, renamed and conflicted files are staged as a whole; new and deleted files by whole hunk.
 - **File history and blame** — right-click a file in the commit or working-tree panel. History lists every commit that changed the file, following renames, with the file's diff at the selected commit (each under the path it had then). Blame shows who last changed each line, grouped by commit, for the working copy or any commit; click a commit to select it in the graph.
-- <a id="rich-text"></a>**Rich text** — commit messages and pull request descriptions are shown with their Markdown formatting: **bold**, *italic*, ~~strikethrough~~, `code`, code blocks, lists, links and, in pull requests, headings, task lists, tables and quotes. Commit messages keep their line breaks and indentation as git shows them, and `snake_case_names` stay as written. The text is untrusted, so it is only ever built into the page as text: HTML in it shows as text (template `<!-- comments -->` are left out), links open in your browser and only for `http(s)`, and pictures are never fetched (each is a link to it).
+- <a id="rich-text"></a>**Rich text** — commit messages, pull request descriptions and comments are shown with their Markdown formatting: **bold**, *italic*, ~~strikethrough~~, `code`, code blocks, lists, links and, in pull requests, headings, task lists, tables, quotes and character references (`&lt;`). Commit messages keep their line breaks and indentation as git shows them, and `snake_case_names` stay as written. Pull request text also shows the HTML GitHub shows, which bots such as CodeRabbit write a lot of: folding `<details>`/`<summary>` sections, `<blockquote>`, `<table>`, lists, headings, `<pre>`, `<b>`, `<i>`, `<code>`, `<a href>`, `<sub>`, `<kbd>` and the like, with the Markdown inside them. A block tag counts where an HTML block begins (at the start of a line, or inside another); code is never read as HTML. The text is untrusted, so it is never handed to the page as HTML: those tags are rebuilt as the app's own elements, with no attribute but a checked link address, an alignment, `open` and a list's start; any other tag (a `<script>`, an `<iframe>`) shows as text; template `<!-- comments -->` are left out; links open in your browser and only for `http(s)`; and pictures are never fetched (each is a link to it).
 - **Commit actions** (right-click) — checkout, branch, tag, cherry-pick, revert, reset soft/mixed/hard, merge, rebase.
 - **Agent workspaces** — the *Workspaces* section is an [attention queue](#attention-queue) of every worktree as a place an agent may be working: what needs you first (an agent waiting for your input), then finished work ready to review, failed or crashed agents, and agents at work, with a count on the section, on the repository's tab and on the dock icon. Each shows the agent and its task (from its [session record](#session-record)), whether it is working, waiting for you, idle, stale or finished (Trellis decides that itself), commits ahead of and behind its base, uncommitted files, a merge or rebase in progress there, the last activity and its pull request with checks. Click one to review everything it changed since its base, committed or not, with the usual diff view; merge it into the current branch (undoable), open or create its pull request, open it in a tab (double-click) or discard it. **+** makes a new workspace for an agent. See [Agent workspaces](#agent-workspaces).
 - **In-progress merges / rebases** — a banner with Continue and Abort; conflicted files are marked in the file list.
@@ -81,8 +81,10 @@ needs from you (in git's order within a group):
 4. **Working**: at work, idle included.
 5. **Finished** (nothing to review, or reviewed) and **No agent**.
 
-The first two are counted on the *Workspaces* section's header (open or not), on each tab, and on
-the **dock icon's badge**, for every open repository. When a workspace moves into one of them, a
+Each tab and the *Workspaces* section's header (open or not) show a badge for each of the first two
+groups and for *Working*, with its count: amber for waiting for you, teal for ready to review, green
+for agents at work. The first two are also counted on the **dock icon's badge**, for every open
+repository. When a workspace moves into one of them, a
 notification says so if the window has focus; if it doesn't, the dock icon bounces once. The app
 reads the queue for all open tabs every 10 seconds (and when the window regains focus) on a thread
 of its own, so the badge stays current while the window is hidden. That reading is cheap: a
@@ -93,6 +95,22 @@ however many tabs show it. Only agents that finished and weren't reviewed have t
 changes or a minute has passed. (Without a process id
 to check, that reading counts only git's own files as recent activity, so such an agent may show as
 stale there a little sooner than in the list.)
+
+**Inactive for weeks.** A workspace with no changes for 14 days (no commit, no change to its
+index or HEAD, no edited file) shows its age with an amber clock in the list, and the panel says
+how long; so does a pull request that GitHub hasn't seen updated for 14 days, in the *Pull
+requests* section and over the graph. The main worktree (the repository itself) and a workspace
+whose agent is still there are never marked. ("Stale" is kept for a crashed agent.)
+
+**Open in Ghostty.** A workspace's terminal button (on its row when you hover it, and always while
+its agent waits for you), its right-click menu, its panel and the *waiting for you* banner bring its
+[Ghostty](https://ghostty.org) tab forward: the tab whose foreground process is the agent's (or a
+launcher above it, such as `codex`'s), else a tab whose folder is in the workspace (not in a
+worktree nested in it), an agent's tab before a plain shell; with none, a new Ghostty tab opens in
+the workspace's folder. It goes through Ghostty's scripting (macOS, checked with Ghostty 1.4): the
+first time, macOS asks whether Trellis may control Ghostty (*System Settings → Privacy & Security →
+Automation*). Other terminals are not supported: Ghostty is the one that says which process runs
+in each tab.
 
 **Review.** Click a workspace: the right panel shows the agent, its state, the commits it made since
 it left its base, and every file that differs between that point and its working tree, committed or

@@ -150,14 +150,20 @@ fn run_agent(args: &[String], cwd: &Path) -> Result<ExitStatus, Failure> {
     // Signed in before anything runs, so a worktree, a name or a task that
     // can't be used is said first. Its process is this one, which lasts
     // exactly as long as the command.
+    // A record already there (another session's) comes back if nothing runs.
+    let record = session::record_path(cwd).map_err(Failure::Error)?;
+    let previous = std::fs::read(&record).ok();
     let start = session::Start { agent: &name, task: &task, session: None, pid: Some(std::process::id() as u64) };
     let started = session::start(cwd, &start).map_err(Failure::Error)?;
     let id = started["record"]["session"].as_str().unwrap_or_default().to_string();
     let mut child = match Command::new(program).args(&command[1..]).spawn() {
         Ok(child) => child,
         Err(e) => {
-            // Nothing ran: no session to show.
-            let _ = session::clear(cwd);
+            // Nothing ran: no session of its own to show.
+            let _ = match &previous {
+                Some(bytes) => std::fs::write(&record, bytes).map(drop),
+                None => session::clear(cwd).map(drop).map_err(std::io::Error::other),
+            };
             return Err(Failure::Error(format!("Could not run {program}: {e}")));
         }
     };

@@ -12,10 +12,13 @@ one needs you, which one finished and left work to review, and which one crashed
 
 - **Agent workspaces, as an attention queue.** Each worktree is a workspace an agent can work in.
   Trellis groups them by what they need: *Needs you* (waiting for your answer or a permission),
-  *Ready to review*, *Failed or stale*, *Working*. The counts show on the dock icon and on each tab.
+  *Ready to review*, *Failed or stale*, *Working*. The counts show on the dock icon and on each tab;
+  a workspace or pull request that hasn't moved for two weeks is marked.
 - **One-click agent connection.** Trellis adds hooks to Claude Code, Codex, Gemini CLI or Copilot
   CLI so every session signs in to the worktree it works in, with its task and status. Any other
   agent can run under `trellis run`, or write a small JSON file itself. Nothing leaves your machine.
+- **Jump to the agent's terminal.** One click brings forward the Ghostty tab a workspace's agent
+  runs in (or opens one there).
 - **Review, then land.** See everything an agent changed since it branched off, committed or not.
   Then merge it (undoable), open a pull request, or discard the worktree; Trellis tells you exactly
   what discarding would lose.
@@ -29,6 +32,7 @@ one needs you, which one finished and left work to review, and which one crashed
 - Undo and redo for commits, merges, rebases, resets, branch changes and discards
 - Pull requests and CI checks through `gh`, with the conversation and review threads
 - Diffs with syntax highlighting, file history and blame, commit and PR text as rich text
+  (CodeRabbit's HTML comments included)
 - Tabs for several repositories, resizable panes, stashes, remotes and tags
 
 ## Build and run
