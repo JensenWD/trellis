@@ -727,6 +727,8 @@ export function Graph({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') jump(e.shiftKey ? -1 : 1);
                 if (e.key === 'Escape') {
+                  // The search's own: a diff or file open over the graph stays.
+                  e.stopPropagation();
                   if (query) setQuery('');
                   else e.currentTarget.blur();
                 }

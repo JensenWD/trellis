@@ -525,7 +525,11 @@ export function RepoView({
     drawn.current = ids;
     if (!selected) return;
     const exists = selected === 'WIP' ? snap.files.length > 0 : ids.has(selected) || !was.has(selected);
-    if (!exists && !snap.hasMore) setSelected(null);
+    if (!exists && !snap.hasMore) {
+      setSelected(null);
+      // Nothing left to show in the drawer.
+      setDrawer(false);
+    }
   }, [snap, selected]);
 
   const ctx = useMemo<Ctx | null>(
@@ -864,8 +868,11 @@ export function RepoView({
             )}
           </div>
           {narrow ? (
-            drawerShown && (
-              <div className="detail-drawer">
+            // Under a diff it stays mounted, as in a wide window (an open diff
+            // follows its list through the panel), but hidden.
+            drawer &&
+            overlay?.kind !== 'pr' && (
+              <div className="detail-drawer" hidden={!drawerShown}>
                 <Detail />
               </div>
             )

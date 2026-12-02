@@ -463,9 +463,14 @@ h2 {
   z-index: 8;
   display: flex;
   flex-direction: column;
-  width: min(var(--pane-detail, 384px), calc(100% - 240px));
+  /* Never over the sidebar, and some of the graph always shows. */
+  width: min(var(--pane-detail, 384px), calc(100% - var(--pane-side, 264px) - 120px));
   border-left: 1px solid var(--border);
   box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35);
+}
+
+.detail-drawer[hidden] {
+  display: none;
 }
 
 .detail-drawer > .detail {

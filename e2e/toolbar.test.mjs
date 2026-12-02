@@ -44,6 +44,17 @@ export default async function ({ page, port, work, check }) {
   await page.keyboard.press('Escape');
   check(!(await search.evaluate((el) => el === document.activeElement)), 'and again leaves it');
 
+  // Escape in the search is the search's, even with a diff open over the graph.
+  await page.locator('.detail .file-row').first().click();
+  await page.waitForSelector('.diff .diff-body');
+  await page.keyboard.press(mac ? 'Meta+f' : 'Control+f');
+  await page.keyboard.type('x');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  check((await page.locator('.diff').count()) === 1 && (await search.inputValue()) === '', 'clearing and leaving the search keeps the diff open');
+  await page.keyboard.press('Escape');
+  await page.locator('.diff').waitFor({ state: 'detached' });
+
   // The title bar: on a Mac the desktop app's tab strip is it, with the
   // window buttons inset at its left. Nothing of that in a browser.
   const html = () => page.evaluate(() => document.documentElement.classList.contains('titlebar-overlay'));

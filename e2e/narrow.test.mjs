@@ -63,8 +63,11 @@ export default async function ({ page, port, work, check }) {
   // A file's diff hides the drawer; closing the diff brings it back.
   await drawer.locator('.file-row').first().click();
   await page.waitForSelector('.diff .diff-body');
-  check((await drawer.count()) === 0, 'the diff takes the room');
-  await page.click('button[aria-label="Close diff"]');
+  check((await drawer.count()) === 1 && !(await drawer.isVisible()), 'the diff takes the room (the panel stays, hidden)');
+  await page.keyboard.press('Escape');
   await drawer.locator('h2:text-is("Validate login input")').waitFor();
-  check(true, 'and gives it back');
+  check(await page.locator('.diff').count() === 0, 'Escape closes the diff first, and the drawer is back');
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({ state: 'detached' });
+  check(true, 'then the drawer');
 }
