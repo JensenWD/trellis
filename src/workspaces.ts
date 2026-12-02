@@ -101,6 +101,31 @@ export function age(seconds: number | null | undefined): string {
   return `${Math.floor(d / 86400)}d`;
 }
 
+/** Days without any movement after which a worktree or a pull request is stale. */
+export const STALE_DAYS = 14;
+
+/** Whole days since `seconds`, when that makes it stale; null otherwise. */
+export function staleDays(seconds: number | null | undefined): number | null {
+  if (!seconds) return null;
+  const days = Math.floor((Date.now() / 1000 - seconds) / 86400);
+  return days >= STALE_DAYS ? days : null;
+}
+
+/** A pull request's `updatedAt` (ISO 8601) as `staleDays` reads it. */
+export const prStaleDays = (updatedAt: string | null | undefined) => {
+  const t = updatedAt ? Date.parse(updatedAt) : NaN;
+  return Number.isFinite(t) ? staleDays(t / 1000) : null;
+};
+
+/** How long, in words, for a tooltip: `No changes for 23 days`. ("Stale" is
+ *  taken: it is what a crashed agent is called.) */
+export const staleTip = (days: number, what: string) => `${what} for ${plural(days, 'day')}`;
+
+/** Days a workspace has sat without changes, when that makes it stale: not
+ *  the main worktree (the repository itself), nor one an agent is at. */
+export const workspaceStale = (wt: Worktree, ws: WorkspaceState | undefined) =>
+  wt.main || agentPresent(ws?.agent) ? null : staleDays(ws?.lastActivity);
+
 /** Age in words: `just now`, `5 minutes ago`. */
 export function ago(seconds: number | null | undefined): string {
   if (!seconds) return 'unknown';
@@ -364,6 +389,22 @@ export async function discardWorkspace(ctx: Ctx, wt: Worktree) {
   wakeAttention();
 }
 
+/** Brings forward the Ghostty tab the workspace's agent runs in (or one in
+ *  its folder), or opens a new tab there. */
+export async function openTerminal(ctx: Ctx, wt: Worktree) {
+  try {
+    const done = await core<{ how: 'focused' | 'opened'; title: string | null }>('openTerminal', {
+      path: wt.path,
+      pid: stateOf(ctx, wt.path)?.agent?.pid ?? null,
+      others: ctx.snap.worktrees.map((w) => w.path),
+    });
+    // A focused tab is its own answer: Ghostty comes forward.
+    if (done.how === 'opened') ctx.toast(`Opened a Ghostty tab in ${baseName(wt.path)}`);
+  } catch (e) {
+    ctx.toast((e as Error).message, 'error');
+  }
+}
+
 export function workspaceItems(ctx: Ctx, wt: Worktree): MenuItem[] {
   const ws = stateOf(ctx, wt.path);
   const pr = workspacePr(ctx, wt);
@@ -371,6 +412,7 @@ export function workspaceItems(ctx: Ctx, wt: Worktree): MenuItem[] {
   const items: MenuItem[] = [
     { label: 'Review changes', onClick: () => ctx.select(wsKey(wt.path)) },
     { label: 'Open in a tab', disabled: wt.current || wt.prunable, onClick: () => void ctx.openRepo(wt.path) },
+    { label: 'Open in Ghostty', disabled: wt.prunable, onClick: () => void openTerminal(ctx, wt) },
     { label: 'Show in file manager', disabled: wt.prunable, onClick: () => reveal(ctx, wt.path) },
     { label: 'Copy path', onClick: () => ctx.copy(wt.path, 'Path') },
     { separator: true },

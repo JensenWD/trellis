@@ -4,7 +4,7 @@
 // throw away its work. Everything from the agent's record is shown as text.
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { CheckCheck, Copy, ExternalLink, GitMerge, GitPullRequest, MessageCircleQuestion, Trash2, Undo2 } from 'lucide-react';
+import { CheckCheck, Clock, Copy, ExternalLink, GitMerge, GitPullRequest, MessageCircleQuestion, SquareTerminal, Trash2, Undo2 } from 'lucide-react';
 import { core } from './api.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { Splitter } from './panes.tsx';
@@ -21,9 +21,12 @@ import {
   discardWorkspace,
   markReviewed,
   mergeWorkspace,
+  openTerminal,
+  staleTip,
   stateOf,
   workspacePr,
   workspacePullRequest,
+  workspaceStale,
 } from './workspaces.ts';
 
 const OP_LABEL: Record<string, string> = { merge: 'A merge', rebase: 'A rebase', 'cherry-pick': 'A cherry-pick', revert: 'A revert' };
@@ -53,6 +56,9 @@ function AttentionBanner({ wt, attention }: { wt: Worktree; attention: Attention
         <strong>{agent?.name ?? 'The agent'} is waiting for you.</strong> Answer it where it runs (its terminal or app); Trellis can't
         reply for you.
       </>,
+      <button className="btn small" onClick={() => void openTerminal(ctx, wt)}>
+        <SquareTerminal size={13} /> Go to its tab
+      </button>,
     );
   if (attention === 'review')
     return banner(
@@ -130,6 +136,7 @@ export function WorkspacePanel({ path }: { path: string }) {
   const files = review?.files ?? [];
   const base = review?.base ?? ws?.base ?? null;
   const attention = attentionOf(ctx, path);
+  const stale = workspaceStale(wt, ws);
 
   return (
     <div className="detail ws-panel" data-workspace={path}>
@@ -139,6 +146,12 @@ export function WorkspacePanel({ path }: { path: string }) {
           <span className={`chip ws-pill`} data-liveness={agent.liveness} data-tip={agent.reason}>
             <span className={`ws-dot ws-${agent.liveness}`} />
             {LIVENESS_LABEL[agent.liveness]}
+          </span>
+        )}
+        {stale !== null && (
+          <span className="chip inactive">
+            <Clock size={11} />
+            {staleTip(stale, 'No changes')}
           </span>
         )}
       </div>
@@ -151,6 +164,14 @@ export function WorkspacePanel({ path }: { path: string }) {
       <div className="stash-actions ws-actions">
         <button className="btn small" disabled={wt.current || missing} onClick={() => void ctx.openRepo(path)}>
           <ExternalLink size={13} /> Open in tab
+        </button>
+        <button
+          className="btn small"
+          disabled={missing}
+          data-tip={agent ? 'Bring forward the Ghostty tab its agent runs in' : 'Open a Ghostty tab in its folder'}
+          onClick={() => void openTerminal(ctx, wt)}
+        >
+          <SquareTerminal size={13} /> Ghostty
         </button>
         <button
           className="btn small"

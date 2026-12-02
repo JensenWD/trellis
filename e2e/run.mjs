@@ -46,6 +46,9 @@ function startServer(port, fixture) {
         CODEX_HOME: path.join(fixture, 'codex-home'),
         GEMINI_CLI_HOME: path.join(fixture, 'gemini-home'),
         COPILOT_HOME: path.join(fixture, 'copilot-home'),
+        // Ghostty is driven through a stand-in (see fake-osascript.mjs).
+        TRELLIS_OSASCRIPT: path.join(here, 'fake-osascript.mjs'),
+        TRELLIS_OSASCRIPT_STATE: path.join(fixture, 'osascript-state.json'),
       },
     });
     let out = '';

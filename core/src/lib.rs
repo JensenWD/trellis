@@ -16,6 +16,7 @@ pub mod ops;
 pub mod patch;
 pub mod read;
 pub mod session;
+pub mod terminal;
 pub mod workspaces;
 
 use serde_json::{json, Value};
@@ -132,6 +133,12 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
         "agentSetup" => to_value(connect::status()),
         "agentConnect" => to_value(connect::connect(text(args, "agent")?)?),
         "agentDisconnect" => to_value(connect::disconnect(text(args, "agent")?)?),
+        // A workspace's Ghostty tab, brought forward (or opened).
+        "openTerminal" => {
+            let others: Vec<std::path::PathBuf> = ops::list(args, "others").into_iter().map(std::path::PathBuf::from).collect();
+            let pid = args.get("pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok());
+            to_value(terminal::open_in_ghostty(Path::new(text(args, "path")?), pid, &others)?)
+        }
         // The attention queue across open repositories: agents only, cheap.
         // `since` is the `seen` of the previous reading: what arrived since.
         "attention" => {

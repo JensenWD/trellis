@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   Cloud,
   Crosshair,
   Eye,
@@ -22,6 +23,7 @@ import {
   Plus,
   RefreshCw,
   Server,
+  SquareTerminal,
   Tag,
 } from 'lucide-react';
 import {
@@ -46,10 +48,14 @@ import {
   agentItems,
   connectAgent,
   newWorkspace,
+  openTerminal,
+  prStaleDays,
+  staleTip,
   stateOf,
   useAgentSetups,
   workspaceItems,
   workspacePr,
+  workspaceStale,
   wsKey,
 } from './workspaces.ts';
 import { CiIcon } from './CiIcon.tsx';
@@ -529,12 +535,15 @@ function PullRequestSection({ match }: { match: (text: string) => boolean }) {
     >
       {info.error && <div className="side-empty side-error">{info.error}</div>}
       {!info.error && info.prs.length === 0 && <div className="side-empty">No open pull requests</div>}
-      {list.map((p) => (
+      {list.map((p) => {
+        const stale = prStaleDays(p.updatedAt);
+        return (
         <button
           key={p.number}
           className="side-item side-pr-item"
           data-pr={p.number}
-          data-tip={`#${p.number} ${p.title}\n${p.head} → ${p.base} · ${p.author}\n${checksSummary(p)}`}
+          data-stale={stale !== null || undefined}
+          data-tip={`#${p.number} ${p.title}\n${p.head} → ${p.base} · ${p.author}\n${checksSummary(p)}${stale !== null ? `\n${staleTip(stale, 'No updates')}` : ''}`}
           onClick={() => ctx.openPr(p.number)}
           onContextMenu={(e) =>
             ctx.menu(e, [
@@ -551,8 +560,15 @@ function PullRequestSection({ match }: { match: (text: string) => boolean }) {
             <span className="pr-number">#{p.number}</span> {p.title}
           </span>
           {p.draft && <span className="chip">draft</span>}
+          {stale !== null && (
+            <span className="chip inactive">
+              <Clock size={10} />
+              {stale}d
+            </span>
+          )}
         </button>
-      ))}
+        );
+      })}
     </Section>
   );
 }
@@ -682,6 +698,8 @@ function workspaceTip(wt: Worktree, ws: WorkspaceState | undefined): string {
     if (ws.opState) parts.push(`${ws.opState} in progress${ws.conflicted ? ` (${ws.conflicted} conflicted)` : ''}`);
     if (parts.length) lines.push(parts.join(' · '));
     if (ws.lastActivity) lines.push(`Last activity ${ago(ws.lastActivity)}`);
+    const stale = workspaceStale(wt, ws);
+    if (stale !== null) lines.push(`Inactive: ${staleTip(stale, 'no changes')}`);
     if (ws.error) lines.push(`Could not read everything: ${ws.error}`);
   }
   const agent = ws?.agent;
@@ -699,6 +717,7 @@ function WorkspaceItem({ wt, bucket }: { wt: Worktree; bucket: AttentionBucket }
   const ctx = useApp();
   const ws = stateOf(ctx, wt.path);
   const agent = ws?.agent ?? null;
+  const stale = workspaceStale(wt, ws);
   const pr = workspacePr(ctx, wt);
   const folder = baseName(wt.path);
   const where = wt.branch ?? (wt.head ? `detached ${wt.head.slice(0, 7)}` : 'bare');
@@ -711,6 +730,7 @@ function WorkspaceItem({ wt, bucket }: { wt: Worktree; bucket: AttentionBucket }
       data-worktree={wt.path}
       data-liveness={agent?.liveness ?? 'none'}
       data-attention={bucket}
+      data-stale={stale !== null || undefined}
       data-tip={workspaceTip(wt, ws)}
       onClick={() => ctx.select(key)}
       onDoubleClick={() => !wt.current && !wt.prunable && void ctx.openRepo(wt.path)}
@@ -727,6 +747,21 @@ function WorkspaceItem({ wt, bucket }: { wt: Worktree; bucket: AttentionBucket }
         <span className="ws-line">
           <span className="side-label ws-title">{title}</span>
           {agent?.liveness === 'waiting' && <span className="chip ws-state needs-you">needs you</span>}
+          {!wt.prunable && (
+            <span
+              className="ws-term"
+              role="button"
+              aria-label="Open in Ghostty"
+              data-tip={agent ? 'Go to its Ghostty tab' : 'Open in Ghostty'}
+              onClick={(e) => {
+                e.stopPropagation();
+                void openTerminal(ctx, wt);
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+            >
+              <SquareTerminal size={12} />
+            </span>
+          )}
           {pr && (
             <span
               className="side-pr ws-pr"
@@ -758,7 +793,14 @@ function WorkspaceItem({ wt, bucket }: { wt: Worktree; bucket: AttentionBucket }
             </span>
           )}
           {agent?.reviewed ? <span className="chip">reviewed</span> : null}
-          {ws?.lastActivity ? <span className="ws-age">{age(ws.lastActivity)}</span> : null}
+          {stale !== null ? (
+            <span className="ws-age inactive">
+              <Clock size={10} />
+              {age(ws!.lastActivity)}
+            </span>
+          ) : ws?.lastActivity ? (
+            <span className="ws-age">{age(ws.lastActivity)}</span>
+          ) : null}
         </span>
       </span>
     </button>

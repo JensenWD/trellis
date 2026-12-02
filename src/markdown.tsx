@@ -331,18 +331,21 @@ function attr(attrs: string, name: string): string | null {
   return htmlText(m[1] ?? m[2] ?? m[3] ?? '');
 }
 
-/** Where `<tag …>` opened just before `from` closes: the start and end of
- *  its `</tag>`, counting the same tag opened again inside it. */
-function closingTag(text: string, tag: string, from: number): [number, number] | null {
-  const re = new RegExp(`<(/?)${tag}(?=[\\s/>])[^<>]*>`, 'g');
-  re.lastIndex = from;
-  let depth = 1;
+/** The inline tags in `text` that are closed, by where each opens: where its
+ *  closing tag starts and ends, the same tag opened again inside it counted.
+ *  One pass over the text, however many tags are never closed. */
+function inlinePairs(text: string): Map<number, [number, number]> {
+  const pairs = new Map<number, [number, number]>();
+  const open = new Map<string, number[]>();
+  const re = new RegExp(`<(/?)(${INLINE_NAMES})(?=[\\s/>])[^<>]*>`, 'g');
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
-    if (!m[1]) depth++;
-    else if (--depth === 0) return [m.index, m.index + m[0].length];
+    let stack = open.get(m[2]);
+    if (!stack) open.set(m[2], (stack = []));
+    if (!m[1]) stack.push(m.index);
+    else if (stack.length) pairs.set(stack.pop()!, [m.index, m.index + m[0].length]);
   }
-  return null;
+  return pairs;
 }
 
 /** A link to a web page. It has no handler of its own: the `Markdown`
@@ -385,6 +388,8 @@ function inline(text: string, flavour: Flavour, key = 'i', depth = 0): ReactNode
   };
   const k = () => `${key}.${n++}`;
   const sub = (s: string) => inline(s, flavour, `${key}.${n}`, depth + 1);
+  // Where each inline HTML tag closes, read once, when the first is met.
+  let pairs: Map<number, [number, number]> | null = null;
   // Emphasis closes on the same marker with non-space just inside it.
   const span = (marker: string, at: number): [string, number] | null => {
     const after = text[at + marker.length];
@@ -453,7 +458,8 @@ function inline(text: string, flavour: Flavour, key = 'i', depth = 0): ReactNode
         continue;
       }
       if (flavour === 'full' && (m = INLINE_TAG.exec(r))) {
-        const close = closingTag(text, m[1], i + m[0].length);
+        pairs ??= inlinePairs(text);
+        const close = pairs.get(i);
         // Without its closing tag, the tag is dropped and its text kept.
         if (close) {
           const inner = text.slice(i + m[0].length, close[0]);
@@ -684,9 +690,10 @@ interface HtmlElement {
 }
 type HtmlNode = { t: 'md'; text: string } | { t: 'pre'; text: string } | HtmlElement;
 
-/** Tags that are or hold blocks. The text between them is read as Markdown. */
+/** Tags that are or hold blocks. The text between them is read as Markdown.
+ *  Sticky: matched where the reader is, within its line. */
 const BLOCK_TAG =
-  /^<(\/?)(details|summary|blockquote|div|center|p|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|dl|dt|dd|h[1-6]|pre|hr|picture|section|article|figure|figcaption)(?=[\s/>])([^<>]*)>/;
+  /<(\/?)(details|summary|blockquote|div|center|p|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|dl|dt|dd|h[1-6]|pre|hr|picture|section|article|figure|figcaption)(?=[\s/>])([^<>\n]*)>/y;
 /** Deeper than this, block tags are dropped and what they hold is shown flat. */
 const MAX_HTML_DEPTH = 24;
 
@@ -754,12 +761,15 @@ function htmlTree(source: string): HtmlNode[] {
     }
     let j = i;
     let jumped = false;
+    // Lengths of backtick runs with no closing run on this line: not looked for again.
+    const unclosed = new Set<number>();
     while (j < lineEnd) {
       const c = source[j];
       if (c === '`') {
         let run = 1;
         while (source[j + run] === '`') run++;
-        const close = source.indexOf('`'.repeat(run), j + run);
+        const close = unclosed.has(run) ? -1 : source.indexOf('`'.repeat(run), j + run);
+        if (close < 0 || close >= lineEnd) unclosed.add(run);
         const end = close < 0 || close >= lineEnd ? j + run : close + run;
         md += source.slice(j, end);
         j = end;
@@ -770,7 +780,11 @@ function htmlTree(source: string): HtmlNode[] {
         j += 2;
         continue;
       }
-      const m = c === '<' ? BLOCK_TAG.exec(source.slice(j, Math.min(lineEnd, j + 1024))) : null;
+      let m: RegExpExecArray | null = null;
+      if (c === '<') {
+        BLOCK_TAG.lastIndex = j;
+        m = BLOCK_TAG.exec(source);
+      }
       if (!m) {
         md += c;
         j++;

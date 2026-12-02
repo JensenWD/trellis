@@ -3116,6 +3116,29 @@ button.blame-tag:hover {
   font-variant-numeric: tabular-nums;
 }
 
+/* A workspace's Ghostty tab: shown on hover, and while its agent waits for you. */
+.ws-term {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 3px;
+  border-radius: 4px;
+  color: var(--dim);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.ws-item:hover .ws-term,
+.ws-item:focus-visible .ws-term,
+.ws-item[data-attention='needs-you'] .ws-term {
+  opacity: 1;
+}
+
+.ws-term:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
 .side-pr.ws-pr {
   flex: none;
   align-items: center;
@@ -3444,4 +3467,18 @@ button.blame-tag:hover {
   font-family: var(--mono);
   font-size: 0.92em;
   overflow-wrap: anywhere;
+}
+
+/* No movement for STALE_DAYS (workspaces.ts): a worktree or a pull request. */
+.chip.inactive {
+  gap: 4px;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 13%, transparent);
+}
+
+.ws-age.inactive {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--warn);
 }

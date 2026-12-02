@@ -4,7 +4,7 @@
 // shown comes from GitHub: descriptions and comments are rich text built as
 // React elements (see markdown.tsx), never as HTML; the rest is text.
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ExternalLink, FileCode, GitBranch, GitPullRequest, MessageSquare, RefreshCw, X } from 'lucide-react';
+import { Clock, ExternalLink, FileCode, GitBranch, GitPullRequest, MessageSquare, RefreshCw, X } from 'lucide-react';
 import { core } from './api.ts';
 import type { PrComment, PrConversation } from './types.ts';
 import { CiIcon } from './CiIcon.tsx';
@@ -12,6 +12,7 @@ import { Markdown } from './markdown.tsx';
 import { Splitter } from './panes.tsx';
 import { canCheckout, checkoutPr, checksSummary, ciLabel, openLink } from './pulls.ts';
 import { formatDate, plural, useApp } from './ui.tsx';
+import { prStaleDays, staleTip } from './workspaces.ts';
 
 const REVIEW: Record<string, string> = {
   APPROVED: 'Approved',
@@ -195,6 +196,12 @@ export function PrView({ number }: { number: number }) {
                 into <code>{pr.base}</code>
               </span>
               {pr.updatedAt && when(pr.updatedAt) && <span className="dim">Updated {when(pr.updatedAt)}</span>}
+              {prStaleDays(pr.updatedAt) !== null && (
+                <span className="chip inactive">
+                  <Clock size={11} />
+                  {staleTip(prStaleDays(pr.updatedAt)!, 'No updates')}
+                </span>
+              )}
             </div>
             <div className="pr-actions">
               <button className="btn small" disabled={ctx.busy || !canCheckout(ctx, pr)} onClick={() => void checkoutPr(ctx, pr)}
