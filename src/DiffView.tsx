@@ -2,7 +2,7 @@
 // highlighting and word-level changes. Working-tree diffs of ordinary tracked
 // files can be staged, unstaged or discarded one hunk, or a few selected
 // lines, at a time.
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChevronDown, ChevronLeft, ChevronUp, X } from 'lucide-react';
 import { core } from './api.ts';
@@ -211,7 +211,11 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
     if (next) ctx.openDiff(next, siblings);
   };
   const [text, setText] = useState<string | null>(null);
+  /** The file `text` is the diff of: stepping to another file leaves the last
+   *  one on screen until the next arrives. */
+  const [shown, setShown] = useState<DiffSpec | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const body = useRef<HTMLDivElement | null>(null);
   /** True once the text on screen is the answer to the latest request. */
   const [fresh, setFresh] = useState(false);
   const [acting, setActing] = useState(false);
@@ -237,10 +241,19 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
       .then((d) => {
         if (!live) return;
         setText(d);
+        setShown(spec);
         setError(null);
         setFresh(true);
       })
-      .catch((e) => live && setError(e.message));
+      .catch((e) => {
+        if (!live) return;
+        setError(e.message);
+        // Another file's diff must not stay under this one's name.
+        setShown((was) => {
+          if (was !== spec) setText(null);
+          return was;
+        });
+      });
     return () => {
       live = false;
     };
@@ -248,6 +261,16 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
   }, [spec, version, snap.repo.root]);
 
   const parsed = useMemo(() => (text === null ? null : parse(text)), [text]);
+  // Each file starts at its top.
+  useLayoutEffect(() => {
+    if (body.current) body.current.scrollTop = 0;
+  }, [shown?.path, shown?.kind, shown?.sha]);
+  // Lines added and removed, when the whole diff is on screen.
+  const stat = useMemo(() => {
+    if (!parsed || parsed.binary || parsed.clipped || !parsed.hunks.length || !parsed.hunks.every((h) => h.complete)) return null;
+    const count = (type: Line['type']) => parsed.hunks.reduce((sum, h) => sum + h.lines.filter((l) => l.type === type).length, 0);
+    return { add: count('add'), del: count('del') };
+  }, [parsed]);
   const [layout, setLayout] = useState<Layout>(savedLayout);
   const changeLayout = (next: Layout) => {
     setLayout(next);
@@ -550,10 +573,6 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
   const n = selected.size;
   const staged = spec.kind === 'staged';
 
-  // Lines added and removed, when the whole diff is on screen.
-  const whole = parsed && !parsed.binary && !parsed.clipped && parsed.hunks.every((h) => h.complete);
-  const count = (type: Line['type']) => parsed?.hunks.reduce((sum, h) => sum + h.lines.filter((l) => l.type === type).length, 0) ?? 0;
-
   return (
     <div className="diff">
       <header>
@@ -565,10 +584,10 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
         )}
         <span className="chip">{source}</span>
         <span className="diff-path">{spec.orig ? `${spec.orig} → ${spec.path}` : spec.path}</span>
-        {whole && parsed.hunks.length > 0 && (
-          <span className="diff-stat" aria-label={`${plural(count('add'), 'line')} added, ${count('del')} removed`}>
-            <span className="add">+{count('add')}</span>
-            <span className="del">−{count('del')}</span>
+        {stat && shown === spec && (
+          <span className="diff-stat" aria-label={`${plural(stat.add, 'line')} added, ${stat.del} removed`}>
+            <span className="add">+{stat.add}</span>
+            <span className="del">−{stat.del}</span>
           </span>
         )}
         <span className="spacer" />
@@ -650,7 +669,7 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
           Click line numbers to pick lines (shift-click or drag for a range{n ? '; Esc clears' : ''}).
         </div>
       )}
-      <div className="diff-body">
+      <div className="diff-body" ref={body}>
         {error && <div className="empty">{error}</div>}
         {parsed && parsed.binary && <div className="empty">Binary file — no text diff to show.</div>}
         {parsed && !parsed.binary && parsed.hunks.length === 0 && !error && (

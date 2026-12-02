@@ -2345,8 +2345,6 @@ td.del .wd {
 .welcome {
   height: 100%;
   display: flex;
-  align-items: center;
-  justify-content: center;
   padding: 24px;
   overflow-y: auto;
 }
@@ -2359,6 +2357,8 @@ td.del .wd {
   align-items: flex-start;
   gap: 32px 56px;
   width: min(400px, 100%);
+  /* Centred, and still reachable from the top when taller than the window. */
+  margin: auto;
 }
 
 .welcome-card:has(.recent) {

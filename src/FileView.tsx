@@ -9,7 +9,7 @@ import { DiffView } from './DiffView.tsx';
 import { languageOf, lineHtml, loadHighlighter } from './highlight.ts';
 import type { Highlighter } from './highlight.ts';
 import type { Blame, BlameCommit, DiffSpec, FileHistory, FileTab } from './types.ts';
-import { StatusBadge, formatDate, formatShortDate, shortSha, useApp } from './ui.tsx';
+import { StatusBadge, formatDate, formatShortDate, shortSha, useApp, useMinute } from './ui.tsx';
 
 /** Files longer than this are blamed without highlighting. */
 const MAX_HIGHLIGHT_LINES = 5000;
@@ -25,6 +25,7 @@ function HistoryPane({
   onBlame: (path: string, rev: string) => void;
 }) {
   const ctx = useApp();
+  useMinute(); // ages in the list stay current
   const root = ctx.snap.repo.root;
   const [history, setHistory] = useState<FileHistory | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -155,6 +156,7 @@ function BlameTag({ commit }: { commit: BlameCommit }) {
 
 function BlamePane({ path, rev }: { path: string; rev: string | null }) {
   const ctx = useApp();
+  useMinute(); // ages in the margin stay current
   const { snap } = ctx;
   const [blame, setBlame] = useState<Blame | null>(null);
   const [error, setError] = useState<string | null>(null);

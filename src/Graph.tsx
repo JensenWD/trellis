@@ -11,7 +11,7 @@ import { Avatar, addGithubAvatars, avatarsEnabled, setAvatarsEnabled } from './A
 import { core } from './api.ts';
 import { NO_FILTER, isEmpty, isHidden } from './filter.ts';
 import type { RefInfo, Row, Snapshot } from './types.ts';
-import { formatDate, formatShortDate, laneColor, shortSha, useApp } from './ui.tsx';
+import { formatDate, formatShortDate, laneColor, shortSha, useApp, useMinute } from './ui.tsx';
 
 export const ROW_H = 34;
 const PAD = 14;
@@ -254,6 +254,8 @@ interface RowProps {
   isHead: boolean;
   dim: boolean;
   fileCount: number;
+  /** The date column's text: an age for recent commits, so it changes with time. */
+  when: string;
 }
 
 const GraphRow = memo(function GraphRow({
@@ -268,6 +270,7 @@ const GraphRow = memo(function GraphRow({
   isHead,
   dim,
   fileCount,
+  when,
 }: RowProps) {
   const ctx = useApp();
   const color = laneColor(row.color);
@@ -341,7 +344,7 @@ const GraphRow = memo(function GraphRow({
       case 'date':
         return (
           <div key={c} className="cell date" data-tip={formatDate(row.date)}>
-            {formatShortDate(row.date)}
+            {when}
           </div>
         );
       case 'sha':
@@ -381,6 +384,7 @@ export function Graph({
   onLoadMore: () => void;
 }) {
   const ctx = useApp();
+  const now = useMinute();
   const scroller = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [size, setSize] = useState({ w: 900, h: 600 });
@@ -760,6 +764,7 @@ export function Graph({
                 isHead={row.id === snap.head}
                 dim={matchSet !== null && !matchSet.has(first + i)}
                 fileCount={snap.files.length}
+                when={formatShortDate(row.date, now)}
               />
             ))}
           </div>

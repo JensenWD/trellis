@@ -179,11 +179,21 @@ export function formatShortDate(seconds: number, now = Date.now()): string {
     if (age < 60) return 'Just now';
     if (age < 3600) return `${Math.floor(age / 60)}m ago`;
     if (age < 86400) return `${Math.floor(age / 3600)}h ago`;
-    const midnight = new Date(now).setHours(0, 0, 0, 0);
-    const days = Math.ceil((midnight - date.getTime()) / 86_400_000);
+    // Calendar days apart (rounded: a day is 23 or 25 hours when clocks change).
+    const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(date).setHours(0, 0, 0, 0)) / 86_400_000);
     return days <= 1 ? 'Yesterday' : `${days}d ago`;
   }
   return (date.getFullYear() === currentYear ? thisYearFormat : otherYearFormat).format(date);
+}
+/** The time, re-read every minute: ages on screen (`5m ago`) stay true while
+ *  the window sits open. */
+export function useMinute(): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return now;
 }
 export const shortSha = (sha: string) => sha.slice(0, 7);
 export const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path;

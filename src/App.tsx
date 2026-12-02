@@ -21,7 +21,8 @@ const ATTENTION_EVERY = 10_000;
 const NO_QUEUE: Queued[] = [];
 /** With no repository open, this many recent ones have their agents read. */
 const RECENT_WATCHED = 8;
-const MOD_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl+';
 
 /** A reading of the attention queue. The core decides what arrived and how
  *  many count on the badge, for the app shell and this page alike. */
@@ -280,16 +281,26 @@ export function App() {
   }, [booted, tabs, activeId]);
 
   // A folder dropped on the window opens in a tab (the desktop app only).
-  useEffect(() => onFolderDrop((paths) => paths.slice(0, 4).forEach((p) => void openRepo(p))), [openRepo]);
+  // Not under a dialog, which the drop was not aimed at.
+  useEffect(
+    () =>
+      onFolderDrop((paths) => {
+        if (!document.querySelector('.overlay')) paths.slice(0, 4).forEach((p) => void openRepo(p));
+      }),
+    [openRepo],
+  );
 
   // Tab shortcuts: ⌘/Ctrl+T or O opens, ⌘/Ctrl+1…9 jumps, Ctrl+Tab cycles.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const list = tabsRef.current;
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && !e.shiftKey && !e.altKey && ['t', 'o'].includes(e.key.toLowerCase())) {
+      const letter = e.key.toLowerCase();
+      // Open: ⌘O on a Mac (where Ctrl+O belongs to text fields), Ctrl+O elsewhere.
+      const open = letter === 'o' && !e.shiftKey && !e.altKey && (IS_MAC ? e.metaKey : e.ctrlKey);
+      if ((mod && letter === 't') || open) {
         e.preventDefault();
-        void chooseRepo();
+        if (!e.repeat && !document.querySelector('.overlay')) void chooseRepo();
       } else if (mod && /^[1-9]$/.test(e.key)) {
         const tab = e.key === '9' ? list[list.length - 1] : list[Number(e.key) - 1];
         if (tab) {
@@ -306,6 +317,32 @@ export function App() {
     return () => window.removeEventListener('keydown', key);
   }, [chooseRepo]);
 
+  // The welcome screen shows the recent repositories' agents. Read apart
+  // from the attention queue: they are not open, so they neither count on
+  // the badge nor announce arrivals.
+  const [recentQueue, setRecentQueue] = useState<Map<string, Queued[]>>(new Map());
+  const welcoming = booted && tabs.length === 0;
+  const watched = recent.slice(0, RECENT_WATCHED).join('\n');
+  useEffect(() => {
+    if (!welcoming || !watched) return;
+    let live = true;
+    const read = () =>
+      void core<Reading>('attention', { roots: watched.split('\n') })
+        .then((r) => {
+          if (!live) return;
+          const next = new Map<string, Queued[]>();
+          for (const q of r.items) next.set(q.root, [...(next.get(q.root) ?? []), q]);
+          setRecentQueue(next);
+        })
+        .catch(() => undefined);
+    read();
+    window.addEventListener('focus', read);
+    return () => {
+      live = false;
+      window.removeEventListener('focus', read);
+    };
+  }, [welcoming, watched]);
+
   const shell = useMemo<Shell>(
     () => ({ toast, ask, menu: showMenu, openRepo, repoMenu }),
     [toast, ask, showMenu, openRepo, repoMenu],
@@ -318,11 +355,7 @@ export function App() {
   // Each repository's entries, kept as the same array while they don't
   // change, so a change in one repository re-renders only its tab.
   const [queueByRoot, setQueueByRoot] = useState<Map<string, Queued[]>>(new Map());
-  // With nothing open, the welcome screen shows the recent repositories' agents.
-  const roots = useMemo(
-    () => (tabs.length ? [...new Set(tabs.map((t) => t.path))] : recent.slice(0, RECENT_WATCHED)),
-    [tabs, recent],
-  );
+  const roots = useMemo(() => [...new Set(tabs.map((t) => t.path))], [tabs]);
   const rootsKey = roots.join('\n');
   const seen = useRef<unknown>(undefined);
   const reading = useCallback(
@@ -634,7 +667,7 @@ export function App() {
                       <strong>{aliasOf(aliases, p) ?? baseName(p)}</strong>
                       <span>{p}</span>
                       {/* The most pressing group only. */}
-                      {attentionWords(queueByRoot.get(p) ?? NO_QUEUE)
+                      {attentionWords(recentQueue.get(p) ?? NO_QUEUE)
                         .slice(0, 1)
                         .map((b) => (
                         <em key={b.bucket} className={`chip recent-attn ${b.bucket}`}>
