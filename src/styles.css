@@ -3388,7 +3388,8 @@ button.blame-tag:hover {
   margin-top: 4px;
 }
 
-/* The state, in a word: coloured by what it asks of you. */
+/* The state, in a word. Only what waits for you is coloured; the dot
+   carries the rest. */
 .ws-state {
   flex: none;
   font-size: var(--fs-1);
@@ -3398,14 +3399,6 @@ button.blame-tag:hover {
 
 .ws-state[data-attention='needs-you'] {
   color: var(--warn);
-}
-
-.ws-state[data-attention='review'] {
-  color: var(--accent);
-}
-
-.ws-state[data-attention='trouble'] {
-  color: var(--danger);
 }
 
 .ws-text {

@@ -339,6 +339,7 @@ function PrChip({ pr, className = '' }: { pr: PullRequest; className?: string })
       onDoubleClick={(e) => e.stopPropagation()}
     >
       <CiIcon state={pr.ci} size={11} />#{pr.number}
+      {pr.draft && ' draft'}
     </span>
   );
 }
@@ -671,11 +672,13 @@ function AgentQueue() {
         </span>
       </header>
       <div className="queue-items">
-        {connect}
+        {/* Hooks to repair come first: until then the queue may be wrong. */}
+        {outdated.length > 0 && connect}
         {agents.length > 0 && <WatchWorkspaces />}
         {agents.map(({ wt, bucket }) => (
           <AgentItem key={wt.path} wt={wt} bucket={bucket} />
         ))}
+        {!outdated.length && connect}
         {!agents.length && !connect && <div className="side-empty">No agents in this repository</div>}
       </div>
     </section>
