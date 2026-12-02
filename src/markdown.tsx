@@ -38,8 +38,33 @@ type Block =
   | { t: 'table'; align: ('left' | 'right' | 'center' | null)[]; head: string[]; rows: string[][] }
   | { t: 'hr' };
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
-const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+// Fences and headings are matched by their start only, and the rest of the
+// line is read in code: a pattern for the whole line takes seconds on a very
+// long one (anyone can put one in a commit message or a comment).
+const FENCE_START = /^ {0,3}(`{3,}|~{3,})/;
+const HEADING_START = /^ {0,3}(#{1,6})(?=[ \t]|$)/;
+
+/** An opening code fence: its marker and the language named after it. */
+function fenceOf(line: string): { fence: string; lang: string } | null {
+  const m = FENCE_START.exec(line);
+  if (!m) return null;
+  const info = line.slice(m[0].length);
+  // A backtick after the marker makes it inline code, not a fence.
+  if (info.includes('`')) return null;
+  return { fence: m[1], lang: info.trim().split(/\s/, 1)[0] };
+}
+
+/** A heading: its level and text, without the closing `#`s some people add. */
+function headingOf(line: string): { level: number; text: string } | null {
+  const m = HEADING_START.exec(line);
+  if (!m) return null;
+  const text = line.slice(m[0].length).trim();
+  let end = text.length;
+  while (end > 0 && text[end - 1] === '#') end--;
+  // Closing `#`s count only when they stand apart from the text.
+  const closed = end < text.length && (end === 0 || text[end - 1] === ' ' || text[end - 1] === '\t');
+  return { level: m[1].length, text: closed ? text.slice(0, end).trimEnd() : text };
+}
 const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const QUOTE = /^ {0,3}> ?/;
 /** The underline of a heading: `===` or `---` under a paragraph. */
@@ -71,7 +96,7 @@ function tableCells(line: string): string[] {
 
 /** Whether `line` begins a block other than a paragraph (so it ends one). */
 function interrupts(line: string, flavour: Flavour): boolean {
-  if (FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line)) return true;
+  if (fenceOf(line) || headingOf(line) || RULE.test(line) || QUOTE.test(line)) return true;
   const item = ITEM.exec(line);
   // An ordered list breaks into a paragraph only when it starts at 1, so
   // "in 2020. Then" wrapped onto a new line stays text.
@@ -94,9 +119,9 @@ function parseBlocks(lines: string[], flavour: Flavour, depth = 0): Block[] {
     }
     let m: RegExpExecArray | null;
     // Fenced code: everything up to a closing fence at least as long.
-    if ((m = FENCE.exec(line))) {
-      const fence = m[1];
-      const lang = m[2] ?? '';
+    const opened = fenceOf(line);
+    if (opened) {
+      const { fence, lang } = opened;
       const indent = indentOf(line);
       const body: string[] = [];
       i++;
@@ -112,8 +137,9 @@ function parseBlocks(lines: string[], flavour: Flavour, depth = 0): Block[] {
       out.push({ t: 'code', lang, text: body.join('\n') });
       continue;
     }
-    if ((m = HEADING.exec(line))) {
-      out.push({ t: 'h', level: m[1].length, text: m[2] ?? '' });
+    const heading = headingOf(line);
+    if (heading) {
+      out.push({ t: 'h', ...heading });
       i++;
       continue;
     }
@@ -248,9 +274,11 @@ const WORD = /[\p{L}\p{N}]/u;
  *  and `2 * 3` stay as written. */
 const OPENS_AFTER = /[\s([{"'*_~>-]/;
 const CLOSES_BEFORE = /[\s.,;:!?)\]}"'*_~-]/;
-/** Layout tags dropped without a trace (their text stays); `<br>` becomes a line break. */
-const DROPPED_TAG = /^<\/?(?:details|summary|p|div|span|sub|sup|kbd|ins|small|center|picture|source)(?:\s[^<>]*)?\/?>/i;
-const BREAK_TAG = /^<br\s*\/?>/i;
+/** Layout tags dropped without a trace (their text stays); `<br>` becomes a line break.
+ *  In pull request text only, and in lower case only: a commit message's `<span>` is a
+ *  word about a tag, and `Vec<Span>` is not a tag at all. */
+const DROPPED_TAG = /^<\/?(?:details|summary|p|div|span|sub|sup|kbd|ins|small|center|picture|source)(?:\s[^<>]*)?\/?>/;
+const BREAK_TAG = /^<br\s*\/?>/;
 
 /** A link to a web page. It has no handler of its own: the `Markdown`
  *  around it opens `data-href` in the browser (never in the app's window). */
@@ -263,8 +291,8 @@ function link(url: string, label: ReactNode, key: string, image = false): ReactN
   );
 }
 
-/** Inline Markdown in `text` as React nodes (the same in both flavours). */
-function inline(text: string, key = 'i', depth = 0): ReactNode[] {
+/** Inline Markdown in `text` as React nodes. */
+function inline(text: string, flavour: Flavour, key = 'i', depth = 0): ReactNode[] {
   if (text.length > MAX_INLINE || depth > 12) return [text];
   const out: ReactNode[] = [];
   let plain = '';
@@ -278,7 +306,7 @@ function inline(text: string, key = 'i', depth = 0): ReactNode[] {
     out.push(node);
   };
   const k = () => `${key}.${n++}`;
-  const sub = (s: string) => inline(s, `${key}.${n}`, depth + 1);
+  const sub = (s: string) => inline(s, flavour, `${key}.${n}`, depth + 1);
   // Emphasis closes on the same marker with non-space just inside it.
   const span = (marker: string, at: number): [string, number] | null => {
     const after = text[at + marker.length];
@@ -341,12 +369,12 @@ function inline(text: string, key = 'i', depth = 0): ReactNode[] {
         i += m[0].length;
         continue;
       }
-      if ((m = BREAK_TAG.exec(r))) {
+      if (flavour === 'full' && (m = BREAK_TAG.exec(r))) {
         plain += '\n';
         i += m[0].length;
         continue;
       }
-      if ((m = DROPPED_TAG.exec(r))) {
+      if (flavour === 'full' && (m = DROPPED_TAG.exec(r))) {
         i += m[0].length;
         continue;
       }
@@ -414,10 +442,10 @@ function inline(text: string, key = 'i', depth = 0): ReactNode[] {
 
 // ---- rendering ---------------------------------------------------------------------
 
-function renderBlocks(blocks: Block[], key: string): ReactNode[] {
+function renderBlocks(blocks: Block[], flavour: Flavour, key: string): ReactNode[] {
   return blocks.map((b, n) => {
     const k = `${key}-${n}`;
-    const text = (s: string) => inline(s, k);
+    const text = (s: string) => inline(s, flavour, k);
     switch (b.t) {
       case 'p':
         return <p key={k}>{text(b.text)}</p>;
@@ -436,7 +464,7 @@ function renderBlocks(blocks: Block[], key: string): ReactNode[] {
           </pre>
         );
       case 'quote':
-        return <blockquote key={k}>{renderBlocks(b.children, k)}</blockquote>;
+        return <blockquote key={k}>{renderBlocks(b.children, flavour, k)}</blockquote>;
       case 'hr':
         return <hr key={k} />;
       case 'table':
@@ -447,7 +475,7 @@ function renderBlocks(blocks: Block[], key: string): ReactNode[] {
                 <tr>
                   {b.head.map((c, j) => (
                     <th key={j} style={{ textAlign: b.align[j] ?? undefined }}>
-                      {inline(c, `${k}h${j}`)}
+                      {inline(c, flavour, `${k}h${j}`)}
                     </th>
                   ))}
                 </tr>
@@ -457,7 +485,7 @@ function renderBlocks(blocks: Block[], key: string): ReactNode[] {
                   <tr key={r}>
                     {row.map((c, j) => (
                       <td key={j} style={{ textAlign: b.align[j] ?? undefined }}>
-                        {inline(c, `${k}r${r}c${j}`)}
+                        {inline(c, flavour, `${k}r${r}c${j}`)}
                       </td>
                     ))}
                   </tr>
@@ -472,8 +500,8 @@ function renderBlocks(blocks: Block[], key: string): ReactNode[] {
             {item.task !== null && <input type="checkbox" checked={item.task} disabled readOnly aria-label={item.task ? 'Done' : 'Not done'} />}
             {/* A one-paragraph item shows its text without paragraph spacing. */}
             {item.children.length === 1 && item.children[0].t === 'p'
-              ? inline(item.children[0].text, `${k}.${j}`)
-              : renderBlocks(item.children, `${k}.${j}`)}
+              ? inline(item.children[0].text, flavour, `${k}.${j}`)
+              : renderBlocks(item.children, flavour, `${k}.${j}`)}
           </li>
         ));
         return b.ordered ? (
@@ -488,14 +516,71 @@ function renderBlocks(blocks: Block[], key: string): ReactNode[] {
   });
 }
 
+/** Pull request text without its HTML comments (templates are full of
+ *  them). Code keeps them: fenced blocks, indented blocks after a blank line
+ *  and inline code are left as written. An unclosed comment hides the rest,
+ *  as it does on GitHub. */
+function withoutComments(source: string): string {
+  if (!source.includes('<!--')) return source;
+  const out: string[] = [];
+  let fence: string | null = null;
+  let inComment = false;
+  for (let line of source.split('\n')) {
+    if (inComment) {
+      const close = line.indexOf('-->');
+      if (close < 0) continue;
+      line = line.slice(close + 3);
+      inComment = false;
+    }
+    if (fence) {
+      const close = line.trim();
+      if (close.startsWith(fence) && /^([`~])\1*$/.test(close)) fence = null;
+      out.push(line);
+      continue;
+    }
+    const opened = fenceOf(line);
+    const indented = indentOf(line) >= 4 && (out.length === 0 || blank(out[out.length - 1]));
+    if (opened || indented || !line.includes('<!--')) {
+      if (opened) fence = opened.fence;
+      out.push(line);
+      continue;
+    }
+    let kept = '';
+    let i = 0;
+    while (i < line.length) {
+      if (line[i] === '`') {
+        // Inline code, to its closing run of the same length, is kept whole.
+        let run = 1;
+        while (line[i + run] === '`') run++;
+        const close = line.indexOf('`'.repeat(run), i + run);
+        const end = close < 0 ? i + run : close + run;
+        kept += line.slice(i, end);
+        i = end;
+      } else if (line.startsWith('<!--', i)) {
+        const close = line.indexOf('-->', i + 4);
+        if (close < 0) {
+          inComment = true;
+          break;
+        }
+        i = close + 3;
+      } else {
+        kept += line[i++];
+      }
+    }
+    out.push(kept);
+  }
+  return out.join('\n');
+}
+
 /** `text` as rich text. Links open in the default browser. */
 export function Markdown({ text, flavour, className }: { text: string; flavour: Flavour; className?: string }) {
   const ctx = useApp();
   const nodes = useMemo(() => {
-    if (text.length > MAX_TEXT) return [<p key="plain">{text}</p>];
+    const unix = text.replace(/\r\n?/g, '\n');
     // HTML comments (pull request templates are full of them) are left out.
-    const source = text.replace(/\r\n?/g, '\n').replace(/<!--[\s\S]*?(?:-->|$)/g, '');
-    return renderBlocks(parseBlocks(source.split('\n'), flavour), 'b');
+    const source = flavour === 'full' ? withoutComments(unix) : unix;
+    if (source.length > MAX_TEXT) return [<p key="plain">{source}</p>];
+    return renderBlocks(parseBlocks(source.split('\n'), flavour), flavour, 'b');
   }, [text, flavour]);
   // Links are opened from here, by the address they carry.
   const follow = (e: MouseEvent | KeyboardEvent) => {

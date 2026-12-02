@@ -388,7 +388,6 @@ function WipPanel() {
         axis="y"
         className="between"
         label="Unstaged and staged files"
-        size={(el) => el.previousElementSibling?.getBoundingClientRect().height ?? 0}
         total={(el) =>
           (el.previousElementSibling?.getBoundingClientRect().height ?? 0) + (el.nextElementSibling?.getBoundingClientRect().height ?? 0)
         }

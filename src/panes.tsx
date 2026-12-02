@@ -59,6 +59,14 @@ function apply(id: PaneId, value: number | null) {
   }
 }
 
+/** The size pane `id` is set to: what a drag or a key press starts from.
+ *  Never the size measured on screen, which a narrow window or a short list
+ *  makes smaller than the setting without the user having chosen it. */
+function current(id: PaneId): number {
+  const set = parseFloat(document.documentElement.style.getPropertyValue(`--pane-${id}`));
+  return Number.isFinite(set) ? set : PANES[id].def;
+}
+
 /** Puts the remembered sizes in place; called once at startup. */
 export function applySavedPanes() {
   for (const [id, value] of Object.entries(saved())) {
@@ -80,14 +88,13 @@ export function sideRoom(el: HTMLElement, other: 'side' | 'detail'): number {
   return main - paneWidth(el, other) - MIN_CENTER;
 }
 
-/** A drag handle that resizes pane `id`. `size` reads the pane's size when a
- *  drag starts (and `total`, for a ratio, the space it shares); `dir` is -1
- *  when the pane grows as the pointer moves left or up; `room` caps it. */
+/** A drag handle that resizes pane `id`. `total` reads, for a ratio, the
+ *  space the two panes share; `dir` is -1 when the pane grows as the pointer
+ *  moves left or up; `room` caps it. */
 export function Splitter({
   id,
   axis,
   dir = 1,
-  size,
   total,
   room,
   className = '',
@@ -96,18 +103,18 @@ export function Splitter({
   id: PaneId;
   axis: 'x' | 'y';
   dir?: 1 | -1;
-  size: (handle: HTMLElement) => number;
   total?: (handle: HTMLElement) => number;
   room?: (handle: HTMLElement) => number;
   className?: string;
   label: string;
 }) {
   const spec: Spec = PANES[id];
-  const drag = useRef<(Measured & { from: number; value: number }) | null>(null);
+  const drag = useRef<(Measured & { from: number; value: number; moved: boolean }) | null>(null);
 
-  /** The pane's size now and how far it may go, in the stored unit
-   *  (pixels, or a share of `scale` pixels): read once per drag or key press,
-   *  since the layout around it doesn't change meanwhile. */
+  /** The pane's size (in pixels, from the size that is set: see `current`)
+   *  and how far it may go, in the stored unit (pixels, or a share of `scale`
+   *  pixels): read once per drag or key press, since the layout around it
+   *  doesn't change meanwhile. */
   interface Measured {
     size: number;
     lo: number;
@@ -117,7 +124,7 @@ export function Splitter({
   const measure = (el: HTMLElement): Measured => {
     const scale = spec.ratio && total ? total(el) || 1 : 1;
     const hi = spec.ratio ? spec.max : Math.min(spec.max, room ? room(el) : Infinity);
-    return { size: size(el), lo: spec.min, hi, scale };
+    return { size: current(id) * scale, lo: spec.min, hi, scale };
   };
 
   const start = (e: PointerEvent<HTMLDivElement>) => {
@@ -126,7 +133,7 @@ export function Splitter({
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
     const m = measure(el);
-    drag.current = { ...m, from: axis === 'x' ? e.clientX : e.clientY, value: m.size / m.scale };
+    drag.current = { ...m, from: axis === 'x' ? e.clientX : e.clientY, value: m.size / m.scale, moved: false };
     document.body.classList.add('pane-dragging', `pane-dragging-${axis}`);
   };
 
@@ -134,6 +141,8 @@ export function Splitter({
     const d = drag.current;
     if (!d) return;
     const moved = ((axis === 'x' ? e.clientX : e.clientY) - d.from) * dir;
+    if (!moved && !d.moved) return;
+    d.moved = true;
     d.value = clamp((d.size + moved) / d.scale, d.lo, d.hi);
     apply(id, d.value);
   };
@@ -143,7 +152,8 @@ export function Splitter({
     if (!d) return;
     drag.current = null;
     document.body.classList.remove('pane-dragging', `pane-dragging-${axis}`);
-    save(id, d.value);
+    // A click on the handle is not a choice of size.
+    if (d.moved) save(id, d.value);
   };
 
   const reset = () => {

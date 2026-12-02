@@ -25,7 +25,7 @@ import type { GraphFilter } from './filter.ts';
 import { Sidebar } from './Sidebar.tsx';
 import type { DiffSpec, FileTab, Overlay, PullRequests, Queued, RepoInfo, Snapshot, Workspaces } from './types.ts';
 import { PrView } from './PrView.tsx';
-import { Splitter, paneWidth, sideRoom } from './panes.tsx';
+import { Splitter, sideRoom } from './panes.tsx';
 import { describeOp } from './describe.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { checksSummary, ciLabel, createPullRequest, prForRef } from './pulls.ts';
@@ -361,8 +361,12 @@ export function RepoView({
       setBusy((n) => n + 1);
       // Worded before it runs: afterwards the branch or stash may be gone.
       const before = snapRef.current;
-      const words = describeOp(name, params, before);
-      const where = opts.root && opts.root !== rootRef.current ? ` (in ${opts.root})` : '';
+      // In another worktree, with that worktree's branch: this tab's is not the one acted on.
+      const elsewhere = opts.root && opts.root !== rootRef.current ? opts.root : null;
+      const there = elsewhere ? before?.worktrees.find((w) => w.path === elsewhere) : null;
+      const view = elsewhere && before ? { ...before, branch: there?.branch ?? null, head: there?.head ?? null, opState: null } : before;
+      const words = describeOp(name, params, view);
+      const where = elsewhere ? ` (in ${elsewhere})` : '';
       let result: OpResult;
       try {
         const res = await core<{ message: string | null; recorded?: boolean } & Record<string, unknown>>('op', {
@@ -711,7 +715,6 @@ export function RepoView({
               axis="x"
               className="edge-left"
               label="Sidebar width"
-              size={(el) => paneWidth(el, 'side')}
               room={(el) => sideRoom(el, 'detail')}
             />
             {overlay?.kind !== 'pr' && (
@@ -721,7 +724,6 @@ export function RepoView({
                 dir={-1}
                 className="edge-right"
                 label="Detail panel width"
-                size={(el) => paneWidth(el, 'detail')}
                 room={(el) => sideRoom(el, 'side')}
               />
             )}

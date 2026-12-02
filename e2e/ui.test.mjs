@@ -20,6 +20,11 @@ fn main() {}
 Bare https://example.com/bare. and javascript:alert(1) and [bad](javascript:alert(1)).
 <img src=x onerror="window.__xss=1"> <script>window.__xss=2</script>
 
+Wrap the label in <span> so Vec<Span> and <!-- markers stay.
+After the marker, this line is still here.
+
+${'# a' + ' '.repeat(100000) + 'b'}
+
 Co-authored-by: Ann Example <ann@example.com>`;
 
 const PR_BODY = `<!-- template: please fill in -->
@@ -35,6 +40,12 @@ Adds **login**. See [the issue](https://github.com/acme/widgets/issues/3).
 | form | done |
 
 > quoted
+
+\`\`\`html
+<p>kept</p> <!-- kept in code -->
+\`\`\`
+
+Inline \`<!-- also kept -->\` and <!-- dropped --> a <span>span</span> shown bare.
 
 <details><summary>Screenshot</summary>
 <img alt="the form" src="https://example.com/shot.png">
@@ -135,6 +146,8 @@ export default async function ({ page, port, work, check, ghState }) {
   check((await body.textContent()).includes('<img src=x onerror="window.__xss=1"> <script>window.__xss=2</script>'), 'HTML shown as text');
   check((await body.locator('img, script').count()) === 0 && !(await page.evaluate(() => window.__xss)), 'and never run');
   check((await body.textContent()).includes('Co-authored-by: Ann Example <ann@example.com>'), 'trailers kept as written');
+  check((await body.textContent()).includes('Wrap the label in <span> so Vec<Span> and <!-- markers stay.'), 'a commit message keeps its tags and comment markers', (await body.textContent()).slice(-400));
+  check((await body.textContent()).includes('After the marker, this line is still here.'), 'and everything after them');
   await body.locator('.md-link:text-is("link")').click();
   check((await page.evaluate(() => window.__opened)).includes('https://example.com/docs'), 'a link opens outside the app');
   check(page.url().startsWith(`http://127.0.0.1:${port}/`), 'and the window stays put');
@@ -147,6 +160,9 @@ export default async function ({ page, port, work, check, ghState }) {
   await pr.waitFor();
   check((await pr.locator('.md-h2').textContent()) === 'Summary', 'heading');
   check(!(await pr.textContent()).includes('template'), 'template comments left out');
+  check((await pr.locator('pre.md-code').textContent()) === '<p>kept</p> <!-- kept in code -->', 'but a comment in a code block is code', await pr.locator('pre.md-code').allTextContents());
+  check((await pr.textContent()).includes('<!-- also kept -->') && !(await pr.textContent()).includes('dropped'), 'and in inline code');
+  check((await pr.textContent()).includes('a span shown bare.'), 'layout tags in a description are dropped, their text kept');
   check((await pr.locator('li.md-task input:checked').count()) === 1 && (await pr.locator('li.md-task input').count()) === 2, 'task list');
   check((await pr.locator('table th').count()) === 2 && (await pr.locator('table td').nth(1).getAttribute('style'))?.includes('center'), 'table, aligned');
   check((await pr.locator('blockquote').textContent()) === 'quoted', 'quote');

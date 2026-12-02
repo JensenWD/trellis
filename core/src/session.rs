@@ -14,7 +14,7 @@
 
 use crate::read;
 use serde_json::{json, Map, Value};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -137,8 +137,7 @@ pub fn parse_record(bytes: &[u8]) -> Result<Record, String> {
     r.reviewed = time("reviewed");
     r.pid = match obj.get("pid") {
         None | Some(Value::Null) => None,
-        // 0 and 1 are never an agent; negative numbers name process groups.
-        Some(v) => match v.as_u64().filter(|n| (2..=i32::MAX as u64).contains(n)) {
+        Some(v) => match v.as_u64().filter(|n| valid_pid(*n)) {
             Some(n) => Some(n as u32),
             None => {
                 problems.push("\"pid\" is not a process id".into());
@@ -211,7 +210,11 @@ fn read_bytes(path: &Path) -> Option<(Result<Vec<u8>, String>, Option<i64>)> {
 
 /// The record of the worktree at (or containing) `cwd`.
 pub fn record_path(cwd: &Path) -> Result<PathBuf, String> {
-    let repo = read::resolve(cwd)?;
+    // At a worktree's root (where agents run) no git process is needed.
+    let repo = match read::locate(cwd) {
+        Some(repo) => repo,
+        None => read::resolve(cwd)?,
+    };
     Ok(Path::new(&repo.git_dir).join(RECORD_FILE))
 }
 
@@ -225,29 +228,40 @@ fn required(name: &str, value: &str, max: usize) -> Result<String, String> {
     }
 }
 
+/// A process id an agent can have: 0 and 1 never are, and anything past
+/// `i32::MAX` is not a process id (negative numbers name process groups).
+pub fn valid_pid(pid: u64) -> bool {
+    (2..=i32::MAX as u64).contains(&pid)
+}
+
+/// A session id as records hold it: cleaned, not empty, at most 100 characters.
+pub fn session_id(id: &str) -> Result<String, String> {
+    let id = required("session", id, 100)?;
+    if id.ends_with('…') {
+        return Err("--session is longer than 100 characters".into());
+    }
+    Ok(id)
+}
+
+/// A new record for `agent`'s `session`, started now. The caller adds the rest.
+pub fn new_record(agent: &str, session: &str) -> Map<String, Value> {
+    let mut record = Map::new();
+    record.insert("version".into(), json!(RECORD_VERSION));
+    record.insert("agent".into(), json!(agent));
+    record.insert("session".into(), json!(session));
+    record.insert("started".into(), json!(now()));
+    record
+}
+
 /// Writes `record` to `path` through a temporary file next to it, renamed
 /// over it: a reader sees the old record or the new one, never half of one.
-fn write(path: &Path, record: &Map<String, Value>) -> Result<(), String> {
-    let dir = path.parent().ok_or("The record has no folder")?;
+pub fn write(path: &Path, record: &Map<String, Value>) -> Result<(), String> {
     // Named like the record plus a suffix, which the app's file watcher
     // ignores along with the record itself.
-    let tmp = dir.join(format!("{RECORD_FILE}.{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(format!("{RECORD_FILE}.{}.tmp", std::process::id()));
     let mut text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
     text.push('\n');
-    let _ = std::fs::remove_file(&tmp);
-    let result = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .and_then(|mut file| {
-            file.write_all(text.as_bytes())?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.map_err(|e| format!("Could not write {}: {e}", path.display()))
+    crate::write_atomic(path, &tmp, text.as_bytes(), None).map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
 pub struct Start<'a> {
@@ -264,27 +278,16 @@ pub fn start(cwd: &Path, s: &Start) -> Result<Value, String> {
     let agent = required("agent", s.agent, 40)?;
     let task = required("task", s.task, 200)?;
     let session = match s.session {
-        Some(id) => {
-            let id = required("session", id, 100)?;
-            if id.ends_with('…') {
-                return Err("--session is longer than 100 characters".into());
-            }
-            id
-        }
+        Some(id) => session_id(id)?,
         None => format!("trellis-{:x}-{:x}", now(), std::process::id()),
     };
     let pid = match s.pid {
-        // 0 and 1 are never an agent; negative numbers name process groups.
-        Some(pid) if (2..=i32::MAX as u64).contains(&pid) => Some(pid),
+        Some(pid) if valid_pid(pid) => Some(pid),
         Some(_) => return Err("--pid is not a process id".into()),
         None => None,
     };
-    let mut record = Map::new();
-    record.insert("version".into(), json!(RECORD_VERSION));
-    record.insert("agent".into(), json!(agent));
-    record.insert("session".into(), json!(session));
+    let mut record = new_record(&agent, &session);
     record.insert("task".into(), json!(task));
-    record.insert("started".into(), json!(now()));
     if let Some(pid) = pid {
         record.insert("pid".into(), json!(pid));
     }
@@ -300,27 +303,27 @@ pub fn update(cwd: &Path, status: &str, task: Option<&str>) -> Result<Value, Str
     if !STATUSES.contains(&status) {
         return Err(format!("--status must be one of {}", STATUSES.join(", ")));
     }
-    let mut record = match load(&path) {
-        Ok(Some(record)) => record,
-        Ok(None) => return Err("There is no session record in this worktree. Start one with: trellis session start".into()),
-        Err(why) => return Err(format!("The session record can't be updated: {why}. Start a new session.")),
-    };
+    let mut record = load(&path)
+        .map_err(|why| format!("The session record can't be updated: {why}"))?
+        .ok_or("There is no session record in this worktree. Start one with: trellis session start")?;
+    // A review mark is for the work as it stood: any change of status ends it.
+    if record.get("status").and_then(Value::as_str) != Some(status) {
+        record.remove("reviewed");
+    }
     record.insert("status".into(), json!(status));
     if let Some(task) = task {
         record.insert("task".into(), json!(required("task", task, 200)?));
     }
-    // Back at work: whatever was finished or reviewed before isn't any more.
     if status == "working" || status == "waiting" {
-        record.remove("ended");
-        record.remove("reviewed");
+        reopen(&mut record);
     }
     write(&path, &record)?;
     Ok(json!({ "path": path, "record": record }))
 }
 
 /// The record at `path` as a JSON object of format version 1, to change and
-/// write back; `None` when there is none.
-fn load(path: &Path) -> Result<Option<Map<String, Value>>, String> {
+/// write back; `None` when there is none, and why not when it can't be used.
+pub fn load(path: &Path) -> Result<Option<Map<String, Value>>, String> {
     let bytes = match read_bytes(path) {
         None => return Ok(None),
         Some((bytes, _)) => bytes?,
@@ -330,6 +333,24 @@ fn load(path: &Path) -> Result<Option<Map<String, Value>>, String> {
         Ok(Value::Object(_)) => Err(format!("it is not format version {RECORD_VERSION}")),
         _ => Err("it is not a JSON object".into()),
     }
+}
+
+/// Back at work: whatever was finished or reviewed before isn't any more.
+pub fn reopen(record: &mut Map<String, Value>) {
+    record.remove("ended");
+    record.remove("reviewed");
+}
+
+/// Marks `record` as a session that has ended: status `done` (unless it
+/// failed) and `ended` now. One that had already said it was done or failed
+/// keeps its review mark: nothing happened since the mark was made.
+pub fn finish(record: &mut Map<String, Value>) {
+    let status = record.get("status").and_then(Value::as_str);
+    if !matches!(status, Some("done" | "failed")) {
+        record.insert("status".into(), json!("done"));
+        record.remove("reviewed");
+    }
+    record.insert("ended".into(), json!(now()));
 }
 
 /// Ends the session in the worktree at `cwd`, keeping its record: status
@@ -346,11 +367,7 @@ pub fn end(cwd: &Path) -> Result<Value, String> {
             return Ok(json!({ "path": path, "record": null, "removed": true }));
         }
     };
-    if record.get("status").and_then(Value::as_str) != Some("failed") {
-        record.insert("status".into(), json!("done"));
-    }
-    record.insert("ended".into(), json!(now()));
-    record.remove("reviewed");
+    finish(&mut record);
     write(&path, &record)?;
     Ok(json!({ "path": path, "record": record }))
 }

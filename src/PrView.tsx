@@ -219,7 +219,6 @@ export function PrView({ number }: { number: number }) {
             dir={-1}
             className="between"
             label="Checks column width"
-            size={(el) => el.nextElementSibling?.getBoundingClientRect().width ?? 0}
             room={(el) => (el.parentElement?.getBoundingClientRect().width ?? 0) - 280}
           />
           <section className="pr-checks" aria-label="Checks">

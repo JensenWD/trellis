@@ -17,6 +17,7 @@ import {
   FolderTree,
   GitBranch,
   MoreHorizontal,
+  Plug,
   Pencil,
   Plus,
   RefreshCw,
@@ -42,8 +43,12 @@ import {
   age,
   ago,
   attentionOf,
+  connectAgents,
+  connectVerb,
+  disconnectAgents,
   newWorkspace,
   stateOf,
+  useAgentSetup,
   workspaceItems,
   workspacePr,
   wsKey,
@@ -576,6 +581,8 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
     setLoading(true);
     void ctx.loadWorkspaces(true).finally(() => setLoading(false));
   };
+  // Known while the section is closed too: its menu offers to connect or disconnect.
+  const setup = useAgentSetup();
   return (
     <Section
       id="worktrees"
@@ -598,6 +605,10 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
                 { label: 'New agent workspace…', onClick: () => void newWorkspace(ctx) },
                 { label: 'Add worktree for a branch…', onClick: () => void addWorktree(ctx) },
                 { separator: true },
+                setup?.state === 'connected'
+                  ? { label: 'Disconnect Claude Code…', onClick: () => void disconnectAgents(ctx) }
+                  : { label: `${connectVerb(setup)} Claude Code…`, onClick: () => void connectAgents(ctx) },
+                { separator: true },
                 { label: 'Prune missing worktrees', onClick: () => void ctx.op('worktreePrune') },
               ])
             }
@@ -614,15 +625,34 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
 
 /** Mounted only while the section is open: that is when workspaces are polled. */
 function WorkspaceList({ items }: { items: { wt: Worktree; bucket: AttentionBucket }[] }) {
-  const { watchWorkspaces } = useApp();
+  const ctx = useApp();
+  const { watchWorkspaces } = ctx;
   useEffect(() => watchWorkspaces(), [watchWorkspaces]);
-  if (!items.length) return <div className="side-empty">No worktrees</div>;
+  // Read again each time the section opens.
+  const setup = useAgentSetup();
+  // Until Claude Code is connected, the list has no agents to show: say how to get them.
+  const connect = setup && setup.state !== 'connected' && (
+    <button
+      className="side-item ws-connect"
+      data-tip={
+        setup.state === 'outdated'
+          ? 'The Trellis hooks in your Claude Code settings need repairing: sessions may not show up here'
+          : 'Have every Claude Code session show up here with what it is doing'
+      }
+      onClick={() => void connectAgents(ctx)}
+    >
+      <Plug size={13} />
+      <span className="side-label">{connectVerb(setup)} Claude Code…</span>
+    </button>
+  );
+  if (!items.length) return <>{connect}<div className="side-empty">No worktrees</div></>;
   // Group headings once any agent is listed; plain worktrees need none.
   const grouped = items.some((x) => x.bucket !== 'none');
   const counts = new Map<AttentionBucket, number>();
   for (const { bucket } of items) counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
   return (
     <>
+      {connect}
       {items.map(({ wt, bucket }, i) => (
         <Fragment key={wt.path}>
           {grouped && bucket !== items[i - 1]?.bucket && (

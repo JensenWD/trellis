@@ -166,6 +166,17 @@ fn watch_attention(app: AppHandle, state: Arc<Attention>, wake: mpsc::Receiver<(
 }
 
 fn main() {
+    // `trellis-app hook claude-code`: run by the Claude Code hooks that
+    // "Connect Claude Code" installs. Updates a session record and exits
+    // without ever starting the app.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if trellis_core::connect::run_hook(&args) {
+        return;
+    }
+    // The hooks run this very binary, so they always match the app.
+    if let Ok(exe) = std::env::current_exe() {
+        trellis_core::connect::set_hook_program(exe);
+    }
     let (wake, woken) = mpsc::channel();
     let attention = Arc::new(Attention { roots: Mutex::new(Vec::new()), wake: Mutex::new(wake) });
     tauri::Builder::default()

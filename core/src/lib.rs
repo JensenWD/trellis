@@ -5,6 +5,7 @@
 
 pub mod avatars;
 pub mod conflict;
+pub mod connect;
 pub mod files;
 pub mod fixture;
 pub mod git;
@@ -30,6 +31,30 @@ fn opt<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 
 fn to_value<T: serde::Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|e| e.to_string())
+}
+
+/// Writes `bytes` to `path` through `tmp` (a new file next to it, given
+/// `permissions` if any), renamed over it: a reader sees the old file or the
+/// new one, never half of one. On failure nothing is left behind.
+pub(crate) fn write_atomic(path: &Path, tmp: &Path, bytes: &[u8], permissions: Option<std::fs::Permissions>) -> std::io::Result<()> {
+    use std::io::Write;
+    let _ = std::fs::remove_file(tmp);
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)
+        .and_then(|mut file| {
+            if let Some(permissions) = permissions {
+                file.set_permissions(permissions)?;
+            }
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
 }
 
 pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
@@ -103,6 +128,10 @@ pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
             let repo = read::resolve(Path::new(text(args, "root")?))?;
             to_value(workspaces::loss(&repo, text(args, "path")?)?)
         }
+        // Claude Code's hooks, which sign its sessions in to their worktrees.
+        "agentSetup" => to_value(connect::status()),
+        "agentConnect" => to_value(connect::connect()?),
+        "agentDisconnect" => to_value(connect::disconnect()?),
         // The attention queue across open repositories: agents only, cheap.
         // `since` is the `seen` of the previous reading: what arrived since.
         "attention" => {

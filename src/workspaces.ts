@@ -1,6 +1,6 @@
 // Agent workspaces: worktrees an agent works in, with what Trellis knows
 // about each, and the actions to start, review, land or discard one.
-import { createElement } from 'react';
+import { createElement, useEffect, useSyncExternalStore } from 'react';
 import { core } from './api.ts';
 import { reveal } from './actions.ts';
 import { createPullRequest, prForRef } from './pulls.ts';
@@ -218,13 +218,14 @@ export async function mergeWorkspace(ctx: Ctx, wt: Worktree) {
   // The full ref name, so a tag with the branch's name is never taken instead.
   const res = await ctx.op('merge', { ref: wt.branch ? `refs/heads/${wt.branch}` : wt.head });
   // Merged: the agent's finished work has been dealt with.
-  if (res.ok && finished) await markReviewed(ctx, wt, true);
+  // (Refused, quietly, if the agent went back to work meanwhile.)
+  if (res.ok && finished) await markReviewed(ctx, wt, true, true);
 }
 
 /** Takes a finished agent's work out of the review queue, or puts it back. */
-export async function markReviewed(ctx: Ctx, wt: Worktree, reviewed: boolean) {
+export async function markReviewed(ctx: Ctx, wt: Worktree, reviewed: boolean, quiet = false) {
   // Only the record changes: no need to read the repository again.
-  const res = await ctx.op('workspaceReviewed', { path: wt.path, reviewed }, { refresh: false });
+  const res = await ctx.op('workspaceReviewed', { path: wt.path, reviewed }, { quiet, refresh: false });
   if (res.ok) void ctx.loadWorkspaces(true);
 }
 
@@ -394,4 +395,109 @@ export function workspaceItems(ctx: Ctx, wt: Worktree): MenuItem[] {
     { label: 'Discard workspace…', danger: true, disabled: wt.main || wt.current, onClick: () => void discardWorkspace(ctx, wt) },
   );
   return items;
+}
+
+// ---- connecting Claude Code -------------------------------------------------------
+
+/** Whether Claude Code's hooks sign its sessions in (the core's `Setup`). */
+export interface AgentSetup {
+  state: 'connected' | 'outdated' | 'none';
+  /** The settings file the hooks are in, or would go in. */
+  settings: string;
+  backup: string;
+  /** Why connecting can't work, when it can't. */
+  problem: string | null;
+}
+
+// One answer for every tab: the settings are the computer's, not a repository's.
+let agentSetup: AgentSetup | null = null;
+let loadingSetup: Promise<void> | null = null;
+const setupListeners = new Set<() => void>();
+const subscribeSetup = (listener: () => void) => {
+  setupListeners.add(listener);
+  return () => void setupListeners.delete(listener);
+};
+const currentSetup = () => agentSetup;
+function setAgentSetup(next: AgentSetup | null) {
+  agentSetup = next;
+  setupListeners.forEach((l) => l());
+}
+
+/** Reads it again; callers at the same moment share one read. */
+function loadAgentSetup(): Promise<void> {
+  loadingSetup ??= core<AgentSetup>('agentSetup', {})
+    .then(setAgentSetup)
+    // Not knowing shows nothing; the menu still offers to connect.
+    .catch(() => undefined)
+    .finally(() => (loadingSetup = null));
+  return loadingSetup;
+}
+
+/** The connection state, read again whenever a component using it appears:
+ *  the settings may have changed outside Trellis. */
+export function useAgentSetup(): AgentSetup | null {
+  useEffect(() => void loadAgentSetup(), []);
+  return useSyncExternalStore(subscribeSetup, currentSetup);
+}
+
+/** `Connect` or, when Trellis's hooks are there but need repairing, `Reconnect`. */
+export const connectVerb = (setup: AgentSetup | null) => (setup?.state === 'outdated' ? 'Reconnect' : 'Connect');
+
+const para = (...children: unknown[]) => createElement('p', null, ...(children as string[]));
+const path = (text: string) => createElement('code', { className: 'ws-inline-path' }, text);
+
+/** Changes the connection through the core and says how it went. */
+async function applySetup(ctx: Ctx, cmd: 'agentConnect' | 'agentDisconnect', done: string) {
+  try {
+    setAgentSetup(await core<AgentSetup>(cmd, {}));
+    ctx.toast(done);
+  } catch (e) {
+    ctx.toast((e as Error).message, 'error');
+  }
+}
+
+/** Puts Trellis's hooks in Claude Code's settings, after saying exactly what that does. */
+export async function connectAgents(ctx: Ctx) {
+  await loadAgentSetup();
+  const setup = agentSetup;
+  if (!setup || setup.problem) {
+    await ctx.ask({
+      title: 'Claude Code can’t be connected',
+      message: setup?.problem ?? 'Trellis could not read the Claude Code settings.',
+      confirmLabel: 'OK',
+    });
+    return;
+  }
+  const verb = connectVerb(setup);
+  const a = await ctx.ask({
+    title: `${verb} Claude Code`,
+    message: createElement(
+      'div',
+      { className: 'ws-connect-text' },
+      para('Every Claude Code session will sign in to the worktree it works in, so it shows up under Workspaces with what it is doing: working, waiting for you, or gone.'),
+      para('Trellis adds four hooks to ', path(setup.settings), ' and keeps the previous file as ', path(baseName(setup.backup)), '. Nothing else in it changes.'),
+      setup.state === 'outdated' ? para('The Trellis hooks already there are replaced: they are an older kind, incomplete, or run a copy of Trellis that is gone.') : null,
+      para(
+        'The hooks write a small record in the repository’s .git folder: the session, its process, whether it is working or waiting, and the first line of your latest prompt as its task. Nothing leaves this computer.',
+      ),
+      para('New sessions sign in from now on. One that is already running may need a restart.'),
+    ),
+    confirmLabel: verb,
+  });
+  if (a) await applySetup(ctx, 'agentConnect', 'Claude Code is connected. New sessions will show up under Workspaces.');
+}
+
+export async function disconnectAgents(ctx: Ctx) {
+  const a = await ctx.ask({
+    title: 'Disconnect Claude Code?',
+    message: createElement(
+      'div',
+      { className: 'ws-connect-text' },
+      para('Trellis’s hooks are removed from ', path(agentSetup?.settings ?? 'the Claude Code settings'), '. Nothing else in it changes, and the previous file is kept as a backup.'),
+      para('Sessions stop signing in. A session that is running now keeps its record until it ends.'),
+    ),
+    confirmLabel: 'Disconnect',
+    danger: true,
+  });
+  if (a) await applySetup(ctx, 'agentDisconnect', 'Claude Code is disconnected.');
 }
