@@ -40,8 +40,8 @@ import {
   age,
   ago,
   connectAgents,
+  connectVerb,
   disconnectAgents,
-  loadAgentSetup,
   newWorkspace,
   stateOf,
   useAgentSetup,
@@ -566,9 +566,8 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
     setLoading(true);
     void ctx.loadWorkspaces(true).finally(() => setLoading(false));
   };
+  // Known while the section is closed too: its menu offers to connect or disconnect.
   const setup = useAgentSetup();
-  // The section's menu offers to connect or disconnect even while it is closed.
-  useEffect(() => void loadAgentSetup(), []);
   return (
     <Section
       id="worktrees"
@@ -592,7 +591,7 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
                 { separator: true },
                 setup?.state === 'connected'
                   ? { label: 'Disconnect Claude Code…', onClick: () => void disconnectAgents(ctx) }
-                  : { label: setup?.state === 'outdated' ? 'Reconnect Claude Code…' : 'Connect Claude Code…', onClick: () => void connectAgents(ctx) },
+                  : { label: `${connectVerb(setup)} Claude Code…`, onClick: () => void connectAgents(ctx) },
                 { separator: true },
                 { label: 'Prune missing worktrees', onClick: () => void ctx.op('worktreePrune') },
               ])
@@ -613,8 +612,7 @@ function WorkspaceList({ items }: { items: Worktree[] }) {
   const ctx = useApp();
   const { watchWorkspaces } = ctx;
   useEffect(() => watchWorkspaces(), [watchWorkspaces]);
-  // Read each time the section opens: the settings may have changed outside Trellis.
-  useEffect(() => void loadAgentSetup(), []);
+  // Read again each time the section opens.
   const setup = useAgentSetup();
   // Until Claude Code is connected, the list has no agents to show: say how to get them.
   const connect = setup && setup.state !== 'connected' && (
@@ -628,7 +626,7 @@ function WorkspaceList({ items }: { items: Worktree[] }) {
       onClick={() => void connectAgents(ctx)}
     >
       <Plug size={13} />
-      <span className="side-label">{setup.state === 'outdated' ? 'Reconnect Claude Code…' : 'Connect Claude Code…'}</span>
+      <span className="side-label">{connectVerb(setup)} Claude Code…</span>
     </button>
   );
   if (!items.length) return <>{connect}<div className="side-empty">No worktrees</div></>;

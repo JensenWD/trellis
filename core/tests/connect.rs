@@ -4,8 +4,7 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use trellis_core::connect::{connect_at, disconnect_at, status_at, BACKUP_SUFFIX};
-use trellis_core::session::claude_hook;
+use trellis_core::connect::{claude_hook, connect_at, disconnect_at, status_at, BACKUP_SUFFIX};
 use trellis_core::{dispatch, fixture};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -155,7 +154,7 @@ fn connecting_adds_four_hooks_and_touches_nothing_else() {
     let backup = dir.join("claude").join(format!("settings.json{BACKUP_SUFFIX}"));
 
     // No settings yet: the file and its folder are made.
-    assert_eq!(status_at(&path, Some(&program)).state, "none");
+    assert_eq!(status_at(&path).state, "none");
     let s = connect_at(&path, &program).unwrap();
     assert_eq!((s.state, s.problem.as_deref()), ("connected", None));
     assert!(!backup.exists(), "nothing to back up");
@@ -164,7 +163,7 @@ fn connecting_adds_four_hooks_and_touches_nothing_else() {
     for event in ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"] {
         assert_eq!(commands(&made, event), [expected.clone()], "{event}");
     }
-    assert_eq!(disconnect_at(&path, None).unwrap().state, "none");
+    assert_eq!(disconnect_at(&path).unwrap().state, "none");
     assert_eq!(read(&path), json!({}));
 
     // Their settings: everything stays, in the order it was in.
@@ -198,7 +197,7 @@ fn connecting_adds_four_hooks_and_touches_nothing_else() {
     assert!(!backup.exists());
 
     // Disconnecting leaves exactly what was theirs, the empty list included.
-    assert_eq!(disconnect_at(&path, Some(&program)).unwrap().state, "none");
+    assert_eq!(disconnect_at(&path).unwrap().state, "none");
     assert_eq!(read(&path), serde_json::from_str::<Value>(THEIRS).unwrap());
     let keys: Vec<String> = read(&path)["hooks"].as_object().unwrap().keys().cloned().collect();
     assert_eq!(keys, ["Stop", "PreToolUse", "Notification"]);
@@ -225,7 +224,7 @@ fn older_and_broken_connections_are_repaired() {
         "SessionEnd": [{ "hooks": [{ "type": "command", "command": format!("{old} session end") }] }],
     } });
     std::fs::write(&path, serde_json::to_string_pretty(&by_hand).unwrap()).unwrap();
-    assert_eq!(status_at(&path, Some(&program)).state, "outdated");
+    assert_eq!(status_at(&path).state, "outdated");
     assert_eq!(connect_at(&path, &program).unwrap().state, "connected");
     let made = read(&path);
     let all: Vec<String> = ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"].iter().flat_map(|e| commands(&made, e)).collect();
@@ -242,18 +241,18 @@ fn older_and_broken_connections_are_repaired() {
     assert_eq!(connect_at(&middle, &program).unwrap().state, "connected");
     assert_eq!(keys(&read(&middle)), ["model", "hooks", "permissions", "env"]);
     assert_eq!(keys(&read(&middle)["hooks"]), ["SessionStart", "PreToolUse", "Stop", "Notification", "UserPromptSubmit", "SessionEnd"], "events stay where they were; new ones go last");
-    assert_eq!(disconnect_at(&middle, None).unwrap().state, "none");
+    assert_eq!(disconnect_at(&middle).unwrap().state, "none");
     assert_eq!(keys(&read(&middle)), ["model", "hooks", "permissions", "env"]);
     assert_eq!(keys(&read(&middle)["hooks"]), ["PreToolUse", "Notification"]);
     std::fs::write(&middle, format!(r#"{{"model":"opus","hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"{old} session end"}}]}}]}},"permissions":{{}},"env":{{}}}}"#)).unwrap();
-    assert_eq!(disconnect_at(&middle, None).unwrap().state, "none");
+    assert_eq!(disconnect_at(&middle).unwrap().state, "none");
     assert_eq!(keys(&read(&middle)), ["model", "permissions", "env"], "the emptied hooks object goes, the rest keeps its order");
 
     // The program moved away: outdated, and connecting from the new place repairs it.
     let moved = dir.join("elsewhere").join("trellis-app");
     std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
     std::fs::rename(&program, &moved).unwrap();
-    assert_eq!(status_at(&path, Some(&moved)).state, "outdated");
+    assert_eq!(status_at(&path).state, "outdated");
     assert!(connect_at(&path, &program).is_err(), "nothing there to run");
     assert_eq!(connect_at(&path, &moved).unwrap().state, "connected");
     assert!(commands(&read(&path), "Stop")[0].contains("/elsewhere/trellis-app'"));
@@ -263,7 +262,7 @@ fn older_and_broken_connections_are_repaired() {
     let mut partial = read(&path);
     partial["hooks"].as_object_mut().unwrap().remove("SessionEnd");
     std::fs::write(&path, partial.to_string()).unwrap();
-    assert_eq!(status_at(&path, Some(&moved)).state, "outdated");
+    assert_eq!(status_at(&path).state, "outdated");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -275,11 +274,11 @@ fn settings_trellis_does_not_understand_are_left_alone() {
     let path = dir.join("settings.json");
     for bad in ["{ not json", "[1, 2]", r#"{"hooks": []}"#, r#"{"hooks": {"Stop": {"hooks": []}}}"#, r#"{"hooks": {"PreToolUse": "x"}}"#] {
         std::fs::write(&path, bad).unwrap();
-        let status = status_at(&path, Some(&program));
+        let status = status_at(&path);
         assert_eq!(status.state, "none");
         assert!(status.problem.is_some(), "{bad}");
         assert!(connect_at(&path, &program).unwrap_err().contains("leaves"), "{bad}");
-        assert!(disconnect_at(&path, None).is_err(), "{bad}");
+        assert!(disconnect_at(&path).is_err(), "{bad}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), bad, "untouched");
     }
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no backup, no temporary file");
@@ -287,7 +286,7 @@ fn settings_trellis_does_not_understand_are_left_alone() {
     // Groups in a shape Trellis doesn't know are kept as they are.
     std::fs::write(&path, r#"{"hooks": {"Stop": ["odd", {"hooks": "odd"}, {"matcher": "x"}]}}"#).unwrap();
     assert_eq!(connect_at(&path, &program).unwrap().state, "connected");
-    assert_eq!(disconnect_at(&path, None).unwrap().state, "none");
+    assert_eq!(disconnect_at(&path).unwrap().state, "none");
     assert_eq!(read(&path), json!({ "hooks": { "Stop": ["odd", { "hooks": "odd" }, { "matcher": "x" }] } }));
 
     // A settings file that is a link (dotfiles): the file it points to is

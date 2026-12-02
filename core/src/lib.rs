@@ -33,6 +33,30 @@ fn to_value<T: serde::Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|e| e.to_string())
 }
 
+/// Writes `bytes` to `path` through `tmp` (a new file next to it, given
+/// `permissions` if any), renamed over it: a reader sees the old file or the
+/// new one, never half of one. On failure nothing is left behind.
+pub(crate) fn write_atomic(path: &Path, tmp: &Path, bytes: &[u8], permissions: Option<std::fs::Permissions>) -> std::io::Result<()> {
+    use std::io::Write;
+    let _ = std::fs::remove_file(tmp);
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)
+        .and_then(|mut file| {
+            if let Some(permissions) = permissions {
+                file.set_permissions(permissions)?;
+            }
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
 pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
     match cmd {
         "resolve" => to_value(read::resolve(Path::new(text(args, "path")?))?),

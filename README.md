@@ -210,8 +210,8 @@ fails, so it can't add to a conversation or hold a session up; outside a git rep
 nothing. Nothing leaves your computer: the record is a file in the repository's `.git` folder.
 
 **Your settings file is yours.** Only Trellis's own hooks are added or removed (a hook counts as
-Trellis's when its program is named `trellis` or `trellis-app` and its first argument is `hook` or
-`session`); every other key stays, in the order it was in. The previous file is kept next to it as
+Trellis's when its program is named `trellis` or `trellis-app` and what follows is `hook claude-code`
+or the older `session start`, `update` or `end`); every other key stays, in the order it was in. The previous file is kept next to it as
 `settings.json.trellis-backup`, the new one is renamed into place, and a link is followed, not
 replaced. A file that is not valid JSON, or whose `hooks` are not in the shape Claude Code
 documents, is refused and left as it is. Connecting twice changes nothing.

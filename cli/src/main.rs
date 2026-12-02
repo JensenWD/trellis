@@ -122,11 +122,8 @@ fn run(args: &[String], cwd: &Path) -> Result<Value, Failure> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("hook") {
-        // Silent and always successful: see `connect::run_hook`.
-        if let Ok(cwd) = std::env::current_dir() {
-            trellis_core::connect::run_hook(&args[1..], &cwd);
-        }
+    // Silent and always successful: see `connect::run_hook`.
+    if trellis_core::connect::run_hook(&args) {
         return;
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {

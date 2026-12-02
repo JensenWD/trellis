@@ -14,7 +14,7 @@
 
 use crate::read;
 use serde_json::{json, Map, Value};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -130,8 +130,7 @@ pub fn parse_record(bytes: &[u8]) -> Result<Record, String> {
     };
     r.pid = match obj.get("pid") {
         None | Some(Value::Null) => None,
-        // 0 and 1 are never an agent; negative numbers name process groups.
-        Some(v) => match v.as_u64().filter(|n| (2..=i32::MAX as u64).contains(n)) {
+        Some(v) => match v.as_u64().filter(|n| valid_pid(*n)) {
             Some(n) => Some(n as u32),
             None => {
                 problems.push("\"pid\" is not a process id".into());
@@ -204,7 +203,11 @@ fn read_bytes(path: &Path) -> Option<(Result<Vec<u8>, String>, Option<i64>)> {
 
 /// The record of the worktree at (or containing) `cwd`.
 pub fn record_path(cwd: &Path) -> Result<PathBuf, String> {
-    let repo = read::resolve(cwd)?;
+    // At a worktree's root (where agents run) no git process is needed.
+    let repo = match read::locate(cwd) {
+        Some(repo) => repo,
+        None => read::resolve(cwd)?,
+    };
     Ok(Path::new(&repo.git_dir).join(RECORD_FILE))
 }
 
@@ -218,29 +221,58 @@ fn required(name: &str, value: &str, max: usize) -> Result<String, String> {
     }
 }
 
+/// A process id an agent can have: 0 and 1 never are, and anything past
+/// `i32::MAX` is not a process id (negative numbers name process groups).
+pub fn valid_pid(pid: u64) -> bool {
+    (2..=i32::MAX as u64).contains(&pid)
+}
+
+/// A session id as records hold it: cleaned, not empty, at most 100 characters.
+pub fn session_id(id: &str) -> Result<String, String> {
+    let id = required("session", id, 100)?;
+    if id.ends_with('…') {
+        return Err("--session is longer than 100 characters".into());
+    }
+    Ok(id)
+}
+
+/// A new record for `agent`'s `session`, started now. The caller adds the rest.
+pub fn new_record(agent: &str, session: &str) -> Map<String, Value> {
+    let mut record = Map::new();
+    record.insert("version".into(), json!(RECORD_VERSION));
+    record.insert("agent".into(), json!(agent));
+    record.insert("session".into(), json!(session));
+    record.insert("started".into(), json!(now()));
+    record
+}
+
+/// The record at `path` with every field it has, known or not, for changing
+/// and writing back: `None` when there is none, an error when it is not a
+/// record of this format.
+pub fn load(path: &Path) -> Result<Option<Map<String, Value>>, String> {
+    let bytes = match read_bytes(path) {
+        None => return Ok(None),
+        Some((bytes, _)) => bytes.map_err(|why| format!("The session record can't be used: {why}"))?,
+    };
+    let record = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Object(map)) => map,
+        _ => return Err("The session record can't be used: it is not a JSON object. Start a new session.".into()),
+    };
+    match record.get("version").and_then(Value::as_u64) {
+        Some(RECORD_VERSION) => Ok(Some(record)),
+        _ => Err(format!("The session record is not format version {RECORD_VERSION}. Start a new session.")),
+    }
+}
+
 /// Writes `record` to `path` through a temporary file next to it, renamed
 /// over it: a reader sees the old record or the new one, never half of one.
-fn write(path: &Path, record: &Map<String, Value>) -> Result<(), String> {
-    let dir = path.parent().ok_or("The record has no folder")?;
+pub fn write(path: &Path, record: &Map<String, Value>) -> Result<(), String> {
     // Named like the record plus a suffix, which the app's file watcher
     // ignores along with the record itself.
-    let tmp = dir.join(format!("{RECORD_FILE}.{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(format!("{RECORD_FILE}.{}.tmp", std::process::id()));
     let mut text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
     text.push('\n');
-    let _ = std::fs::remove_file(&tmp);
-    let result = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .and_then(|mut file| {
-            file.write_all(text.as_bytes())?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.map_err(|e| format!("Could not write {}: {e}", path.display()))
+    crate::write_atomic(path, &tmp, text.as_bytes(), None).map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
 pub struct Start<'a> {
@@ -257,27 +289,16 @@ pub fn start(cwd: &Path, s: &Start) -> Result<Value, String> {
     let agent = required("agent", s.agent, 40)?;
     let task = required("task", s.task, 200)?;
     let session = match s.session {
-        Some(id) => {
-            let id = required("session", id, 100)?;
-            if id.ends_with('…') {
-                return Err("--session is longer than 100 characters".into());
-            }
-            id
-        }
+        Some(id) => session_id(id)?,
         None => format!("trellis-{:x}-{:x}", now(), std::process::id()),
     };
     let pid = match s.pid {
-        // 0 and 1 are never an agent; negative numbers name process groups.
-        Some(pid) if (2..=i32::MAX as u64).contains(&pid) => Some(pid),
+        Some(pid) if valid_pid(pid) => Some(pid),
         Some(_) => return Err("--pid is not a process id".into()),
         None => None,
     };
-    let mut record = Map::new();
-    record.insert("version".into(), json!(RECORD_VERSION));
-    record.insert("agent".into(), json!(agent));
-    record.insert("session".into(), json!(session));
+    let mut record = new_record(&agent, &session);
     record.insert("task".into(), json!(task));
-    record.insert("started".into(), json!(now()));
     if let Some(pid) = pid {
         record.insert("pid".into(), json!(pid));
     }
@@ -293,18 +314,7 @@ pub fn update(cwd: &Path, status: &str, task: Option<&str>) -> Result<Value, Str
     if !STATUSES.contains(&status) {
         return Err(format!("--status must be one of {}", STATUSES.join(", ")));
     }
-    let bytes = match read_bytes(&path) {
-        None => return Err("There is no session record in this worktree. Start one with: trellis session start".into()),
-        Some((bytes, _)) => bytes.map_err(|why| format!("The session record can't be updated: {why}"))?,
-    };
-    let mut record = match serde_json::from_slice::<Value>(&bytes) {
-        Ok(Value::Object(map)) => map,
-        _ => return Err("The session record can't be updated: it is not a JSON object. Start a new session.".into()),
-    };
-    match record.get("version").and_then(Value::as_u64) {
-        Some(RECORD_VERSION) => {}
-        _ => return Err(format!("The session record is not format version {RECORD_VERSION}. Start a new session.")),
-    }
+    let mut record = load(&path)?.ok_or("There is no session record in this worktree. Start one with: trellis session start")?;
     record.insert("status".into(), json!(status));
     if let Some(task) = task {
         record.insert("task".into(), json!(required("task", task, 200)?));
@@ -322,99 +332,6 @@ pub fn end(cwd: &Path) -> Result<Value, String> {
         Err(e) => return Err(format!("Could not remove {}: {e}", path.display())),
     };
     Ok(json!({ "path": path, "removed": removed }))
-}
-
-// ---- Claude Code hooks (`trellis hook claude-code`) --------------------------------
-
-/// The agent name hooks installed by Trellis write.
-pub const CLAUDE_CODE: &str = "claude-code";
-
-/// A task line from what the user asked: the first line of the prompt.
-/// Commands and replies too short to say what the work is ("yes", "go on")
-/// are not a task.
-fn prompt_task(prompt: &str) -> Option<String> {
-    let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
-    if line.starts_with('/') || line.starts_with('<') {
-        return None;
-    }
-    let task = clean(line, 200);
-    (task.chars().count() >= 16).then_some(task)
-}
-
-/// Keeps the session record of the worktree at `cwd` in step with a Claude
-/// Code session, from the JSON one of its hooks hands over (`payload`) and
-/// the `claude` process (`pid`):
-///
-/// * `SessionStart`: the session signs in, waiting for input.
-/// * `UserPromptSubmit`: working, and the prompt's first line is the task.
-/// * `Stop`: waiting for input.
-/// * `SessionEnd`: the record goes, if it is this session's.
-///
-/// Any of them signs the session in when the record is missing or another
-/// session's, so sessions that were already running show up at their next
-/// prompt. Other events change nothing.
-pub fn claude_hook(cwd: &Path, payload: &Value, pid: Option<u64>) -> Result<(), String> {
-    let event = payload.get("hook_event_name").and_then(Value::as_str).ok_or("No hook_event_name")?;
-    if !["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"].contains(&event) {
-        return Ok(());
-    }
-    let id = clean(payload.get("session_id").and_then(Value::as_str).ok_or("No session_id")?, 100);
-    if id.is_empty() || id.ends_with('…') {
-        return Err("The session id is empty or too long".into());
-    }
-    let path = record_path(cwd)?;
-    let existing = match read_bytes(&path) {
-        Some((Ok(bytes), _)) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(Value::Object(map)) => Some(map),
-            _ => None,
-        },
-        _ => None,
-    };
-    let text = |r: &Map<String, Value>, key: &str| r.get(key).and_then(Value::as_str).map(str::to_string);
-    let mine = existing.filter(|r| {
-        r.get("version").and_then(Value::as_u64) == Some(RECORD_VERSION)
-            && text(r, "agent").as_deref() == Some(CLAUDE_CODE)
-            && text(r, "session").as_deref() == Some(id.as_str())
-    });
-    if event == "SessionEnd" {
-        // Another session's record (two agents in one worktree) stays.
-        if mine.is_some() {
-            let _ = std::fs::remove_file(&path);
-        }
-        return Ok(());
-    }
-    let fresh = mine.is_none();
-    let mut record = mine.unwrap_or_else(|| {
-        let mut record = Map::new();
-        record.insert("version".into(), json!(RECORD_VERSION));
-        record.insert("agent".into(), json!(CLAUDE_CODE));
-        record.insert("session".into(), json!(id));
-        record.insert("started".into(), json!(now()));
-        record
-    });
-    // A resumed session is a new process: `started` goes with the process
-    // id, which is how a reused id is told from the agent's.
-    let pid = pid.filter(|p| (2..=i32::MAX as u64).contains(p));
-    if let Some(pid) = pid {
-        if record.get("pid").and_then(Value::as_u64) != Some(pid) {
-            record.insert("pid".into(), json!(pid));
-            record.insert("started".into(), json!(now()));
-        }
-    }
-    match event {
-        "UserPromptSubmit" => {
-            record.insert("status".into(), json!("working"));
-            if let Some(task) = payload.get("prompt").and_then(Value::as_str).and_then(prompt_task) {
-                record.insert("task".into(), json!(task));
-            }
-        }
-        // Compacting happens in the middle of work: the status stands.
-        "SessionStart" if !fresh && payload.get("source").and_then(Value::as_str) == Some("compact") => {}
-        _ => {
-            record.insert("status".into(), json!("waiting"));
-        }
-    }
-    write(&path, &record)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! Connecting Claude Code: four hooks in the user's Claude Code settings
 //! that run `<trellis> hook claude-code`, so every session signs in to the
-//! worktree it works in (see [`crate::session::claude_hook`]).
+//! worktree it works in (see [`claude_hook`]).
 //!
 //! The settings file is the user's. It is only ever changed when asked, and
 //! then: nothing but Trellis's own hooks is touched, every other key stays
@@ -11,12 +11,14 @@
 use crate::session;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The events Trellis hooks, in the order they are written.
-pub const EVENTS: [&str; 4] = ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"];
+/// The agent name the hooks write.
+pub const CLAUDE_CODE: &str = "claude-code";
+/// The Claude Code events Trellis hooks and handles, in the order they are written.
+const EVENTS: [&str; 4] = ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"];
 /// The previous settings file, kept next to it on every change.
 pub const BACKUP_SUFFIX: &str = ".trellis-backup";
 /// More than any hook input Trellis reads a task from.
@@ -31,14 +33,20 @@ pub fn set_hook_program(program: PathBuf) {
     let _ = PROGRAM.set(program);
 }
 
-/// `hook claude-code [--pid <n>]`, for the app and the `trellis` tool alike:
-/// reads the hook's JSON from standard input and updates the session record
-/// of the worktree at `cwd`. It prints nothing and never fails: Claude Code
-/// adds a hook's output to the conversation and reports its errors, and a
-/// session record is worth neither.
-pub fn run_hook(args: &[String], cwd: &Path) {
-    if args.first().map(String::as_str) != Some(session::CLAUDE_CODE) {
-        return;
+// ---- the hook (`<trellis> hook claude-code [--pid <n>]`) ---------------------------
+
+/// Handles `hook …` for the app and the `trellis` tool alike, given the
+/// program's arguments: true when that is what they asked for (the caller
+/// then exits). Reads the hook's JSON from standard input and updates the
+/// session record of the worktree the process is in. It prints nothing and
+/// never fails: Claude Code adds a hook's output to the conversation and
+/// reports its errors, and a session record is worth neither.
+pub fn run_hook(args: &[String]) -> bool {
+    if args.first().map(String::as_str) != Some("hook") {
+        return false;
+    }
+    if args.get(1).map(String::as_str) != Some(CLAUDE_CODE) {
+        return true;
     }
     let pid = args
         .iter()
@@ -47,11 +55,81 @@ pub fn run_hook(args: &[String], cwd: &Path) {
         .and_then(|text| text.parse::<u64>().ok());
     let mut input = Vec::new();
     if std::io::stdin().take(HOOK_INPUT_MAX).read_to_end(&mut input).is_err() {
-        return;
+        return true;
     }
-    if let Ok(payload) = serde_json::from_slice::<Value>(&input) {
-        let _ = session::claude_hook(cwd, &payload, pid);
+    if let (Ok(cwd), Ok(payload)) = (std::env::current_dir(), serde_json::from_slice::<Value>(&input)) {
+        let _ = claude_hook(&cwd, &payload, pid);
     }
+    true
+}
+
+/// A task line from what the user asked: the first line of the prompt.
+/// Commands and replies too short to say what the work is ("yes", "go on")
+/// are not a task.
+fn prompt_task(prompt: &str) -> Option<String> {
+    let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
+    if line.starts_with('/') || line.starts_with('<') {
+        return None;
+    }
+    let task = session::clean(line, 200);
+    (task.chars().count() >= 16).then_some(task)
+}
+
+/// Keeps the session record of the worktree at `cwd` in step with a Claude
+/// Code session, from the JSON one of its hooks hands over (`payload`) and
+/// the `claude` process (`pid`):
+///
+/// * `SessionStart`: the session signs in, waiting for input.
+/// * `UserPromptSubmit`: working, and the prompt's first line is the task.
+/// * `Stop`: waiting for input.
+/// * `SessionEnd`: the record goes, if it is this session's.
+///
+/// Any of them signs the session in when the record is missing or another
+/// session's. Other events change nothing.
+pub fn claude_hook(cwd: &Path, payload: &Value, pid: Option<u64>) -> Result<(), String> {
+    let field = |name: &str| payload.get(name).and_then(Value::as_str);
+    let event = field("hook_event_name").ok_or("No hook_event_name")?;
+    if !EVENTS.contains(&event) {
+        return Ok(());
+    }
+    let id = session::session_id(field("session_id").ok_or("No session_id")?)?;
+    let path = session::record_path(cwd)?;
+    // A record that is unreadable, or another agent's or session's, is replaced.
+    let mine = session::load(&path).ok().flatten().filter(|r| {
+        let text = |key: &str| r.get(key).and_then(Value::as_str);
+        text("agent") == Some(CLAUDE_CODE) && text("session") == Some(id.as_str())
+    });
+    if event == "SessionEnd" {
+        // Another session's record (two agents in one worktree) stays.
+        if mine.is_some() {
+            let _ = std::fs::remove_file(&path);
+        }
+        return Ok(());
+    }
+    let fresh = mine.is_none();
+    let mut record = mine.unwrap_or_else(|| session::new_record(CLAUDE_CODE, &id));
+    // A resumed session is a new process: `started` goes with the process
+    // id, which is how a reused id is told from the agent's.
+    if let Some(pid) = pid.filter(|p| session::valid_pid(*p)) {
+        if record.get("pid").and_then(Value::as_u64) != Some(pid) {
+            record.insert("pid".into(), json!(pid));
+            record.insert("started".into(), json!(session::now()));
+        }
+    }
+    match event {
+        "UserPromptSubmit" => {
+            record.insert("status".into(), json!("working"));
+            if let Some(task) = field("prompt").and_then(prompt_task) {
+                record.insert("task".into(), json!(task));
+            }
+        }
+        // Compacting happens in the middle of work: the status stands.
+        "SessionStart" if !fresh && field("source") == Some("compact") => {}
+        _ => {
+            record.insert("status".into(), json!("waiting"));
+        }
+    }
+    session::write(&path, &record)
 }
 
 // ---- the settings file ------------------------------------------------------------
@@ -88,7 +166,8 @@ struct Found {
 }
 
 /// Recognises a hook command as Trellis's: the program is `trellis` or
-/// `trellis-app` (quoted or not) and its first argument `hook` or `session`.
+/// `trellis-app` (quoted or not) and what follows is what Trellis writes
+/// (`hook claude-code`) or once documented (`session start|update|end`).
 fn trellis_hook(command: &str) -> Option<Found> {
     let command = command.trim_start();
     let (program, rest) = match command.chars().next()? {
@@ -102,15 +181,16 @@ fn trellis_hook(command: &str) -> Option<Found> {
         }
     };
     let name = Path::new(program).file_name()?.to_str()?;
-    if !["trellis", "trellis-app", "trellis.exe", "trellis-app.exe"].contains(&name) {
+    if !["trellis", "trellis-app"].contains(&name) {
         return None;
     }
-    let word = rest.split_whitespace().next()?;
-    match word {
-        "hook" => Some(Found { program: program.to_string(), current: true }),
-        "session" => Some(Found { program: program.to_string(), current: false }),
-        _ => None,
-    }
+    let mut words = rest.split_whitespace();
+    let current = match (words.next()?, words.next()?) {
+        ("hook", CLAUDE_CODE) => true,
+        ("session", "start" | "update" | "end") => false,
+        _ => return None,
+    };
+    Some(Found { program: program.to_string(), current })
 }
 
 fn command_of(hook: &Value) -> Option<&str> {
@@ -222,23 +302,7 @@ fn write_settings(path: &Path, settings: &Map<String, Value>) -> Result<(), Stri
     let mut text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
     text.push('\n');
     let tmp = dir.join(format!("{name}.trellis-{}.tmp", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    let result = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .and_then(|mut file| {
-            if let Some(meta) = &previous {
-                file.set_permissions(meta.permissions())?;
-            }
-            file.write_all(text.as_bytes())?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&tmp, &path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.map_err(|e| fail("write", e))
+    crate::write_atomic(&path, &tmp, text.as_bytes(), previous.map(|m| m.permissions())).map_err(|e| fail("write", e))
 }
 
 // ---- status, connect, disconnect -----------------------------------------------------
@@ -256,15 +320,12 @@ pub struct Setup {
     pub settings: String,
     /// Where connecting keeps the previous settings file.
     pub backup: String,
-    /// The program a new connection would run; `None` when this build can't connect.
-    pub program: Option<String>,
-    /// Why the settings can't be read or edited, when they can't.
+    /// Why connecting can't work, when it can't: the settings can't be read
+    /// or edited, or this build has nothing for the hooks to run.
     pub problem: Option<String>,
 }
 
-fn is_file(program: &str) -> bool {
-    std::fs::metadata(program).is_ok_and(|m| m.is_file())
-}
+const NO_PROGRAM: &str = "This build of Trellis has nothing for the hooks to run. Build the trellis tool (cargo build -p trellis-cli) and start Trellis again.";
 
 /// The state the hooks in `settings` add up to.
 fn state_of(settings: &Map<String, Value>) -> Result<&'static str, String> {
@@ -272,24 +333,22 @@ fn state_of(settings: &Map<String, Value>) -> Result<&'static str, String> {
     if hooks.is_empty() {
         return Ok("none");
     }
-    let complete = EVENTS.iter().all(|event| hooks.iter().any(|(e, f)| e == event && f.current && is_file(&f.program)));
+    let complete = EVENTS.iter().all(|event| hooks.iter().any(|(e, f)| e == event && f.current && Path::new(&f.program).is_file()));
     let stray = hooks.iter().any(|(e, f)| !f.current || !EVENTS.contains(&e.as_str()));
     Ok(if complete && !stray { "connected" } else { "outdated" })
 }
 
-pub fn status_at(path: &Path, program: Option<&Path>) -> Setup {
-    let (state, problem) = match read_settings(path).and_then(|s| state_of(&s)) {
+fn setup(path: &Path, state: Result<&'static str, String>) -> Setup {
+    let settings = path.to_string_lossy().into_owned();
+    let (state, problem) = match state {
         Ok(state) => (state, None),
         Err(why) => ("none", Some(why)),
     };
-    let shown = path.to_string_lossy().into_owned();
-    Setup {
-        state,
-        backup: format!("{shown}{BACKUP_SUFFIX}"),
-        settings: shown,
-        program: program.map(|p| p.to_string_lossy().into_owned()),
-        problem,
-    }
+    Setup { state, backup: format!("{settings}{BACKUP_SUFFIX}"), settings, problem }
+}
+
+pub fn status_at(path: &Path) -> Setup {
+    setup(path, read_settings(path).and_then(|s| state_of(&s)))
 }
 
 /// Puts Trellis's four hooks in the settings at `path`, running `program`,
@@ -305,49 +364,53 @@ pub fn connect_at(path: &Path, program: &Path) -> Result<Setup, String> {
     let command = hook_command(program)?;
     let before = read_settings(path)?;
     let mut settings = before.clone();
+    // Checks the shape, and leaves emptied events where they are to be refilled.
     strip(&mut settings, false)?;
-    let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
-    let Value::Object(hooks) = hooks else {
-        return Err("\"hooks\" in the settings is not an object, so Trellis leaves the file alone".into());
-    };
+    let hooks = settings.entry("hooks").or_insert(Value::Null);
+    if hooks.is_null() {
+        *hooks = json!({});
+    }
     for event in EVENTS {
-        let Value::Array(groups) = hooks.entry(event).or_insert_with(|| json!([])) else {
-            return Err(format!("\"hooks.{event}\" in the settings is not a list, so Trellis leaves the file alone"));
-        };
         // The timeout (seconds) keeps a stuck disk from holding a session up.
-        groups.push(json!({ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }));
+        let group = json!({ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] });
+        if let Some(groups) = hooks.as_object_mut().and_then(|h| h.entry(event).or_insert_with(|| json!([])).as_array_mut()) {
+            groups.push(group);
+        }
     }
     if settings != before {
         write_settings(path, &settings)?;
     }
-    Ok(status_at(path, Some(program)))
+    Ok(setup(path, state_of(&settings)))
 }
 
 /// Takes Trellis's hooks out of the settings at `path`.
-pub fn disconnect_at(path: &Path, program: Option<&Path>) -> Result<Setup, String> {
+pub fn disconnect_at(path: &Path) -> Result<Setup, String> {
     let before = read_settings(path)?;
     let mut settings = before.clone();
     strip(&mut settings, true)?;
     if settings != before {
         write_settings(path, &settings)?;
     }
-    Ok(status_at(path, program))
+    Ok(setup(path, state_of(&settings)))
 }
 
 pub fn status() -> Setup {
-    match settings_path() {
-        Ok(path) => status_at(&path, PROGRAM.get().map(PathBuf::as_path)),
-        Err(why) => Setup { state: "none", settings: String::new(), backup: String::new(), program: None, problem: Some(why) },
+    let mut status = match settings_path() {
+        Ok(path) => status_at(&path),
+        Err(why) => return Setup { state: "none", settings: String::new(), backup: String::new(), problem: Some(why) },
+    };
+    if status.problem.is_none() && PROGRAM.get().is_none() {
+        status.problem = Some(NO_PROGRAM.into());
     }
+    status
 }
 
 pub fn connect() -> Result<Setup, String> {
-    let program = PROGRAM.get().ok_or("This build of Trellis has nothing for the hooks to run. Build the trellis tool (cargo build -p trellis-cli) and start Trellis again.")?;
-    connect_at(&settings_path()?, program)
+    connect_at(&settings_path()?, PROGRAM.get().ok_or(NO_PROGRAM)?)
 }
 
 pub fn disconnect() -> Result<Setup, String> {
-    disconnect_at(&settings_path()?, PROGRAM.get().map(PathBuf::as_path))
+    disconnect_at(&settings_path()?)
 }
 
 #[cfg(test)]
@@ -361,7 +424,7 @@ mod tests {
         assert_eq!(hook("trellis hook claude-code"), Some(("trellis".into(), true)));
         assert_eq!(hook("/Users/me/.cargo/bin/trellis session update --status waiting >/dev/null 2>&1 || true"), Some(("/Users/me/.cargo/bin/trellis".into(), false)));
         assert_eq!(hook("\"/opt/trellis\" session end"), Some(("/opt/trellis".into(), false)));
-        for other in ["", "trellis", "trellis status --json", "/bin/trellis-sync hook x", "echo trellis hook claude-code", "'unterminated hook", "npx trellis-lint session"] {
+        for other in ["", "trellis", "trellis hook", "trellis hook other-agent", "trellis session list", "trellis status --json", "/bin/trellis-sync hook claude-code", "echo trellis hook claude-code", "'unterminated hook claude-code", "npx trellis-lint session end"] {
             assert!(hook(other).is_none(), "{other:?}");
         }
     }

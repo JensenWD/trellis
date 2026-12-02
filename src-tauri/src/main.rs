@@ -98,10 +98,7 @@ fn main() {
     // "Connect Claude Code" installs. Updates a session record and exits
     // without ever starting the app.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("hook") {
-        if let Ok(cwd) = std::env::current_dir() {
-            trellis_core::connect::run_hook(&args[1..], &cwd);
-        }
+    if trellis_core::connect::run_hook(&args) {
         return;
     }
     // The hooks run this very binary, so they always match the app.
