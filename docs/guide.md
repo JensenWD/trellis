@@ -235,10 +235,11 @@ until it is merged, discarded or marked reviewed (an unreadable record is remove
 `run` is for an agent Trellis can't connect (aider, a script of your own): it runs the command in
 this terminal, signed in to the worktree while it runs: the agent is the command's name (or
 `--agent`), and so is the task (or `--task`; never the rest of the command line, which may hold a
-key), the process is the command's, the status
+key), the process is `trellis run`'s own (it lasts exactly as long as the command), the status
 *working*. When the command exits, the session ends: *done* when it exited with 0 or you stopped it
 (Ctrl-C, or closing the terminal), *failed* otherwise. `run` prints nothing of its own and exits
-as the command did. It can say when the agent is working, finished or gone, but not when it waits
+as the command did (killed by a signal, it is killed by the same one). A name or task it can't use, or
+a folder outside a worktree, is said before anything runs. It can say when the agent is working, finished or gone, but not when it waits
 for you: that takes hooks.
 
 <a id="connecting-claude-code"></a>

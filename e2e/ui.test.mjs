@@ -82,6 +82,26 @@ Leading spaces end up in the record &amp; break lookups.
 
 <!-- This is an auto-generated comment by CodeRabbit -->`;
 
+// HTML where it is not structure: in a table cell, in code at any depth.
+const EDGES = `| a | b |
+|---|---|
+| x | <div align="center">y</div> |
+
+Example:
+
+    <div>
+    <p>hi</p>
+    </div>
+
+1. Add:
+    \`\`\`html
+    <section>kept</section>
+    \`\`\`
+
+<pre>if (a < 10 && b > 5) {}</pre>
+
+&constructor; and <b>use \`</b>\` to close</b>`;
+
 export default async function ({ page, port, work, check, ghState }) {
   // ---- a branch and its remote copy on the same commit: one badge -----------------
   const loginSha = git(work, 'rev-parse', 'feature/login').trim();
@@ -111,6 +131,7 @@ export default async function ({ page, port, work, check, ghState }) {
           comments: [
             { author: { login: 'ann' }, body: 'Nice, **ship it**. <img src=x onerror="window.__cXss=1">', createdAt: '2026-11-30T12:00:00Z', url: 'https://github.com/acme/widgets/pull/7#issuecomment-1' },
             { author: { login: 'coderabbitai' }, body: CODERABBIT, createdAt: '2026-11-30T12:05:00Z', url: 'https://github.com/acme/widgets/pull/7#issuecomment-2' },
+            { author: { login: 'edgar' }, body: EDGES, createdAt: '2026-11-30T12:10:00Z', url: 'https://github.com/acme/widgets/pull/7#issuecomment-3' },
           ],
           reviews: [
             { author: { login: 'bob' }, body: 'One thing to fix.', state: 'CHANGES_REQUESTED', submittedAt: '2026-11-30T11:00:00Z' },
@@ -208,9 +229,9 @@ export default async function ({ page, port, work, check, ghState }) {
   // The pull request takes the detail panel's room.
   check((await page.locator(`.app:not([hidden]) .main.wide`).count()) === 1 && (await page.locator('.app:not([hidden]) .main > .detail').count()) === 0, 'no detail panel while a pull request is shown');
   // Its conversation: comments, reviews and threads on the diff, oldest first.
-  await page.waitForSelector('.pr-conversation h3:has-text("5 comments")');
+  await page.waitForSelector('.pr-conversation h3:has-text("6 comments")');
   const kinds = await page.locator('.pr-conversation > .pr-comment, .pr-conversation > .pr-thread').evaluateAll((els) => els.map((e) => e.className.split(' ')[0]));
-  check(JSON.stringify(kinds) === JSON.stringify(['pr-thread', 'pr-comment', 'pr-comment', 'pr-comment']), 'a thread, a review, comments, oldest first', kinds);
+  check(JSON.stringify(kinds) === JSON.stringify(['pr-thread', 'pr-comment', 'pr-comment', 'pr-comment', 'pr-comment']), 'a thread, a review, comments, oldest first', kinds);
   const thread = page.locator('.pr-thread');
   check((await thread.locator('.pr-thread-where').textContent()).includes('src/login.ts:12'), 'the thread says where');
   check((await thread.locator('.pr-thread-hunk .add').textContent()) === '+const name = input;', 'with the diff it is on');
@@ -245,6 +266,15 @@ export default async function ({ page, port, work, check, ghState }) {
   check(said.includes('<script>window.__crXss=2</script>') && (await page.locator('.pr-conversation script').count()) === 0, 'a script is text');
   check(!said.includes('auto-generated'), 'comments left out');
   check(!(await page.evaluate(() => window.__crXss)) && (await rabbit.locator('[onclick], a[href]').count()) === 0, 'and nothing in it runs');
+
+  const edges = page.locator('.pr-comment:has(.pr-comment-head strong:text-is("edgar")) .pr-comment-body');
+  check((await edges.locator('table').count()) === 1 && (await edges.locator('table tr').count()) === 2 && (await edges.locator('table td').last().textContent()) === 'y', 'a block tag in a table cell keeps the table whole', await edges.innerHTML());
+  const code = await edges.locator('pre.md-code').allTextContents();
+  check(code.includes('<div>\n<p>hi</p>\n</div>'), 'an indented code block stays code, every line', code);
+  check(code.includes('<section>kept</section>') && (await edges.locator('section, .md-p').count()) === 0, 'a fence in a list item stays code', code);
+  check(code.includes('if (a < 10 && b > 5) {}'), 'a < that starts no tag stays in <pre>', code);
+  check((await edges.textContent()).includes('&constructor;'), 'a reference named like a JavaScript built-in is text');
+  check((await edges.locator('strong').textContent()) === 'use </b> to close' && (await edges.locator('strong code').textContent()) === '</b>', 'a closing tag in code closes nothing');
   await page.click('button[aria-label="Close pull request"]');
   check((await page.locator('.app:not([hidden]) .main > .detail').count()) === 1, 'the detail panel comes back');
 

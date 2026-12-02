@@ -667,6 +667,18 @@ fn state_of(agent: &Agent, settings: &Map<String, Value>) -> Result<&'static str
     Ok(if complete && !stray { "connected" } else { "outdated" })
 }
 
+/// Whether the agent has been used here: its configuration folder holds
+/// something besides what Trellis writes there (connecting makes the folder).
+fn used_in(agent: &Agent, dir: &Path) -> bool {
+    let ours = Path::new(agent.file).components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name != ours && !name.starts_with(&format!("{ours}{BACKUP_SUFFIX}")) && !name.starts_with(&format!("{ours}.trellis-"))
+        })
+    })
+}
+
 fn setup(agent: &Agent, path: &Path, state: Result<&'static str, String>) -> Setup {
     let settings = path.to_string_lossy().into_owned();
     let (state, problem) = match state {
@@ -678,7 +690,7 @@ fn setup(agent: &Agent, path: &Path, state: Result<&'static str, String>) -> Set
         let real = target(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| settings.clone());
         format!("{real}{BACKUP_SUFFIX}")
     });
-    let installed = config_dir(agent).is_ok_and(|dir| dir.is_dir());
+    let installed = config_dir(agent).is_ok_and(|dir| used_in(agent, &dir));
     Setup { agent: agent.id, name: agent.name, state, settings, backup, problem, installed, note: agent.note }
 }
 
@@ -737,7 +749,8 @@ pub fn disconnect_at(agent: &Agent, path: &Path) -> Result<Setup, String> {
     let mut settings = before.clone();
     strip(&mut settings, agent.layout, true)?;
     if agent.layout == Layout::Own && settings.keys().all(|k| k == "version") {
-        match std::fs::remove_file(target(path)?) {
+        // The file, or the link to it (a dotfiles copy behind it stays).
+        match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("Could not remove {}: {e}", path.display())),
             _ => {}
         }
@@ -881,6 +894,36 @@ mod tests {
         assert_eq!(disconnect_at(agent, &path).unwrap().state, "none");
         assert!(!path.exists(), "the file is gone");
         assert!(!path.with_file_name(format!("trellis.json{BACKUP_SUFFIX}")).exists(), "and keeps no backup");
+        // Kept in dotfiles behind a link: the link goes, the dotfiles copy stays,
+        // and connecting again works.
+        #[cfg(unix)]
+        {
+            let real = dir.join("dotfiles-trellis.json");
+            std::fs::write(&real, "{}").unwrap();
+            std::os::unix::fs::symlink(&real, &path).unwrap();
+            connect_at(agent, &path, &program).unwrap();
+            disconnect_at(agent, &path).unwrap();
+            assert!(std::fs::symlink_metadata(&path).is_err() && real.exists(), "the link is removed, not what it points to");
+            assert_eq!(connect_at(agent, &path, &program).unwrap().state, "connected");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_only_trellis_wrote_in_is_not_an_agent_used_here() {
+        let codex = agent("codex").unwrap();
+        let (dir, program) = scratch("used");
+        let home = dir.join("codex-home");
+        assert!(!used_in(codex, &home), "no folder");
+        connect_at(codex, &home.join("hooks.json"), &program).unwrap();
+        connect_at(codex, &home.join("hooks.json"), &dir.join("trellis")).unwrap();
+        assert!(!used_in(codex, &home), "only Trellis's hooks (and their backup)");
+        std::fs::write(home.join("config.toml"), "").unwrap();
+        assert!(used_in(codex, &home), "Codex's own configuration");
+        let copilot = agent("copilot-cli").unwrap();
+        let home = dir.join("copilot-home");
+        connect_at(copilot, &home.join(copilot.file), &program).unwrap();
+        assert!(!used_in(copilot, &home));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

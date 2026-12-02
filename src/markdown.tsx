@@ -302,17 +302,19 @@ const NAMED: Record<string, string> = {
 
 /** The character a reference stands for, or null for a name Trellis doesn't know. */
 function entity(m: RegExpExecArray): string | null {
-  if (m[3] !== undefined) return NAMED[m[3]] ?? null;
+  // Own names only: `&constructor;` is not a reference.
+  if (m[3] !== undefined) return Object.hasOwn(NAMED, m[3]) ? NAMED[m[3]] : null;
   const code = m[1] !== undefined ? parseInt(m[1], 10) : parseInt(m[2], 16);
   // Nothing, a lone surrogate or past Unicode is the replacement character, as browsers do.
   return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? '\ufffd' : String.fromCodePoint(code);
 }
 
-/** HTML text as characters: tags gone, references read. */
+/** HTML text as characters: tags gone, references read. A `<` that starts
+ *  no tag (`a < 10`) stays. */
 function htmlText(s: string): string {
   let out = '';
   let i = 0;
-  const text = s.replace(/<[^<>]*>/g, '');
+  const text = s.replace(/<\/?[A-Za-z][^<>]*>/g, '');
   while (i < text.length) {
     const m = text[i] === '&' ? ENTITY.exec(text.slice(i, i + 40)) : null;
     const c = m && entity(m);
@@ -331,15 +333,49 @@ function attr(attrs: string, name: string): string | null {
   return htmlText(m[1] ?? m[2] ?? m[3] ?? '');
 }
 
+/** Where the code spans in `text` are: a run of backticks to the next run
+ *  as long. Each run is looked at once. */
+function codeSpans(text: string): [number, number][] {
+  const runs = [...text.matchAll(/`+/g)].map((m) => [m.index, m[0].length] as const);
+  // Every run of each length, in order, and how far each list has been used.
+  const byLength = new Map<number, number[]>();
+  runs.forEach(([, length], n) => {
+    const list = byLength.get(length);
+    if (list) list.push(n);
+    else byLength.set(length, [n]);
+  });
+  const used = new Map<number, number>();
+  const spans: [number, number][] = [];
+  let n = 0;
+  while (n < runs.length) {
+    const [start, length] = runs[n];
+    const list = byLength.get(length)!;
+    let at = used.get(length) ?? 0;
+    while (at < list.length && list[at] <= n) at++;
+    used.set(length, at);
+    if (at < list.length) {
+      const close = list[at];
+      spans.push([start, runs[close][0] + length]);
+      n = close + 1;
+    } else n++;
+  }
+  return spans;
+}
+
 /** The inline tags in `text` that are closed, by where each opens: where its
  *  closing tag starts and ends, the same tag opened again inside it counted.
- *  One pass over the text, however many tags are never closed. */
+ *  Tags in code spans are text. One pass over the text, however many tags
+ *  are never closed. */
 function inlinePairs(text: string): Map<number, [number, number]> {
   const pairs = new Map<number, [number, number]>();
   const open = new Map<string, number[]>();
+  const code = codeSpans(text);
+  let span = 0;
   const re = new RegExp(`<(/?)(${INLINE_NAMES})(?=[\\s/>])[^<>]*>`, 'g');
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
+    while (span < code.length && code[span][1] <= m.index) span++;
+    if (span < code.length && code[span][0] <= m.index) continue;
     let stack = open.get(m[2]);
     if (!stack) open.set(m[2], (stack = []));
     if (!m[1]) stack.push(m.index);
@@ -691,11 +727,15 @@ interface HtmlElement {
 type HtmlNode = { t: 'md'; text: string } | { t: 'pre'; text: string } | HtmlElement;
 
 /** Tags that are or hold blocks. The text between them is read as Markdown.
- *  Sticky: matched where the reader is, within its line. */
+ *  Sticky: matched where the reader is. A tag may run onto the next line. */
 const BLOCK_TAG =
-  /<(\/?)(details|summary|blockquote|div|center|p|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|dl|dt|dd|h[1-6]|pre|hr|picture|section|article|figure|figcaption)(?=[\s/>])([^<>\n]*)>/y;
+  /<(\/?)(details|summary|blockquote|div|center|p|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|dl|dt|dd|h[1-6]|pre|hr|picture|section|article|figure|figcaption)(?=[\s/>])([^<>]*)>/y;
 /** Deeper than this, block tags are dropped and what they hold is shown flat. */
 const MAX_HTML_DEPTH = 24;
+
+/** A line past its quote markers and indentation: where a fence in a quote
+ *  or a list item opens. */
+const unquoted = (line: string) => line.replace(/^(?:[ \t]*>)*[ \t]*/, '');
 
 /** Whether opening `tag` first closes `open`, as HTML does: a list item the
  *  next item, a cell the next cell or row, a paragraph any block. */
@@ -715,10 +755,13 @@ const alignOf = (attrs: string): Align => {
 };
 
 /** Pull request text as a tree of its block HTML tags, with the Markdown
- *  between them as text. Code (fenced, indented after a blank line, inline)
- *  is copied as it is; `<pre>` holds text, not Markdown. A tag closes the
- *  nearest open one of its name (and what is open inside it); a closing tag
- *  with nothing to close is dropped, and what is left open at the end ends there. */
+ *  between them as text. A block tag is read as one where HTML blocks begin:
+ *  at the start of a line, or inside another; elsewhere (a table cell, a list
+ *  item's text) it is left to the inline reader. Code (fenced, at any depth
+ *  of quotes and lists; indented after a blank line; inline) is copied as it
+ *  is; `<pre>` holds text, not Markdown. A tag closes the nearest open one of
+ *  its name (and what is open inside it); a closing tag with nothing to close
+ *  is dropped, and what is left open at the end ends there. */
 function htmlTree(source: string): HtmlNode[] {
   const root: HtmlElement = { t: 'el', tag: '', align: null, open: false, start: null, children: [] };
   const stack: HtmlElement[] = [root];
@@ -731,18 +774,30 @@ function htmlTree(source: string): HtmlNode[] {
   let i = 0;
   let atStart = true;
   let lastBlank = true;
+  // In an indented code block: its lines go on while blank or indented.
+  let indented = false;
+  // Nothing but space and block tags on this line so far.
+  let bare = true;
   while (i < source.length) {
     const nl = source.indexOf('\n', i);
     const lineEnd = nl < 0 ? source.length : nl;
     if (atStart) {
       const line = source.slice(i, lineEnd);
-      const opened = fenceOf(line);
+      bare = true;
+      if (indented && (blank(line) || indentOf(line) >= 4)) {
+        md += source.slice(i, lineEnd + 1);
+        i = lineEnd + 1;
+        lastBlank = blank(line);
+        continue;
+      }
+      indented = false;
+      const opened = fenceOf(unquoted(line));
       if (opened) {
         // To the end of the line closing the fence.
         let j = lineEnd + 1;
         while (j < source.length) {
           const e = source.indexOf('\n', j);
-          const close = source.slice(j, e < 0 ? source.length : e).trim();
+          const close = unquoted(source.slice(j, e < 0 ? source.length : e)).trim();
           j = e < 0 ? source.length : e + 1;
           if (close.startsWith(opened.fence) && /^([`~])\1*$/.test(close)) break;
         }
@@ -752,6 +807,7 @@ function htmlTree(source: string): HtmlNode[] {
         continue;
       }
       if (lastBlank && !blank(line) && indentOf(line) >= 4) {
+        indented = true;
         md += source.slice(i, lineEnd + 1);
         i = lineEnd + 1;
         lastBlank = false;
@@ -773,56 +829,66 @@ function htmlTree(source: string): HtmlNode[] {
         const end = close < 0 || close >= lineEnd ? j + run : close + run;
         md += source.slice(j, end);
         j = end;
+        bare = false;
         continue;
       }
       if (c === '\\' && source[j + 1] === '<') {
         md += '\\<';
         j += 2;
+        bare = false;
         continue;
       }
       let m: RegExpExecArray | null = null;
-      if (c === '<') {
+      if (c === '<' && (bare || stack.length > 1)) {
         BLOCK_TAG.lastIndex = j;
         m = BLOCK_TAG.exec(source);
       }
       if (!m) {
         md += c;
         j++;
+        if (c !== ' ' && c !== '\t') bare = false;
         continue;
       }
       const [whole, closing, tag, attrs] = m;
       j += whole.length;
-      if (stack.length > MAX_HTML_DEPTH) continue;
-      flush();
-      if (closing) {
-        const at = stack.map((e) => e.tag).lastIndexOf(tag);
-        if (at > 0) stack.length = at;
-        continue;
+      // Past the deepest nesting read, opening tags are dropped; closing ones still close.
+      if (closing || stack.length <= MAX_HTML_DEPTH) {
+        flush();
+        if (closing) {
+          const at = stack.map((e) => e.tag).lastIndexOf(tag);
+          if (at > 0) stack.length = at;
+        } else {
+          while (stack.length > 1 && closes(top().tag, tag)) stack.pop();
+          if (tag === 'pre') {
+            // Its text, to `</pre>`, wherever that is.
+            const end = /<\/pre\s*>/g;
+            end.lastIndex = j;
+            const found = end.exec(source);
+            const raw = source.slice(j, found ? found.index : source.length);
+            top().children.push({ t: 'pre', text: htmlText(raw).replace(/^\n/, '').replace(/\n$/, '') });
+            j = found ? found.index + found[0].length : source.length;
+          } else {
+            const start = tag === 'ol' ? parseInt(attr(attrs, 'start') ?? '', 10) : NaN;
+            const el: HtmlElement = {
+              t: 'el',
+              tag,
+              align: tag === 'center' ? 'center' : alignOf(attrs),
+              open: tag === 'details' && attr(attrs, 'open') !== null,
+              start: Number.isFinite(start) && start >= 0 && start < 1e9 ? start : null,
+              children: [],
+            };
+            top().children.push(el);
+            if (tag !== 'hr') stack.push(el);
+          }
+        }
       }
-      while (stack.length > 1 && closes(top().tag, tag)) stack.pop();
-      if (tag === 'pre') {
-        // Its text, to `</pre>`, wherever that is.
-        const end = /<\/pre\s*>/g;
-        end.lastIndex = j;
-        const found = end.exec(source);
-        const raw = source.slice(j, found ? found.index : source.length);
-        top().children.push({ t: 'pre', text: htmlText(raw).replace(/^\n/, '').replace(/\n$/, '') });
-        i = found ? found.index + found[0].length : source.length;
+      // A tag (or a <pre>) that ran onto later lines: go on from its end.
+      if (j > lineEnd) {
+        i = j;
         atStart = false;
         jumped = true;
         break;
       }
-      const start = tag === 'ol' ? parseInt(attr(attrs, 'start') ?? '', 10) : NaN;
-      const el: HtmlElement = {
-        t: 'el',
-        tag,
-        align: tag === 'center' ? 'center' : alignOf(attrs),
-        open: tag === 'details' && attr(attrs, 'open') !== null,
-        start: Number.isFinite(start) && start >= 0 && start < 1e9 ? start : null,
-        children: [],
-      };
-      top().children.push(el);
-      if (tag !== 'hr') stack.push(el);
     }
     if (jumped) continue;
     if (nl >= 0) md += '\n';

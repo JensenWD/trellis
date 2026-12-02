@@ -406,7 +406,8 @@ export async function openTerminal(ctx: Ctx, wt: Worktree) {
   try {
     const done = await core<{ how: 'focused' | 'opened'; title: string | null }>('openTerminal', {
       path: wt.path,
-      pid: stateOf(ctx, wt.path)?.agent?.pid ?? null,
+      // Only an agent still there: a finished or crashed one's process id may be another program's now.
+      pid: agentPresent(stateOf(ctx, wt.path)?.agent) ? stateOf(ctx, wt.path)?.agent?.pid ?? null : null,
       others: ctx.snap.worktrees.map((w) => w.path),
     });
     // A focused tab is its own answer: Ghostty comes forward.
@@ -536,8 +537,15 @@ async function applySetup(ctx: Ctx, cmd: 'agentConnect' | 'agentDisconnect', set
   }
 }
 
+/** `setup` as it is now: the settings may have changed since the menu was built. */
+async function freshSetup(setup: AgentSetup): Promise<AgentSetup> {
+  await loadAgentSetups();
+  return agentSetups?.find((s) => s.agent === setup.agent) ?? setup;
+}
+
 /** Puts Trellis's hooks in an agent's settings, after saying exactly what that does. */
-export async function connectAgent(ctx: Ctx, setup: AgentSetup) {
+export async function connectAgent(ctx: Ctx, menuSetup: AgentSetup) {
+  const setup = await freshSetup(menuSetup);
   const { name } = setup;
   if (setup.problem) {
     await ctx.ask({ title: `${name} can’t be connected`, message: setup.problem, confirmLabel: 'OK' });
@@ -567,7 +575,8 @@ export async function connectAgent(ctx: Ctx, setup: AgentSetup) {
   await applySetup(ctx, 'agentConnect', setup, setup.note ? { title: done, detail: setup.note } : `${done}. New sessions will show up under Workspaces.`);
 }
 
-export async function disconnectAgent(ctx: Ctx, setup: AgentSetup) {
+export async function disconnectAgent(ctx: Ctx, menuSetup: AgentSetup) {
+  const setup = await freshSetup(menuSetup);
   const { name } = setup;
   const a = await ctx.ask({
     title: `Disconnect ${name}?`,

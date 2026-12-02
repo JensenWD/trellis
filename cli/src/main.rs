@@ -135,8 +135,8 @@ fn run(args: &[String], cwd: &Path) -> Result<Value, Failure> {
 
 /// `trellis run [--agent <name>] [--task <text>] -- <command> [<args>…]`:
 /// runs the command in this terminal, signed in to this worktree as an
-/// agent session while it runs. Returns the exit code to leave with.
-fn run_agent(args: &[String], cwd: &Path) -> Result<i32, Failure> {
+/// agent session while it runs. Returns how the command ended.
+fn run_agent(args: &[String], cwd: &Path) -> Result<ExitStatus, Failure> {
     let split = args.iter().position(|a| a == "--").ok_or_else(|| Failure::Usage("put -- before the command to run".into()))?;
     let o = Options::parse(&args[..split], &["agent", "task"], &[])?;
     let command = &args[split + 1..];
@@ -147,18 +147,42 @@ fn run_agent(args: &[String], cwd: &Path) -> Result<i32, Failure> {
     };
     // Not the command line: what follows the program may be a key or a password.
     let task = o.get("task").unwrap_or(&name).to_string();
-    // Outside a worktree there is nowhere to sign in: said before anything runs.
-    session::record_path(cwd).map_err(Failure::Error)?;
-    let mut child = Command::new(program).args(&command[1..]).spawn().map_err(|e| Failure::Error(format!("Could not run {program}: {e}")))?;
+    // Signed in before anything runs, so a worktree, a name or a task that
+    // can't be used is said first. Its process is this one, which lasts
+    // exactly as long as the command.
+    let start = session::Start { agent: &name, task: &task, session: None, pid: Some(std::process::id() as u64) };
+    let started = session::start(cwd, &start).map_err(Failure::Error)?;
+    let id = started["record"]["session"].as_str().unwrap_or_default().to_string();
+    let mut child = match Command::new(program).args(&command[1..]).spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            // Nothing ran: no session to show.
+            let _ = session::clear(cwd);
+            return Err(Failure::Error(format!("Could not run {program}: {e}")));
+        }
+    };
     // Ctrl-C, or closing the terminal, is for the agent: this stays to say how it ended.
     keep_running();
-    let start = session::Start { agent: &name, task: &task, session: None, pid: Some(child.id() as u64) };
-    let id = session::start(cwd, &start).ok().and_then(|v| v["record"]["session"].as_str().map(str::to_string));
     let status = child.wait().map_err(|e| Failure::Error(format!("Lost track of {program}: {e}")))?;
-    if let Some(id) = id {
-        let _ = session::end_session(cwd, &id, ended_well(&status));
+    let _ = session::end_session(cwd, &id, ended_well(&status));
+    Ok(status)
+}
+
+/// Leaves as the command did: with its exit code, or, when a signal ended
+/// it, by that same signal, so a shell running a loop stops on Ctrl-C.
+fn exit_as(status: &ExitStatus) -> ! {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            // SAFETY: restoring a signal's default action and raising it have no preconditions.
+            unsafe {
+                libc::signal(signal, libc::SIG_DFL);
+                libc::raise(signal);
+            }
+        }
     }
-    Ok(exit_code(&status))
+    std::process::exit(exit_code(status))
 }
 
 /// Whether the agent ended as agents do: exiting 0, or stopped by the user
@@ -217,7 +241,7 @@ fn main() {
     // Everything after `run`, `--help` included, is the agent's.
     if args.first().map(String::as_str) == Some("run") {
         match run_agent(&args[1..], &cwd()) {
-            Ok(code) => std::process::exit(code),
+            Ok(status) => exit_as(&status),
             Err(failure) => fail(failure),
         }
     }

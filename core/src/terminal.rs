@@ -11,7 +11,9 @@ use crate::{git, workspaces};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-const TIMEOUT: u64 = 5;
+/// Long enough for the user to answer macOS's question the first time
+/// (may Trellis control Ghostty?), which holds the script until they do.
+const TIMEOUT: u64 = 120;
 
 /// What runs the scripts: macOS's `osascript`, or a stand-in the browser
 /// tests name in `TRELLIS_OSASCRIPT` (so they never drive a real Ghostty).
@@ -82,7 +84,7 @@ fn script(source: &str, args: &[&str]) -> Result<String, String> {
         } else if e.contains("-1728") || e.contains("Can’t get") || e.contains("Can't get") {
             "This Ghostty can't be scripted: Trellis needs Ghostty 1.3 or later.".into()
         } else if e.contains("timed out") {
-            "Ghostty did not answer.".into()
+            "Ghostty did not answer. If macOS asked whether Trellis may control Ghostty, allow it and try again.".into()
         } else {
             format!("Ghostty did not answer: {e}")
         }
