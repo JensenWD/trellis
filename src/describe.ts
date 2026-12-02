@@ -186,6 +186,8 @@ export function opFailure(op: string, p: Record<string, unknown>, snap: Snapshot
 
 /** A failure that stopped on conflicts rather than failing outright. */
 export function stoppedOnConflicts(error: string): boolean {
-  // git says "CONFLICT (content): …", "Automatic merge failed; fix conflicts…", "could not apply …".
-  return /\bconflicts?\b|could not apply/i.test(error);
+  // git says "CONFLICT (content): …", "Automatic merge failed; fix conflicts…",
+  // "could not apply …", "after resolving the conflicts". The bare word is not
+  // enough: it is in other errors, and in branch and file names.
+  return /CONFLICT \(|Automatic merge failed|could not apply|after resolving the conflicts|Resolve all conflicts manually/.test(error);
 }

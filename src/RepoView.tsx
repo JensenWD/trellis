@@ -357,8 +357,12 @@ export function RepoView({
     ): Promise<OpResult> => {
       setBusy((n) => n + 1);
       // Worded before it runs: afterwards the branch or stash may be gone.
-      const words = describeOp(name, params, snapRef.current);
-      const where = opts.root && opts.root !== rootRef.current ? ` (in ${opts.root})` : '';
+      // In another worktree, with that worktree's branch: this tab's is not the one acted on.
+      const elsewhere = opts.root && opts.root !== rootRef.current ? opts.root : null;
+      const there = elsewhere ? snapRef.current?.worktrees.find((w) => w.path === elsewhere) : null;
+      const view = elsewhere && snapRef.current ? { ...snapRef.current, branch: there?.branch ?? null, head: there?.head ?? null, opState: null } : snapRef.current;
+      const words = describeOp(name, params, view);
+      const where = elsewhere ? ` (in ${elsewhere})` : '';
       try {
         const res = await core<{ message: string | null; recorded?: boolean } & Record<string, unknown>>('op', {
           root: opts.root ?? rootRef.current,
@@ -709,7 +713,6 @@ export function RepoView({
               axis="x"
               className="edge-left"
               label="Sidebar width"
-              size={(el) => el.closest('.main')?.querySelector(':scope > .sidebar')?.getBoundingClientRect().width ?? 0}
               room={(el) => sideRoom(el, 'detail')}
             />
             <Splitter
@@ -718,7 +721,6 @@ export function RepoView({
               dir={-1}
               className="edge-right"
               label="Detail panel width"
-              size={(el) => el.closest('.main')?.querySelector(':scope > .detail')?.getBoundingClientRect().width ?? 0}
               room={(el) => sideRoom(el, 'side')}
             />
             <Graph

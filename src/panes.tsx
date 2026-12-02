@@ -66,6 +66,14 @@ function apply(id: PaneId, value: number | null) {
   }
 }
 
+/** The size pane `id` is set to: what a drag or a key press starts from.
+ *  Never the size measured on screen, which a narrow window or a short list
+ *  makes smaller than the setting without the user having chosen it. */
+function current(id: PaneId): number {
+  const set = parseFloat(document.documentElement.style.getPropertyValue(`--pane-${id}`));
+  return Number.isFinite(set) ? set : PANES[id].def;
+}
+
 /** Puts the remembered sizes in place; called once at startup. */
 export function applySavedPanes() {
   for (const [id, value] of Object.entries(saved())) {
@@ -82,14 +90,13 @@ export function sideRoom(el: HTMLElement, other: 'side' | 'detail'): number {
   return (main?.getBoundingClientRect().width ?? window.innerWidth) - used - MIN_CENTER;
 }
 
-/** A drag handle that resizes pane `id`. `size` reads the pane's size when a
- *  drag starts (and `total`, for a ratio, the space it shares); `dir` is -1
- *  when the pane grows as the pointer moves left or up; `room` caps it. */
+/** A drag handle that resizes pane `id`. `total` reads, for a ratio, the
+ *  space the two panes share; `dir` is -1 when the pane grows as the pointer
+ *  moves left or up; `room` caps it. */
 export function Splitter({
   id,
   axis,
   dir = 1,
-  size,
   total,
   room,
   className = '',
@@ -98,14 +105,13 @@ export function Splitter({
   id: PaneId;
   axis: 'x' | 'y';
   dir?: 1 | -1;
-  size: (handle: HTMLElement) => number;
   total?: (handle: HTMLElement) => number;
   room?: (handle: HTMLElement) => number;
   className?: string;
   label: string;
 }) {
   const spec: Spec = PANES[id];
-  const drag = useRef<{ from: number; size: number; total: number; value: number } | null>(null);
+  const drag = useRef<{ from: number; size: number; total: number; value: number; moved: boolean } | null>(null);
 
   const limits = (el: HTMLElement, totalPx: number) => {
     if (spec.ratio) return { lo: spec.min, hi: spec.max, scale: totalPx || 1 };
@@ -123,8 +129,8 @@ export function Splitter({
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
     const t = total ? total(el) : 0;
-    const s = size(el);
-    drag.current = { from: axis === 'x' ? e.clientX : e.clientY, size: s, total: t, value: spec.ratio ? s / (t || 1) : s };
+    const value = current(id);
+    drag.current = { from: axis === 'x' ? e.clientX : e.clientY, size: spec.ratio ? value * (t || 1) : value, total: t, value, moved: false };
     document.body.classList.add('pane-dragging', `pane-dragging-${axis}`);
   };
 
@@ -133,6 +139,8 @@ export function Splitter({
     if (!d) return;
     const { lo, hi, scale } = limits(e.currentTarget, d.total);
     const moved = ((axis === 'x' ? e.clientX : e.clientY) - d.from) * dir;
+    if (!moved && !d.moved) return;
+    d.moved = true;
     set(clamp((d.size + moved) / scale, lo, hi));
   };
 
@@ -141,7 +149,8 @@ export function Splitter({
     if (!d) return;
     drag.current = null;
     document.body.classList.remove('pane-dragging', `pane-dragging-${axis}`);
-    save(id, d.value);
+    // A click on the handle is not a choice of size.
+    if (d.moved) save(id, d.value);
   };
 
   const reset = () => {
@@ -163,7 +172,7 @@ export function Splitter({
     const el = e.currentTarget;
     const t = total ? total(el) : 0;
     const { lo, hi, scale } = limits(el, t);
-    const value = clamp((size(el) + sign * dir * step) / scale, lo, hi);
+    const value = clamp((current(id) * scale + sign * dir * step) / scale, lo, hi);
     apply(id, value);
     save(id, value);
   };

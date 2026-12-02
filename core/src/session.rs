@@ -306,6 +306,10 @@ pub fn update(cwd: &Path, status: &str, task: Option<&str>) -> Result<Value, Str
     let mut record = load(&path)
         .map_err(|why| format!("The session record can't be updated: {why}"))?
         .ok_or("There is no session record in this worktree. Start one with: trellis session start")?;
+    // A review mark is for the work as it stood: any change of status ends it.
+    if record.get("status").and_then(Value::as_str) != Some(status) {
+        record.remove("reviewed");
+    }
     record.insert("status".into(), json!(status));
     if let Some(task) = task {
         record.insert("task".into(), json!(required("task", task, 200)?));
@@ -337,13 +341,15 @@ pub fn reopen(record: &mut Map<String, Value>) {
 }
 
 /// Marks `record` as a session that has ended: status `done` (unless it
-/// failed) and `ended` now.
+/// failed) and `ended` now. One that had already said it was done or failed
+/// keeps its review mark: nothing happened since the mark was made.
 pub fn finish(record: &mut Map<String, Value>) {
-    if record.get("status").and_then(Value::as_str) != Some("failed") {
+    let status = record.get("status").and_then(Value::as_str);
+    if !matches!(status, Some("done" | "failed")) {
         record.insert("status".into(), json!("done"));
+        record.remove("reviewed");
     }
     record.insert("ended".into(), json!(now()));
-    record.remove("reviewed");
 }
 
 /// Ends the session in the worktree at `cwd`, keeping its record: status

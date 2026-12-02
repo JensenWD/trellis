@@ -218,10 +218,11 @@ pub fn judge(
         Process::Running(_) => {
             ("idle", format!("Process {pid} is running, but nothing has changed in the last {minutes} minutes."))
         }
+        // Nothing happening is what waiting looks like: it never goes stale.
+        Process::Unknown if waiting => ("waiting", "Waiting for your input (no process to check).".into()),
         Process::Unknown if !recent => {
             ("stale", format!("No process to check, and nothing has changed in the last {minutes} minutes."))
         }
-        Process::Unknown if waiting => ("waiting", "Waiting for your input (no process to check; recent activity).".into()),
         Process::Unknown => ("live", "Working (no process to check; recent activity).".into()),
     }
 }
@@ -687,10 +688,22 @@ pub fn attention(roots: &[String]) -> Vec<Queued> {
     out
 }
 
+/// Why work can't be marked reviewed while its agent is still going.
+pub const NOT_FINISHED: &str = "The agent in this workspace is not finished, so there is nothing to mark as reviewed yet.";
+
 /// Marks the work of the agent in the worktree at `path` as reviewed, which
 /// takes it out of the review queue (or, with `reviewed` false, puts it back).
 pub fn set_reviewed(repo: &RepoInfo, path: &str, reviewed: bool) -> Result<(), String> {
     let job = find(repo, path, git::READ_TIMEOUT)?;
+    // Only finished work can be reviewed: a mark on an agent that is back at
+    // work would hide what it finishes next.
+    if reviewed {
+        if let Some(agent) = inspect(&job, now()).agent {
+            if !agent.unreadable && !matches!(agent.liveness, "done" | "failed" | "stale") {
+                return Err(NOT_FINISHED.into());
+            }
+        }
+    }
     let admin = job.admin.ok_or("Trellis can't find this worktree's git directory")?;
     crate::session::set_reviewed(&admin, reviewed)
 }
@@ -917,6 +930,7 @@ mod tests {
         assert_eq!(j("waiting", run, recent), "waiting", "waiting for input is its own verdict, not idle");
         assert_eq!(j("waiting", run, quiet), "waiting", "however long it waits");
         assert_eq!(j("waiting", Process::Unknown, recent), "waiting");
+        assert_eq!(j("waiting", Process::Unknown, quiet), "waiting", "with no process to check, quiet is still waiting: it must not leave Needs you");
         assert_eq!(j("working", Process::Gone, recent), "stale", "a crashed agent is stale, whatever its record says");
         assert_eq!(j("working", Process::Running(Some(now - 10)), recent), "stale", "a reused process id");
         assert_eq!(j("working", Process::Unknown, recent), "live");

@@ -402,9 +402,16 @@ pub fn create(root: &Path, p: &Value) -> Result<Created, String> {
     Ok(Created { url, number })
 }
 
-/// Opens a web page in the default browser: only `https://` links.
+/// Whether `url` is a web link: `http://` or `https://` in any case, the
+/// links rich text shows, with no white space or control characters.
+fn web_link(url: &str) -> bool {
+    let scheme = |s: &str| url.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s));
+    (scheme("https://") || scheme("http://")) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Opens a web page in the default browser: only web links.
 pub fn open_url(url: &str) -> Result<(), String> {
-    let ok = url.starts_with("https://") && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+    let ok = web_link(url);
     if !ok {
         return Err(format!("Not a web link: {url}"));
     }
@@ -422,6 +429,16 @@ pub fn open_url(url: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_web_links_open() {
+        for url in ["https://example.com/a?b=c#d", "http://example.com/docs", "HTTPS://EXAMPLE.COM", "Http://example.com"] {
+            assert!(web_link(url), "{url}");
+        }
+        for url in ["", "http", "file:///etc/passwd", "javascript:alert(1)", "ftp://example.com", "-https://example.com", "https://a b", "https://a\nb", "mailto:a@example.com"] {
+            assert!(!web_link(url), "{url}");
+        }
+    }
 
     #[test]
     fn check_states_roll_up() {

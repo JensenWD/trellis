@@ -302,7 +302,6 @@ export function WorkspacePanel({ path }: { path: string }) {
           axis="y"
           className="between"
           label="Commits and changed files"
-          size={(el) => el.previousElementSibling?.querySelector('.file-list')?.getBoundingClientRect().height ?? 0}
         />
       )}
 

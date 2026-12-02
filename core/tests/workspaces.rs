@@ -494,6 +494,25 @@ fn sessions_written_by_the_tool_are_what_the_app_reads() {
     let ws = f.get(&agent);
     assert!(ws["agent"]["reviewed"].is_null() && ws["attention"] == "working", "{ws}");
 
+    // Only finished work can be marked: a mark on a working agent would hide what it finishes next.
+    assert_eq!(workspaces::set_reviewed(&repo, agent.to_str().unwrap(), true).unwrap_err(), workspaces::NOT_FINISHED);
+    assert!(f.get(&agent)["agent"]["reviewed"].is_null());
+    // Done, marked, and then its session ends: nothing happened since the mark, so it stays.
+    session::update(&agent, "done", None).unwrap();
+    workspaces::set_reviewed(&repo, agent.to_str().unwrap(), true).unwrap();
+    session::end(&agent).unwrap();
+    let ws = f.get(&agent);
+    assert!(ws["agent"]["reviewed"].as_i64().is_some() && ws["attention"] == "quiet", "still reviewed: {ws}");
+    // Any change of status ends the mark, not only going back to work.
+    session::update(&agent, "failed", None).unwrap();
+    let ws = f.get(&agent);
+    assert!(ws["agent"]["reviewed"].is_null() && ws["attention"] == "trouble", "{ws}");
+    // A session that ends while working is finished now: an old mark would not survive it.
+    session::update(&agent, "working", None).unwrap();
+    session::end(&agent).unwrap();
+    assert_eq!(f.get(&agent)["attention"], "review");
+    session::update(&agent, "working", None).unwrap();
+
     // Refusals: a bad status, no record, a pid that names no process.
     assert!(session::update(&agent, "sleeping", None).is_err());
     let bad = session::Start { agent: "x", task: "y", session: None, pid: Some(1) };

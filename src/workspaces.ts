@@ -205,12 +205,13 @@ export async function mergeWorkspace(ctx: Ctx, wt: Worktree) {
   // The full ref name, so a tag with the branch's name is never taken instead.
   const res = await ctx.op('merge', { ref: wt.branch ? `refs/heads/${wt.branch}` : wt.head });
   // Merged: the agent's finished work has been dealt with.
-  if (res.ok && finished) await markReviewed(ctx, wt, true);
+  // (Refused, quietly, if the agent went back to work meanwhile.)
+  if (res.ok && finished) await markReviewed(ctx, wt, true, true);
 }
 
 /** Takes a finished agent's work out of the review queue, or puts it back. */
-export async function markReviewed(ctx: Ctx, wt: Worktree, reviewed: boolean) {
-  const res = await ctx.op('workspaceReviewed', { path: wt.path, reviewed });
+export async function markReviewed(ctx: Ctx, wt: Worktree, reviewed: boolean, quiet = false) {
+  const res = await ctx.op('workspaceReviewed', { path: wt.path, reviewed }, { quiet });
   if (res.ok) void ctx.loadWorkspaces(true);
 }
 
