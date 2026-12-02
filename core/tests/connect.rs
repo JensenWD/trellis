@@ -233,6 +233,22 @@ fn older_and_broken_connections_are_repaired() {
     assert!(all.iter().all(|c| !c.contains(" session ")), "the old ones are gone: {all:?}");
     assert_eq!(commands(&made, "UserPromptSubmit")[0], "./remember.sh");
 
+    // Only Trellis's hooks, in the middle of the file: reconnecting and
+    // disconnecting move nothing.
+    let middle = dir.join("middle.json");
+    let text = format!(r#"{{"model":"opus","hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":"{old} session start"}}]}}],"PreToolUse":[{{"hooks":[{{"type":"command","command":"./check.sh"}}]}}],"Stop":[{{"hooks":[{{"type":"command","command":"{old} session end"}}]}}],"Notification":[{{"hooks":[{{"type":"command","command":"say hi"}}]}}]}},"permissions":{{}},"env":{{}}}}"#);
+    std::fs::write(&middle, &text).unwrap();
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(connect_at(&middle, &program).unwrap().state, "connected");
+    assert_eq!(keys(&read(&middle)), ["model", "hooks", "permissions", "env"]);
+    assert_eq!(keys(&read(&middle)["hooks"]), ["SessionStart", "PreToolUse", "Stop", "Notification", "UserPromptSubmit", "SessionEnd"], "events stay where they were; new ones go last");
+    assert_eq!(disconnect_at(&middle, None).unwrap().state, "none");
+    assert_eq!(keys(&read(&middle)), ["model", "hooks", "permissions", "env"]);
+    assert_eq!(keys(&read(&middle)["hooks"]), ["PreToolUse", "Notification"]);
+    std::fs::write(&middle, format!(r#"{{"model":"opus","hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"{old} session end"}}]}}]}},"permissions":{{}},"env":{{}}}}"#)).unwrap();
+    assert_eq!(disconnect_at(&middle, None).unwrap().state, "none");
+    assert_eq!(keys(&read(&middle)), ["model", "permissions", "env"], "the emptied hooks object goes, the rest keeps its order");
+
     // The program moved away: outdated, and connecting from the new place repairs it.
     let moved = dir.join("elsewhere").join("trellis-app");
     std::fs::create_dir_all(moved.parent().unwrap()).unwrap();

@@ -166,10 +166,11 @@ fn found(settings: &Map<String, Value>) -> Result<Vec<(String, Found)>, String> 
     Ok(list)
 }
 
-/// Takes every Trellis hook out of the settings, and with it whatever that
-/// leaves empty: its group, its event, the `hooks` object. Nothing that was
-/// empty before is removed.
-fn strip(settings: &mut Map<String, Value>) -> Result<(), String> {
+/// Takes every Trellis hook out of the settings, and with it the groups that
+/// leaves empty. With `tidy`, the events and the `hooks` object that leaves
+/// empty go too (connecting is about to fill them again, where they are).
+/// Nothing that was empty before is removed, and nothing changes place.
+fn strip(settings: &mut Map<String, Value>, tidy: bool) -> Result<(), String> {
     hooks_of(settings)?;
     let Some(Value::Object(hooks)) = settings.get_mut("hooks") else {
         return Ok(());
@@ -191,11 +192,15 @@ fn strip(settings: &mut Map<String, Value>) -> Result<(), String> {
             emptied.push(event.clone());
         }
     }
+    if !tidy {
+        return Ok(());
+    }
+    // shift_remove: the keys after a removed one keep their order.
     for event in &emptied {
-        hooks.remove(event);
+        hooks.shift_remove(event);
     }
     if !emptied.is_empty() && hooks.is_empty() {
-        settings.remove("hooks");
+        settings.shift_remove("hooks");
     }
     Ok(())
 }
@@ -300,7 +305,7 @@ pub fn connect_at(path: &Path, program: &Path) -> Result<Setup, String> {
     let command = hook_command(program)?;
     let before = read_settings(path)?;
     let mut settings = before.clone();
-    strip(&mut settings)?;
+    strip(&mut settings, false)?;
     let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
     let Value::Object(hooks) = hooks else {
         return Err("\"hooks\" in the settings is not an object, so Trellis leaves the file alone".into());
@@ -309,7 +314,8 @@ pub fn connect_at(path: &Path, program: &Path) -> Result<Setup, String> {
         let Value::Array(groups) = hooks.entry(event).or_insert_with(|| json!([])) else {
             return Err(format!("\"hooks.{event}\" in the settings is not a list, so Trellis leaves the file alone"));
         };
-        groups.push(json!({ "hooks": [{ "type": "command", "command": command }] }));
+        // The timeout (seconds) keeps a stuck disk from holding a session up.
+        groups.push(json!({ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }));
     }
     if settings != before {
         write_settings(path, &settings)?;
@@ -321,7 +327,7 @@ pub fn connect_at(path: &Path, program: &Path) -> Result<Setup, String> {
 pub fn disconnect_at(path: &Path, program: Option<&Path>) -> Result<Setup, String> {
     let before = read_settings(path)?;
     let mut settings = before.clone();
-    strip(&mut settings)?;
+    strip(&mut settings, true)?;
     if settings != before {
         write_settings(path, &settings)?;
     }

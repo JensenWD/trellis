@@ -567,6 +567,8 @@ function WorkspaceSection({ match }: { match: (text: string) => boolean }) {
     void ctx.loadWorkspaces(true).finally(() => setLoading(false));
   };
   const setup = useAgentSetup();
+  // The section's menu offers to connect or disconnect even while it is closed.
+  useEffect(() => void loadAgentSetup(), []);
   return (
     <Section
       id="worktrees"

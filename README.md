@@ -199,8 +199,8 @@ signs in to the worktree it works in, in any repository:
 | `Stop` | *waiting* (for you) |
 | `SessionEnd` | removed, if it is this session's |
 
-Any of them signs the session in when the record is missing, so a session that was already running
-shows up at its next prompt. Two sessions in one worktree share one record: the one that last did
+Any of them signs the session in when the record is missing (another session's hook removed it,
+or it was deleted by hand). Two sessions in one worktree share one record: the one that last did
 something has it.
 
 Each hook is the same command, `'<trellis>' hook claude-code --pid "$PPID" >/dev/null 2>&1 || true`,
