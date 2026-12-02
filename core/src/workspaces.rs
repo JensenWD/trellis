@@ -730,7 +730,13 @@ pub fn attention(roots: &[String]) -> Vec<Queued> {
         out.extend(found.iter().map(|q| Queued { root: root.clone(), ..q.clone() }));
     }
     // Forget finished workspaces that are gone, reviewed or back at work.
-    finished_cache().lock().unwrap_or_else(|e| e.into_inner()).retain(|path, _| finished.contains(path));
+    // A reading of a repository this call did not look at is kept while it
+    // still holds: readers with different roots (the queue, the welcome
+    // screen's recent repositories) share the cache.
+    finished_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|path, (at, ..)| finished.contains(path) || now - *at < FINISHED_RECHECK);
     out
 }
 

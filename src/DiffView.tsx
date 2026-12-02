@@ -2,14 +2,14 @@
 // highlighting and word-level changes. Working-tree diffs of ordinary tracked
 // files can be staged, unstaged or discarded one hunk, or a few selected
 // lines, at a time.
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronUp, X } from 'lucide-react';
 import { core } from './api.ts';
 import { languageOf, lineHtml, loadHighlighter, wordDiff } from './highlight.ts';
 import type { Highlighter, Range, Segment } from './highlight.ts';
 import type { DiffSpec } from './types.ts';
-import { plural, shortSha, useApp } from './ui.tsx';
+import { baseName, plural, shortSha, useApp } from './ui.tsx';
 
 const MAX_LINES = 6000;
 /** Appended by the core when it cuts a diff short. */
@@ -188,12 +188,37 @@ function decorate(parsed: Parsed, hl: Highlighter | null, language: string | nul
   return out;
 }
 
-/** `embedded`: shown inside another view (file history), which owns closing. */
-export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?: boolean }) {
+/** `embedded`: shown inside another view (file history), which owns closing.
+ *  `siblings`: the list the file was opened from, to step through. */
+export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec; embedded?: boolean; siblings?: DiffSpec[] }) {
   const ctx = useApp();
   const { snap } = ctx;
+  // The files to step through: the list it was opened from, or (for this
+  // checkout's own changes) the staged or unstaged list as it is now.
+  const files = useMemo<DiffSpec[]>(() => {
+    if (embedded) return [];
+    if (siblings) return siblings;
+    if (spec.root || spec.kind === 'commit' || spec.kind === 'base') return [];
+    return spec.kind === 'staged'
+      ? snap.files.filter((f) => f.x !== '.' && !f.conflicted).map((f) => ({ kind: 'staged', path: f.path, orig: f.orig }))
+      : snap.files
+          .filter((f) => f.y !== '.' && !f.conflicted)
+          .map((f) => ({ kind: f.untracked ? 'untracked' : 'unstaged', path: f.path, orig: null }));
+  }, [embedded, siblings, spec.root, spec.kind, snap.files]);
+  const at = files.findIndex((f) => f.path === spec.path);
+  // Once the file leaves its list (its last change staged, say), the files
+  // that were around it are still one step away.
+  const lastAt = useRef(0);
+  if (at >= 0) lastAt.current = at;
+  const before = at >= 0 ? files[at - 1] : files[lastAt.current - 1];
+  const after = at >= 0 ? files[at + 1] : files[Math.min(lastAt.current, files.length - 1)];
+  const step = (to: DiffSpec | undefined) => to && ctx.openDiff(to, siblings);
   const [text, setText] = useState<string | null>(null);
+  /** The file `text` is the diff of: stepping to another file leaves the last
+   *  one on screen until the next arrives. */
+  const [shown, setShown] = useState<DiffSpec | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const body = useRef<HTMLDivElement | null>(null);
   /** True once the text on screen is the answer to the latest request. */
   const [fresh, setFresh] = useState(false);
   const [acting, setActing] = useState(false);
@@ -213,16 +238,26 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
   useEffect(() => {
     let live = true;
     setFresh(false);
+    setError(null);
     setSelected(new Set());
     anchor.current = null;
     core<string>('diff', { root: snap.repo.root, ...spec })
       .then((d) => {
         if (!live) return;
         setText(d);
+        setShown(spec);
         setError(null);
         setFresh(true);
       })
-      .catch((e) => live && setError(e.message));
+      .catch((e) => {
+        if (!live) return;
+        setError(e.message);
+        // Another file's diff must not stay under this one's name.
+        setShown((was) => {
+          if (was !== spec) setText(null);
+          return was;
+        });
+      });
     return () => {
       live = false;
     };
@@ -230,6 +265,16 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
   }, [spec, version, snap.repo.root]);
 
   const parsed = useMemo(() => (text === null ? null : parse(text)), [text]);
+  // Each file starts at its top.
+  useLayoutEffect(() => {
+    if (body.current) body.current.scrollTop = 0;
+  }, [shown?.path, shown?.kind, shown?.sha, shown?.root]);
+  // Lines added and removed, when the whole diff is on screen.
+  const stat = useMemo(() => {
+    if (!parsed || parsed.binary || parsed.clipped || !parsed.hunks.length || !parsed.hunks.every((h) => h.complete)) return null;
+    const count = (type: Line['type']) => parsed.hunks.reduce((sum, h) => sum + h.lines.filter((l) => l.type === type).length, 0);
+    return { add: count('add'), del: count('del') };
+  }, [parsed]);
   const [layout, setLayout] = useState<Layout>(savedLayout);
   const changeLayout = (next: Layout) => {
     setLayout(next);
@@ -535,9 +580,44 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
   return (
     <div className="diff">
       <header>
+        {!embedded && (
+          <button className="diff-back" data-tip="Back to the history (Esc)" onClick={() => ctx.openDiff(null)}>
+            <ChevronLeft size={14} />
+            History
+          </button>
+        )}
         <span className="chip">{source}</span>
         <span className="diff-path">{spec.orig ? `${spec.orig} → ${spec.path}` : spec.path}</span>
+        {stat && shown === spec && (
+          <span className="diff-stat" aria-label={`${plural(stat.add, 'line')} added, ${stat.del} removed`}>
+            <span className="add">+{stat.add}</span>
+            <span className="del">−{stat.del}</span>
+          </span>
+        )}
         <span className="spacer" />
+        {(before || after) && (
+          <div className="diff-nav">
+            <button
+              className="icon-btn"
+              aria-label="Previous file"
+              data-tip={before ? `Previous file: ${baseName(before.path)}` : 'Previous file'}
+              disabled={!before || acting}
+              onClick={() => step(before)}
+            >
+              <ChevronUp size={15} />
+            </button>
+            <span className="diff-nav-count">{at >= 0 ? `${at + 1} of ${files.length}` : `${files.length} left`}</span>
+            <button
+              className="icon-btn"
+              aria-label="Next file"
+              data-tip={after ? `Next file: ${baseName(after.path)}` : 'Next file'}
+              disabled={!after || acting}
+              onClick={() => step(after)}
+            >
+              <ChevronDown size={15} />
+            </button>
+          </div>
+        )}
         <div className="segmented" role="group" aria-label="Diff layout">
           {(['inline', 'split'] as const).map((l) => (
             <button key={l} aria-pressed={layout === l} className={layout === l ? 'on' : ''} onClick={() => changeLayout(l)}>
@@ -568,7 +648,8 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
         {n === 0 && wip && stillThere && (
           <button
             className="btn small"
-            disabled={ctx.busy}
+            // Not while another file's diff is still on screen under this name.
+            disabled={ctx.busy || shown !== spec}
             onClick={() => {
               const paths = spec.orig ? [spec.path, spec.orig] : [spec.path];
               void ctx.op(staged ? 'unstage' : 'stage', { paths });
@@ -591,7 +672,7 @@ export function DiffView({ spec, embedded = false }: { spec: DiffSpec; embedded?
           Click line numbers to pick lines (shift-click or drag for a range{n ? '; Esc clears' : ''}).
         </div>
       )}
-      <div className="diff-body">
+      <div className="diff-body" ref={body}>
         {error && <div className="empty">{error}</div>}
         {parsed && parsed.binary && <div className="empty">Binary file — no text diff to show.</div>}
         {parsed && !parsed.binary && parsed.hunks.length === 0 && !error && (

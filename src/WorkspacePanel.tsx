@@ -2,14 +2,14 @@
 // state, everything it changed since its base (committed and uncommitted;
 // click a file for its diff over the graph), and the actions to land or
 // throw away its work. Everything from the agent's record is shown as text.
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { CheckCheck, Clock, Copy, ExternalLink, GitMerge, GitPullRequest, MessageCircleQuestion, SquareTerminal, Trash2, Undo2 } from 'lucide-react';
 import { core } from './api.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { Splitter } from './panes.tsx';
 import { ciLabel } from './pulls.ts';
-import type { AttentionBucket, WorkspaceReview, Worktree } from './types.ts';
+import type { AttentionBucket, DiffSpec, WorkspaceReview, Worktree } from './types.ts';
 import { FilePath, StatusBadge, baseName, formatDate, plural, shortSha, useApp } from './ui.tsx';
 import {
   LIVENESS_LABEL,
@@ -94,6 +94,15 @@ function AttentionBanner({ wt, attention }: { wt: Worktree; attention: Attention
   return null;
 }
 
+/** The diffs of a workspace's changed files, in the order they are listed. */
+function reviewSpecs(path: string, review: WorkspaceReview, base: string | null): DiffSpec[] {
+  return review.files.map((f) =>
+    f.untracked
+      ? { kind: 'untracked', root: path, path: f.path, label: 'Untracked' }
+      : { kind: 'base', root: path, sha: review.from, path: f.path, orig: f.orig, label: base ? `Since ${base}` : 'Uncommitted' },
+  );
+}
+
 export function WorkspacePanel({ path }: { path: string }) {
   const ctx = useApp();
   const { snap, watchWorkspaces } = ctx;
@@ -120,6 +129,13 @@ export function WorkspacePanel({ path }: { path: string }) {
       live = false;
     };
   }, [path, version, missing, snap]);
+  // An open diff of this workspace follows the list as the agent changes it.
+  const { syncDiff } = ctx;
+  const specBase = review?.base ?? ws?.base ?? null;
+  const specs = useMemo(() => (review ? reviewSpecs(path, review, specBase) : []), [path, review, specBase]);
+  useEffect(() => {
+    if (review) syncDiff(path, specs);
+  }, [syncDiff, path, review, specs]);
 
   if (!wt) {
     return (
@@ -358,13 +374,8 @@ export function WorkspacePanel({ path }: { path: string }) {
           {error && <div className="side-empty side-error">{error}</div>}
           {missing && <div className="side-empty">The workspace's folder is missing.</div>}
           {review &&
-            files.map((f) => {
-              const open = () =>
-                ctx.openDiff(
-                  f.untracked
-                    ? { kind: 'untracked', root: path, path: f.path, label: 'Untracked' }
-                    : { kind: 'base', root: path, sha: review.from, path: f.path, orig: f.orig, label: base ? `Since ${base}` : 'Uncommitted' },
-                );
+            files.map((f, i) => {
+              const open = () => ctx.openDiff(specs[i], specs);
               return (
                 <div
                   key={f.path}

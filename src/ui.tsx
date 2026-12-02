@@ -116,7 +116,13 @@ export interface Ctx {
   menu(e: MouseEvent, items: MenuItem[]): void;
   select(id: string | null, reveal?: boolean): void;
   /** Shows a diff over the graph; `null` closes whatever covers it. */
-  openDiff(spec: DiffSpec | null): void;
+  /** `siblings`: the list the file was opened from, to step through. */
+  openDiff(spec: DiffSpec | null, siblings?: DiffSpec[]): void;
+  /** The file whose diff is open, for the list it came from to mark. */
+  viewing: DiffSpec | null;
+  /** A workspace's file list changed while one of its diffs is open: the
+   *  diff steps through the new list, and re-reads its file from it. */
+  syncDiff(root: string, siblings: DiffSpec[]): void;
   openConflict(path: string): void;
   /** File history or blame, at `rev` (null: HEAD / the working copy). */
   openFile(path: string, tab: FileTab, rev?: string | null): void;
@@ -168,11 +174,41 @@ const thisYearFormat = new Intl.DateTimeFormat(undefined, {
 });
 const otherYearFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const currentYear = new Date().getFullYear();
-/** Compact date for table columns: time for this year's commits, year for older ones. */
-export function formatShortDate(seconds: number): string {
+/** Compact date: time for this year's commits, year for older ones. */
+export function formatCalendarDate(seconds: number): string {
   if (!seconds) return '';
   const date = new Date(seconds * 1000);
   return (date.getFullYear() === currentYear ? thisYearFormat : otherYearFormat).format(date);
+}
+/** Compact date for table columns: an age for the last week, then the date. */
+export function formatShortDate(seconds: number, now = Date.now()): string {
+  if (!seconds) return '';
+  const date = new Date(seconds * 1000);
+  // The last week reads as an age; the full date is in the tooltip.
+  // `now` may be up to a minute old (see `useMinute`), so a commit made since
+  // then is a little in the future: that is still just now.
+  const age = Math.floor(now / 1000) - seconds;
+  if (age > -120 && age < 7 * 86400) {
+    if (age < 60) return 'Just now';
+    if (age < 3600) return `${Math.floor(age / 60)}m ago`;
+    if (age < 86400) return `${Math.floor(age / 3600)}h ago`;
+    // Calendar days apart (rounded: a day is 23 or 25 hours when clocks change).
+    const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(date).setHours(0, 0, 0, 0)) / 86_400_000);
+    // (and a 25-hour day can hold a commit that is a day old yet made today)
+    if (days <= 0) return `${Math.floor(age / 3600)}h ago`;
+    return days === 1 ? 'Yesterday' : `${days}d ago`;
+  }
+  return formatCalendarDate(seconds);
+}
+/** The time, re-read every minute: ages on screen (`5m ago`) stay true while
+ *  the window sits open. */
+export function useMinute(): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return now;
 }
 export const shortSha = (sha: string) => sha.slice(0, 7);
 export const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path;

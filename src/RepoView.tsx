@@ -408,7 +408,18 @@ export function RepoView({
     if (id && reveal) setRevealRequest((r) => ({ id, n: (r?.n ?? 0) + 1 }));
   }, []);
 
-  const openDiff = useCallback((spec: DiffSpec | null) => setOverlay(spec && { kind: 'diff', spec }), []);
+  const openDiff = useCallback((spec: DiffSpec | null, siblings?: DiffSpec[]) => setOverlay(spec && { kind: 'diff', spec, siblings }), []);
+  const viewing = overlay?.kind === 'diff' ? overlay.spec : null;
+  const syncDiff = useCallback((root: string, siblings: DiffSpec[]) => {
+    setOverlay((o) => {
+      if (o?.kind !== 'diff' || o.spec.root !== root) return o;
+      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+      // The open file as the list has it now (its base may have moved).
+      const now = siblings.find((s) => s.path === o.spec.path);
+      const spec = now && !same(now, o.spec) ? now : o.spec;
+      return spec === o.spec && same(siblings, o.siblings) ? o : { ...o, spec, siblings };
+    });
+  }, []);
   const openConflict = useCallback((path: string) => setOverlay({ kind: 'conflict', path }), []);
   const openPr = useCallback((number: number) => setOverlay({ kind: 'pr', number }), []);
   const openFile = useCallback(
@@ -491,6 +502,8 @@ export function RepoView({
         menu,
         select,
         openDiff,
+        viewing,
+        syncDiff,
         openConflict,
         openFile,
         showCommit,
@@ -521,6 +534,8 @@ export function RepoView({
       menu,
       select,
       openDiff,
+      viewing,
+      syncDiff,
       openConflict,
       openFile,
       showCommit,
@@ -735,7 +750,7 @@ export function RepoView({
                 void refresh();
               }}
             />
-            {overlay?.kind === 'diff' && <DiffView spec={overlay.spec} />}
+            {overlay?.kind === 'diff' && <DiffView spec={overlay.spec} siblings={overlay.siblings} />}
             {overlay?.kind === 'conflict' && <ConflictView key={overlay.path} path={overlay.path} />}
             {overlay?.kind === 'pr' && <PrView key={overlay.number} number={overlay.number} />}
             {overlay?.kind === 'file' && (

@@ -39,14 +39,14 @@
   --tk-entity: #5ce1e6;
   --tk-operator: #9fd8f0;
   --tk-punct: #a3abbd;
-  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
-  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --sans: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --mono: 'Geist Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   /* Type: meta and counts, labels, body and rows, panel titles, display. */
   --fs-1: 11px;
   --fs-2: 12px;
   --fs-3: 13px;
   --fs-4: 15px;
-  --fs-5: 20px;
+  --fs-5: 28px;
   /* Corners: chips and marks, controls and rows, raised surfaces, pills. */
   --r-1: 4px;
   --r-2: 6px;
@@ -1029,6 +1029,7 @@ button.side-group:hover {
 .cell.date {
   color: var(--dim);
   font-size: var(--fs-3);
+  font-variant-numeric: tabular-nums;
 }
 
 .cell.sha {
@@ -1721,6 +1722,53 @@ button.side-group:hover {
   white-space: nowrap;
 }
 
+/* The way back to the graph, first in the header. */
+.diff-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin-left: -6px;
+  padding: 3px 8px 3px 4px;
+  border-radius: var(--r-2);
+  color: var(--dim);
+}
+
+.diff-back:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.diff-stat {
+  display: inline-flex;
+  gap: 6px;
+  flex: none;
+  font: var(--fs-2) var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.diff-stat .add {
+  color: var(--add);
+}
+
+.diff-stat .del {
+  color: var(--del);
+}
+
+.diff-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.diff-nav-count {
+  color: var(--dim);
+  font-size: var(--fs-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .diff-body {
   flex: 1;
   overflow: auto;
@@ -2297,21 +2345,38 @@ td.del .wd {
 .welcome {
   height: 100%;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  padding: 24px;
+  overflow-y: auto;
 }
 
+/* Start on the left, recent repositories on the right; one column when the
+   window is narrow or nothing has been opened yet. */
 .welcome-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 32px 56px;
+  width: min(400px, 100%);
+  /* Centred, and still reachable from the top when taller than the window. */
+  margin: auto;
+}
+
+.welcome-card:has(.recent) {
+  width: min(780px, 100%);
+}
+
+.welcome-start {
+  flex: 1 1 260px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 14px;
-  width: min(520px, calc(100vw - 32px));
 }
 
 .welcome-card h1 {
   font-size: var(--fs-5);
-  letter-spacing: -0.01em;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
 }
 
 .welcome-card p {
@@ -2319,22 +2384,41 @@ td.del .wd {
   color: var(--dim);
 }
 
+.welcome-card kbd {
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: var(--r-1);
+  background: rgba(6, 35, 31, 0.14);
+  font: 500 var(--fs-1) / 16px var(--sans);
+}
+
+.welcome-drop {
+  align-self: stretch;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-2);
+  font-size: var(--fs-2);
+}
+
 .recent {
-  width: 100%;
-  margin-top: 10px;
+  flex: 1 1 320px;
+  min-width: 0;
+  /* Lines the heading up with the title's cap height. */
+  padding-top: 6px;
 }
 
 .recent h2 {
-  margin-bottom: 6px;
+  margin: 0 0 6px 10px;
   font-size: var(--fs-2);
   font-weight: 600;
   color: var(--dim);
 }
 
 .recent-item {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 10px;
   width: 100%;
   padding: 7px 10px;
   border-radius: var(--r-2);
@@ -2345,13 +2429,37 @@ td.del .wd {
   background: var(--hover);
 }
 
+.recent-item strong {
+  grid-column: 1;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .recent-item span {
+  grid-column: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--dim);
-  font-size: var(--fs-3);
+  font-size: var(--fs-2);
+}
+
+.recent-attn {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  font-style: normal;
+}
+
+.recent-attn.needs-you {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.recent-attn.review {
+  color: var(--accent);
 }
 
 ::-webkit-scrollbar {
@@ -3582,6 +3690,7 @@ button.blame-tag:hover {
   .file-row,
   .menu-item,
   .recent-item,
+  .diff-back,
   .row {
     transition:
       background-color var(--dur-1) var(--ease),
