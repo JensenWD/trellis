@@ -15,6 +15,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import { core, wakeAttention } from './api.ts';
+import { Roll } from './motion.tsx';
 import { reveal } from './actions.ts';
 import { createPullRequest, prForRef } from './pulls.ts';
 import type { Agent, AttentionBucket, PullRequest, Queued, RefInfo, WorkspaceLoss, WorkspaceState, Worktree } from './types.ts';
@@ -111,7 +112,7 @@ export function AttentionBadge({ items }: { items: Queued[] }) {
     Fragment,
     null,
     ...badges.map(([bucket, n, words]) =>
-      createElement('span', { key: bucket, className: `attn-badge ${bucket}`, 'data-tip': `Workspaces: ${n} ${words}`, 'aria-label': `${n} ${words}` }, n),
+      createElement('span', { key: bucket, className: `attn-badge ${bucket}`, 'data-tip': `Workspaces: ${n} ${words}`, 'aria-label': `${n} ${words}` }, createElement(Roll, { value: n })),
     ),
   );
 }

@@ -2,7 +2,7 @@
 // pull requests, remotes, tags and stashes. Sections start collapsed; names
 // with slashes are grouped into folders (`astra/feature-101` sits in an
 // `astra` folder). What is open is remembered per repository.
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import {
   Archive,
@@ -65,6 +65,8 @@ import {
 import { CiIcon } from './CiIcon.tsx';
 import { canCheckout, checkoutPr, checksSummary, ciLabel, createPullRequest, openLink, prForRef } from './pulls.ts';
 import { isHidden, isShown, isSoloed, toggleHidden } from './filter.ts';
+import { Before, places, settle } from './motion.tsx';
+import type { Places } from './motion.tsx';
 import { baseName, plural, useApp } from './ui.tsx';
 import type { Ctx } from './ui.tsx';
 
@@ -621,6 +623,10 @@ function AgentQueue() {
     .map((wt) => ({ wt, bucket: attentionOf(ctx, wt.path) }))
     .filter((x) => x.bucket !== 'none')
     .sort((a, b) => rank(a.bucket) - rank(b.bucket));
+  // Rows slide to their new places when the order changes.
+  const list = useRef<HTMLDivElement | null>(null);
+  const order = agents.map((a) => a.wt.path).join('\n');
+  const shownOrder = useRef(order);
   const setups = useAgentSetupsLive();
   const reload = () => {
     setLoading(true);
@@ -676,7 +682,14 @@ function AgentQueue() {
           </button>
         </span>
       </header>
-      <div className="queue-items">
+      <Before<Places>
+        take={() => (shownOrder.current === order ? null : places(list.current))}
+        apply={(before) => {
+          shownOrder.current = order;
+          settle(list.current, before);
+        }}
+      />
+      <div className="queue-items" ref={list}>
         {/* Hooks to repair come first: until then the queue may be wrong. */}
         {outdated.length > 0 && connect}
         {agents.length > 0 && <WatchWorkspaces />}
@@ -758,6 +771,9 @@ function workspaceRow(ctx: Ctx, wt: Worktree, bucket: AttentionBucket, liveness:
   };
 }
 
+/** As long as the dot's two rings take (styles.css), and a little more. */
+const CALL_MS = 1500;
+
 function AgentItem({ wt, bucket }: { wt: Worktree; bucket: AttentionBucket }) {
   const ctx = useApp();
   const ws = stateOf(ctx, wt.path);
@@ -769,12 +785,30 @@ function AgentItem({ wt, bucket }: { wt: Worktree; bucket: AttentionBucket }) {
   const title = agent?.task ?? queued?.task ?? baseName(wt.path);
   const word = stateWords(agent ?? { liveness }, bucket).short;
   const pr = workspacePr(ctx, wt);
+  // An agent that starts waiting for you says so once: the row tints and its
+  // dot rings, then rests. Not for a row that arrives already waiting.
+  const was = useRef(bucket);
+  const [called, setCalled] = useState(0);
+  useEffect(() => {
+    if (was.current !== bucket && bucket === 'needs-you') setCalled((n) => n + 1);
+    was.current = bucket;
+  }, [bucket]);
+  // Taken away once played.
+  useEffect(() => {
+    if (!called) return;
+    const timer = window.setTimeout(() => setCalled(0), CALL_MS);
+    return () => window.clearTimeout(timer);
+  }, [called]);
   return (
     <button
       className={`side-item ws-item agent-item ${ctx.selected === wsKey(wt.path) ? 'active' : ''}`}
+      data-flip={wt.path}
       {...workspaceRow(ctx, wt, bucket, liveness, ws)}
     >
-      <span className={`ws-dot ws-${liveness}`} role="img" aria-label={LIVENESS_LABEL[liveness]} />
+      {called > 0 && <span key={called} className="ws-call" aria-hidden="true" />}
+      <span className={`ws-dot ws-${liveness}`} role="img" aria-label={LIVENESS_LABEL[liveness]}>
+        {called > 0 && <span key={called} className="ws-ring" />}
+      </span>
       <span className="ws-text">
         <span className="ws-line">
           <span className="side-label ws-title">{title}</span>

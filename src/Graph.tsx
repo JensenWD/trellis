@@ -11,7 +11,8 @@ import { ArrowLeft, ArrowRight, Archive, Check, ChevronDown, ChevronUp, Cloud, G
 import { branchMenu, checkoutRef, commitMenu, remoteBranch, syncedBranchMenu } from './actions.ts';
 import { Avatar, addGithubAvatars, avatarsEnabled, setAvatarsEnabled } from './Avatar.tsx';
 import { core } from './api.ts';
-import { NO_FILTER, isEmpty, isHidden } from './filter.ts';
+import { NO_FILTER, isEmpty, isHidden, same as sameFilter } from './filter.ts';
+import { Before, SPRING, motionOff, onScreen, play, stop } from './motion.tsx';
 import type { RefInfo, Row, Snapshot } from './types.ts';
 import { formatDate, formatShortDate, keys, laneColor, shortSha, useApp, useMinute } from './ui.tsx';
 
@@ -189,21 +190,24 @@ function GraphCell({
           />
         );
       })}
-      {row.kind === 'wip' ? (
-        <circle cx={xc} cy={mid} r={5} className="node-hollow" stroke={color} strokeDasharray="2.5 2.5" />
-      ) : row.kind === 'stash' ? (
-        <rect x={xc - 4.5} y={mid - 4.5} width={9} height={9} rx={2} className="node-hollow" stroke={color} />
-      ) : picture ? (
-        <>
-          {isHead && <circle cx={xc} cy={mid} r={AVATAR / 2 + 4.5} className="node-hollow" stroke={color} />}
-          <circle cx={xc} cy={mid} r={AVATAR / 2 + 1.5} className="node-ring" stroke={color} />
-        </>
-      ) : (
-        <>
-          {isHead && <circle cx={xc} cy={mid} r={8} className="node-hollow" stroke={color} />}
-          <circle cx={xc} cy={mid} r={row.parents.length > 1 ? 3.5 : 5} fill={color} />
-        </>
-      )}
+      {/* One group, so the node can pop as a whole when its commit arrives. */}
+      <g className="node">
+        {row.kind === 'wip' ? (
+          <circle cx={xc} cy={mid} r={5} className="node-hollow" stroke={color} strokeDasharray="2.5 2.5" />
+        ) : row.kind === 'stash' ? (
+          <rect x={xc - 4.5} y={mid - 4.5} width={9} height={9} rx={2} className="node-hollow" stroke={color} />
+        ) : picture ? (
+          <>
+            {isHead && <circle cx={xc} cy={mid} r={AVATAR / 2 + 4.5} className="node-hollow node-head" stroke={color} />}
+            <circle cx={xc} cy={mid} r={AVATAR / 2 + 1.5} className="node-ring" stroke={color} />
+          </>
+        ) : (
+          <>
+            {isHead && <circle cx={xc} cy={mid} r={8} className="node-hollow node-head" stroke={color} />}
+            <circle cx={xc} cy={mid} r={row.parents.length > 1 ? 3.5 : 5} fill={color} />
+          </>
+        )}
+      </g>
     </svg>
   );
   if (!picture) return svg;
@@ -388,6 +392,135 @@ const GraphRow = memo(function GraphRow({
     </div>
   );
 });
+
+// ---- movement ------------------------------------------------------------------
+// Rows are a fixed height and painted in isolation (contain: strict), so a
+// row only ever moves by transform, and what crosses rows (the HEAD mark)
+// is drawn above them.
+
+/** Past this many commits arriving at once (a long pull, a rebase), the
+ *  graph changes without movement. */
+const MAX_ARRIVALS = 12;
+
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface GraphBefore {
+  snap: Snapshot;
+  /** The checked-out branch's badge and the ring around HEAD's node, where
+   *  they are on screen: measured from the top left of the rows. */
+  badge: Box | null;
+  ring: Box | null;
+}
+
+function boxIn(content: Element, selector: string): { el: HTMLElement; box: Box } | null {
+  const el = content.querySelector<HTMLElement>(selector);
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  const c = content.getBoundingClientRect();
+  return { el, box: { x: r.left - c.left, y: r.top - c.top, w: r.width, h: r.height } };
+}
+
+// Not the copies in an expanded badge list.
+const CURRENT_BADGE = '.row > .cell.refs > .ref-badge.current, .inline-refs > .ref-badge.current';
+const HEAD_RING = '.node-head';
+
+function graphBefore(content: HTMLElement | null, snap: Snapshot): GraphBefore | null {
+  if (!content || motionOff() || !onScreen(content)) return null;
+  return { snap, badge: boxIn(content, CURRENT_BADGE)?.box ?? null, ring: boxIn(content, HEAD_RING)?.box ?? null };
+}
+
+function graphAfter(content: HTMLElement | null, before: GraphBefore, snap: Snapshot) {
+  if (!content || motionOff() || !onScreen(content)) return;
+  const old = before.snap;
+  // Only what git did: not the first full load, a filter, or another page.
+  if (old.partial || snap.partial || old.repo.root !== snap.repo.root || !sameFilter(old.filter, snap.filter)) return;
+  // The HEAD mark first: it measures where things are, before rows move.
+  slideHead(content, before, snap);
+  arrive(content, old, snap);
+}
+
+/** New commits open where they land and their nodes pop; the rows they
+ *  push aside slide to their new places. */
+function arrive(content: HTMLElement, old: Snapshot, snap: Snapshot) {
+  const was = new Map(old.rows.map((r, i) => [r.id, i]));
+  const at = new Map(snap.rows.map((r, i) => [r.id, i]));
+  // Older commits loaded at the end are not arrivals.
+  let lastKept = -1;
+  snap.rows.forEach((r, i) => {
+    if (was.has(r.id)) lastKept = i;
+  });
+  const arrived = snap.rows.filter((r, i) => i < lastKept && r.kind === 'commit' && !was.has(r.id));
+  if (arrived.length > MAX_ARRIVALS) return;
+  const fresh = new Set(arrived.map((r) => r.id));
+  for (const el of content.querySelectorAll<HTMLElement>('.row[data-id]')) {
+    const id = el.dataset.id!;
+    stop(el, 'row');
+    if (fresh.has(id)) {
+      play(el, 'row', [{ opacity: 0, clipPath: 'inset(0 0 100% 0)' }, { opacity: 1, clipPath: 'inset(0)' }]);
+      for (const node of el.querySelectorAll('.node, .graph-cell-wrap .avatar')) {
+        play(node, 'node', [{ transform: 'scale(0.3)', opacity: 0 }, { transform: 'none', opacity: 1 }], {
+          duration: 320,
+          delay: 80,
+          easing: SPRING,
+          fill: 'backwards',
+        });
+      }
+      continue;
+    }
+    const from = was.get(id);
+    const to = at.get(id);
+    if (from === undefined || to === undefined || from === to) continue;
+    // From further than this the row would cross the whole view.
+    if (Math.abs(from - to) > MAX_ARRIVALS) continue;
+    play(el, 'row', [{ transform: `translateY(${(from - to) * ROW_H}px)` }, { transform: 'none' }]);
+  }
+}
+
+/** On a checkout the filled badge and the ring around the node leave the
+ *  old commit for the new one: a copy of each crosses the rows, and the
+ *  real ones show as it lands. Only when both ends are on screen. */
+function slideHead(content: HTMLElement, before: GraphBefore, snap: Snapshot) {
+  if (before.snap.head === snap.head && before.snap.branch === snap.branch) return;
+  const pairs = [
+    [before.badge, boxIn(content, CURRENT_BADGE), 'background-color'],
+    [before.ring, boxIn(content, HEAD_RING), 'stroke'],
+  ] as const;
+  for (const [from, to, paint] of pairs) {
+    if (!from || !to) continue;
+    // A commit or a pull mostly lands HEAD on the row it was on: no rows to cross.
+    if (Math.abs(from.y + from.h / 2 - (to.box.y + to.box.h / 2)) < ROW_H / 2) continue;
+    const look = getComputedStyle(to.el);
+    const ghost = document.createElement('div');
+    ghost.className = 'head-ghost';
+    ghost.setAttribute('aria-hidden', 'true');
+    if (paint === 'stroke') {
+      ghost.style.border = `1.6px solid ${look.stroke}`;
+      ghost.style.borderRadius = '50%';
+    } else {
+      ghost.style.background = look.backgroundColor;
+      ghost.style.borderRadius = look.borderRadius;
+    }
+    const place = (b: Box) => ({ left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
+    content.append(ghost);
+    const moving = play(ghost, 'head', [
+      { ...place(from), opacity: 1 },
+      { ...place(to.box), opacity: 1, offset: 0.7 },
+      { ...place(to.box), opacity: 0 },
+    ]);
+    if (!moving) {
+      ghost.remove();
+      continue;
+    }
+    stop(to.el, 'head');
+    play(to.el, 'head', [{ opacity: 0 }, { opacity: 0, offset: 0.7 }, { opacity: 1 }]);
+    moving.onfinish = moving.oncancel = () => ghost.remove();
+  }
+}
 
 // ---- graph ---------------------------------------------------------------------
 
@@ -660,6 +793,10 @@ export function Graph({
       })),
     ]);
 
+  // What the graph showed before a new snapshot, to move from there to here.
+  const shownSnap = useRef(snap);
+  const content = useRef<HTMLDivElement | null>(null);
+
   const soloNames = filter.solo.map((n) => snap.refs.find((r) => r.name === n)?.short ?? n);
 
   return (
@@ -777,7 +914,14 @@ export function Graph({
         aria-label="Commit history"
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
       >
-        <div style={{ height: rows.length * ROW_H + (snap.hasMore ? 44 : 0), position: 'relative' }}>
+        <Before<GraphBefore>
+          take={() => (shownSnap.current === snap ? null : graphBefore(content.current, shownSnap.current))}
+          apply={(before) => {
+            shownSnap.current = snap;
+            if (before) graphAfter(content.current, before, snap);
+          }}
+        />
+        <div ref={content} style={{ height: rows.length * ROW_H + (snap.hasMore ? 44 : 0), position: 'relative' }}>
           <div style={{ transform: `translateY(${first * ROW_H}px)` }}>
             {rows.slice(first, last).map((row, i) => (
               <GraphRow
