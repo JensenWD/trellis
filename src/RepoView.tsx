@@ -174,6 +174,9 @@ export function RepoView({
   const [busy, setBusy] = useState(0);
   const [remote, setRemote] = useState<{ name: 'fetch' | 'pull' | 'push'; done: boolean } | null>(null);
   const remoteTimer = useRef(0);
+  // Which remote operation the toolbar shows: a later one takes it over, and
+  // an earlier one finishing leaves it alone.
+  const remoteRun = useRef(0);
   useEffect(() => () => window.clearTimeout(remoteTimer.current), []);
   const remoteState = (name: 'fetch' | 'pull' | 'push') => (remote?.name === name ? (remote.done ? 'done' : 'running') : undefined);
   const [draft, setDraft] = useState<Draft>({ message: '', amend: false });
@@ -440,6 +443,7 @@ export function RepoView({
       setBusy((n) => n + 1);
       // Fetch, pull and push say on their buttons that they are running, then that they worked.
       const remote = REMOTE_OPS.has(name) && !(opts.root && opts.root !== rootRef.current) ? toolbarOp(name) : null;
+      const run = remote ? ++remoteRun.current : 0;
       if (remote) {
         window.clearTimeout(remoteTimer.current);
         setRemote({ name: remote, done: false });
@@ -468,7 +472,7 @@ export function RepoView({
         result = { ok: false, error: (e as Error).message, failed: `${words.failed}${where}` };
       }
       if (opts.refresh !== false) await refresh();
-      if (remote) {
+      if (remote && run === remoteRun.current) {
         setRemote(result.ok ? { name: remote, done: true } : null);
         if (result.ok) remoteTimer.current = window.setTimeout(() => setRemote(null), REMOTE_DONE_MS);
       }

@@ -210,7 +210,12 @@ pub fn write(cwd: &Path, args: &[&str]) -> Result<String, String> {
 /// Mutating call that talks to a remote. Returns stdout and stderr combined,
 /// since git reports network progress and results on stderr.
 pub fn network(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let out = run(cwd, args, true, NETWORK_TIMEOUT)?;
+    network_within(cwd, args, NETWORK_TIMEOUT)
+}
+
+/// [`network`], with a timeout of its own (a clone can take far longer).
+pub fn network_within(cwd: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
+    let out = run(cwd, args, true, timeout_secs)?;
     let combined = format!("{}{}", out.stdout, out.stderr).trim().to_string();
     check(args, out).map(|_| combined)
 }

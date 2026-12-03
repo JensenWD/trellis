@@ -63,7 +63,14 @@ pub fn recents(paths: &[String]) -> Recents {
                 let home = home.as_deref();
                 scope.spawn(move || {
                     let dir = Path::new(path);
-                    let missing = !dir.is_dir() || git::try_read(dir, &["rev-parse", "--git-dir"]).is_none();
+                    // A repository of its own, not a folder inside another
+                    // (its .git gone, under a repository at ~).
+                    let root = git::try_read(dir, &["rev-parse", "--show-toplevel"]);
+                    let same = |root: &str| match (Path::new(root).canonicalize(), dir.canonicalize()) {
+                        (Ok(a), Ok(b)) => a == b,
+                        _ => false,
+                    };
+                    let missing = !dir.is_dir() || !root.as_deref().is_some_and(same);
                     let head = if missing {
                         None
                     } else {
@@ -103,6 +110,10 @@ pub struct Cloned {
     pub name: String,
 }
 
+/// A clone of a big repository over a slow link takes a while: an hour, not
+/// the five minutes of a fetch.
+const CLONE_TIMEOUT: u64 = 3600;
+
 /// Clones `url` into a new folder in `parent` (named `name`, or after the
 /// repository). Credentials come from git's own helpers; it never prompts.
 pub fn clone(url: &str, parent: &str, name: Option<&str>) -> Result<Cloned, String> {
@@ -131,8 +142,23 @@ pub fn clone(url: &str, parent: &str, name: Option<&str>) -> Result<Cloned, Stri
         return Err(format!("{} already exists. Choose another folder.", target.display()));
     }
     let target_text = target.to_str().ok_or("The folder's path is not valid text")?;
+    let existed = target.exists();
     // The `ext::` transport runs commands: never from a typed address.
-    git::network(&parent, &["-c", "protocol.ext.allow=never", "clone", "--", url, target_text])?;
+    let cloned = git::network_within(&parent, &["-c", "protocol.ext.allow=never", "clone", "--", url, target_text], CLONE_TIMEOUT);
+    if let Err(e) = cloned {
+        // git tidies up after itself, but not when it is stopped (timed out):
+        // what it left would block every retry. Only what this call made, or
+        // filled, goes: the folder was not there, or was empty.
+        if !existed {
+            let _ = std::fs::remove_dir_all(&target);
+        } else if let Ok(entries) = std::fs::read_dir(&target) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            }
+        }
+        return Err(e);
+    }
     let repo = read::resolve(&target)?;
     Ok(Cloned { root: repo.root, name: repo.name })
 }

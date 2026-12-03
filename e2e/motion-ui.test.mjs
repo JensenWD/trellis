@@ -136,6 +136,26 @@ export default async function ({ page, port, work, check }) {
     check(/^matrix\(0\.97, 0, 0, 0\.97/.test(pressed), `${sel.split(' ').pop()} scales to .97 when pressed`, pressed);
   }
 
+  // The same notice again counts up on the one shown: no copy folds away.
+  const fetchBtn = '.app:not([hidden]) .tool-btn[aria-label="Fetch"]:not(:disabled)';
+  await page.click(fetchBtn);
+  await page.waitForSelector('.toast:not(.leaving)');
+  await page.waitForSelector(fetchBtn);
+  await page.click(fetchBtn);
+  await page.waitForSelector('.toast .toast-count');
+  check((await page.locator('.toast.leaving').count()) === 0, 'a repeated notice counts up without a copy folding away');
+  await page.locator('.toast:not(.leaving) button[aria-label="Dismiss"]').click();
+  await page.locator('.toast').waitFor({ state: 'detached', timeout: 1000 });
+
+  // The last tab goes with its strip, at once, as the welcome screen shows.
+  await page.locator('.tab[role="tab"]').hover();
+  await page.locator('.tab[role="tab"] .tab-close').click();
+  await page.waitForSelector('.welcome');
+  check((await page.locator('.tabs').count()) === 0, 'closing the last tab takes the strip away with it');
+  await page.goto(`http://127.0.0.1:${port}/?repo=${encodeURIComponent(work)}`);
+  await page.waitForSelector('.app:not([hidden]) .row');
+  await idle(page);
+
   // ---- with reduced motion, things just go ----
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.click('.app:not([hidden]) .tool-btn[aria-label="Fetch"]');

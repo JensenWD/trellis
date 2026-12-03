@@ -598,7 +598,8 @@ export function App() {
     window.addEventListener('keydown', key, true);
   };
 
-  const [shownTabs, forgetTab] = useLeaving(tabs, (t) => t.id);
+  // The last tab goes with the strip, at once: the welcome screen is already there.
+  const [shownTabs, forgetTab] = useLeaving(tabs, (t) => t.id, () => tabs.length === 0);
 
   return (
     <div className="shell">

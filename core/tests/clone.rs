@@ -45,14 +45,21 @@ fn a_clone_lands_in_a_new_folder_named_after_the_repository() {
     let missing = dispatch("clone", &json!({ "url": dir.0.join("nowhere.git"), "parent": into })).unwrap_err();
     assert!(!missing.is_empty());
     assert!(!into.join("nowhere").exists());
+    // Into an empty folder that was there: the folder stays, still empty.
+    std::fs::create_dir(into.join("empty")).unwrap();
+    let failed = dispatch("clone", &json!({ "url": dir.0.join("nowhere.git"), "parent": into, "name": "empty" })).unwrap_err();
+    assert!(!failed.is_empty());
+    assert_eq!(std::fs::read_dir(into.join("empty")).unwrap().count(), 0);
 
     let recents = dispatch(
         "recents",
-        &json!({ "paths": [root, work, dir.0.join("gone")] }),
+        &json!({ "paths": [root, work, dir.0.join("gone"), work.join("src")] }),
     )
     .expect("reads recents");
     let repos = recents["repos"].as_array().unwrap();
-    assert_eq!(repos.len(), 3);
+    assert_eq!(repos.len(), 4);
+    // A folder inside a repository (its own .git removed) is not that repository.
+    assert_eq!(repos[3]["missing"], true);
     assert_eq!(repos[0]["head"], "main");
     assert_eq!(repos[0]["missing"], false);
     assert_eq!(repos[1]["head"], "main");

@@ -228,8 +228,8 @@ export const DUR_LEAVE = 140;
 
 /** A list as it was rendered, with the items that have since left it kept in
  *  their places (`gone`) until `forget` says they have finished leaving.
- *  With reduced motion they go at once. */
-export function useLeaving<T>(items: T[], key: (item: T) => string | number) {
+ *  With reduced motion they go at once, and so do those `atOnce` picks. */
+export function useLeaving<T>(items: T[], key: (item: T) => string | number, atOnce?: (item: T) => boolean) {
   const shown = useRef<{ item: T; gone: boolean }[]>([]);
   const forgotten = useRef(new Set<string | number>());
   const [, redraw] = useState(0);
@@ -250,7 +250,7 @@ export function useLeaving<T>(items: T[], key: (item: T) => string | number) {
   for (const was of shown.current) {
     const k = key(was.item);
     if (now.has(k)) upTo(k);
-    else if (!forgotten.current.has(k) && !motionOff()) out.push({ item: was.item, gone: true });
+    else if (!forgotten.current.has(k) && !motionOff() && !atOnce?.(was.item)) out.push({ item: was.item, gone: true });
   }
   upTo(NaN);
   // What has finished leaving is out of the list now, for good.

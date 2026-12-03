@@ -274,7 +274,7 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
   // A commit's diff is named by its subject: from the graph when it is
   // loaded there, otherwise read.
   const sha = spec.kind === 'commit' ? spec.sha : undefined;
-  const loadedSubject = sha ? snap.rows.find((r) => r.id === sha)?.subject : undefined;
+  const loadedSubject = useMemo(() => (sha ? snap.rows.find((r) => r.id === sha)?.subject : undefined), [sha, snap.rows]);
   const [readSubject, setReadSubject] = useState<{ sha: string; subject: string } | null>(null);
   useEffect(() => {
     if (!sha || loadedSubject !== undefined) return;

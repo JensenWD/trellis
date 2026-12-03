@@ -701,10 +701,12 @@ export function Toasts({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: num
     const found = document.querySelector('.app:not([hidden]) .center');
     if (found !== host) setHost(found);
   });
-  // A dismissed toast fades and folds away, and the ones below close up.
+  // A dismissed toast fades and folds away, and the ones below close up. One
+  // that the same notice replaced (counting up) just goes: it is still shown.
   const [shown, forget] = useLeaving(
     useMemo(() => [...toasts].reverse(), [toasts]),
     (t) => t.id,
+    (t) => toasts.some((n) => n.title === t.title && n.detail === t.detail && n.kind === t.kind),
   );
   const body = (t: Toast) => (
     <>
