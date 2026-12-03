@@ -3688,6 +3688,11 @@ button.blame-tag:hover {
   margin-top: 4px;
 }
 
+/* A row's title: a step above the line under it, short of bold. */
+.ws-title {
+  font-weight: 500;
+}
+
 /* The state, in a word. Only what waits for you is coloured; the dot
    carries the rest. */
 .ws-state {

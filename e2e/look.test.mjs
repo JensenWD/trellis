@@ -80,4 +80,8 @@ export default async function ({ page, port, work, check }) {
   const dialog = page.locator('.dialog');
   check(lit(await style(dialog, 'boxShadow')), 'so does a dialog', await style(dialog, 'boxShadow'));
   await page.keyboard.press('Escape');
+
+  // ---- the agents queue: row titles at weight 500 ----
+  const title = page.locator('.agent-queue .ws-title').first();
+  check((await style(title, 'fontWeight')) === '500', "a queue row's title is weight 500", await style(title, 'fontWeight'));
 }
