@@ -71,7 +71,7 @@ import {
 import { CiIcon } from './CiIcon.tsx';
 import { canCheckout, checkoutPr, checksSummary, ciLabel, createPullRequest, openLink, prForRef } from './pulls.ts';
 import { isHidden, isShown, isSoloed, toggleHidden } from './filter.ts';
-import { Before, places, settle } from './motion.tsx';
+import { Before, motionOff, places, settle } from './motion.tsx';
 import type { Places } from './motion.tsx';
 import { baseName, plural, useApp } from './ui.tsx';
 import type { Ctx } from './ui.tsx';
@@ -98,6 +98,9 @@ interface Openness {
 
 const OpenContext = createContext<Openness | null>(null);
 const useOpen = () => useContext(OpenContext)!;
+
+/** How long a section takes to fold open or shut (styles.css). */
+const FOLD_MS = 180;
 
 /** Each level of a tree indents by this much. */
 const INDENT = 14;
@@ -128,6 +131,20 @@ function Section({
   const key = `section:${id}`;
   // Sections start collapsed; a filter opens the ones with matches.
   const open = (state.forced && count > 0) || state.isOpen(key, was ? state.isOpen(`section:${was}`, false) : false);
+  // Opening and closing fold the items' height (the stylesheet's), so a
+  // closing section keeps them until they have folded away.
+  const [fold, setFold] = useState<'' | 'unfolding' | 'folding'>('');
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    setFold(motionOff() ? '' : open ? 'unfolding' : 'folding');
+  }
+  useEffect(() => {
+    if (!fold) return;
+    // In case the animation never ends (a tab in the background).
+    const t = window.setTimeout(() => setFold(''), FOLD_MS + 100);
+    return () => window.clearTimeout(t);
+  }, [fold]);
   return (
     <section className="side-section">
       <header>
@@ -137,7 +154,7 @@ function Section({
           data-section={id}
           onClick={() => state.set({ [key]: !open })}
         >
-          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          <ChevronRight className="side-chevron" size={13} />
           <span>{title}</span>
           <span className="count">{count}</span>
         </button>
@@ -148,7 +165,17 @@ function Section({
           </button>
         )}
       </header>
-      {open && <div className="side-items">{children}</div>}
+      {(open || fold === 'folding') && (
+        <div
+          className={`side-fold ${fold}`}
+          inert={!open}
+          onAnimationEnd={(e) => {
+            if (e.target === e.currentTarget) setFold('');
+          }}
+        >
+          <div className="side-items">{children}</div>
+        </div>
+      )}
     </section>
   );
 }

@@ -7,6 +7,7 @@ import {
   ArchiveRestore,
   ArrowDownToLine,
   ArrowUpFromLine,
+  Check,
   ChevronDown,
   FastForward,
   GitBranch,
@@ -33,6 +34,7 @@ import { PrView } from './PrView.tsx';
 import { Splitter, sideRoom } from './panes.tsx';
 import { describeOp } from './describe.ts';
 import { CiIcon } from './CiIcon.tsx';
+import { Roll } from './motion.tsx';
 import { checksSummary, ciLabel, createPullRequest, prForRef } from './pulls.ts';
 import { AppContext, IS_MAC, keys } from './ui.tsx';
 import type { Answers, AskConfig, Ctx, Draft, MenuItem, OpResult, ToastMessage } from './ui.tsx';
@@ -40,6 +42,10 @@ import type { Answers, AskConfig, Ctx, Draft, MenuItem, OpResult, ToastMessage }
 const PAGE = 3000;
 /** Operations after which pull requests are read again. */
 const REMOTE_OPS = new Set(['push', 'fetch', 'fetchRemote', 'pull']);
+/** The toolbar button that says a remote operation is running. */
+const toolbarOp = (op: string) => (op === 'fetchRemote' ? 'fetch' : (op as 'fetch' | 'pull' | 'push'));
+/** How long the button shows that it worked. */
+const REMOTE_DONE_MS = 600;
 /** Rows requested for the first paint of a repository with no cache. */
 const FIRST_PAGE = 400;
 /** How often workspaces are read while they are shown, and how soon after
@@ -85,6 +91,7 @@ function ToolButton({
   badge,
   disabled,
   menu,
+  remote,
   onClick,
   onMore,
   moreLabel,
@@ -95,6 +102,8 @@ function ToolButton({
   badge?: number;
   disabled?: boolean;
   menu?: boolean;
+  /** Its remote operation is running (the icon spins), or has just worked. */
+  remote?: 'running' | 'done';
   onClick: (e: MouseEvent) => void;
   onMore?: (e: MouseEvent) => void;
   moreLabel?: string;
@@ -102,17 +111,22 @@ function ToolButton({
   return (
     <div className="tool">
       <button
-        className={`tool-btn ${onMore ? 'split' : ''}`}
+        className={`tool-btn ${onMore ? 'split' : ''} ${remote ?? ''}`}
         data-tip={title ?? label}
         // Its name when a narrow window hides the label.
         aria-label={label}
         aria-haspopup={menu ? 'menu' : undefined}
+        aria-busy={remote === 'running' || undefined}
         disabled={disabled}
         onClick={onClick}
       >
-        {icon}
+        {remote === 'done' ? <Check size={15} className="tool-done" /> : icon}
         <span className="tool-label">{label}</span>
-        {badge ? <span className="tool-badge">{badge}</span> : null}
+        {badge ? (
+          <span className="tool-badge">
+            <Roll value={badge} />
+          </span>
+        ) : null}
         {menu && <ChevronDown size={12} className="tool-chevron" />}
       </button>
       {onMore && (
@@ -158,6 +172,10 @@ export function RepoView({
   const [drawer, setDrawer] = useState(false);
   const selections = useRef(0);
   const [busy, setBusy] = useState(0);
+  const [remote, setRemote] = useState<{ name: 'fetch' | 'pull' | 'push'; done: boolean } | null>(null);
+  const remoteTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(remoteTimer.current), []);
+  const remoteState = (name: 'fetch' | 'pull' | 'push') => (remote?.name === name ? (remote.done ? 'done' : 'running') : undefined);
   const [draft, setDraft] = useState<Draft>({ message: '', amend: false });
   // Remembered per repository; read before the first snapshot so the first
   // paint is already filtered.
@@ -420,6 +438,12 @@ export function RepoView({
       opts: { quiet?: boolean; root?: string; refresh?: boolean } = {},
     ): Promise<OpResult> => {
       setBusy((n) => n + 1);
+      // Fetch, pull and push say on their buttons that they are running, then that they worked.
+      const remote = REMOTE_OPS.has(name) && !(opts.root && opts.root !== rootRef.current) ? toolbarOp(name) : null;
+      if (remote) {
+        window.clearTimeout(remoteTimer.current);
+        setRemote({ name: remote, done: false });
+      }
       // Worded before it runs: afterwards the branch or stash may be gone.
       const before = snapRef.current;
       // In another worktree, with that worktree's branch: this tab's is not the one acted on.
@@ -444,6 +468,10 @@ export function RepoView({
         result = { ok: false, error: (e as Error).message, failed: `${words.failed}${where}` };
       }
       if (opts.refresh !== false) await refresh();
+      if (remote) {
+        setRemote(result.ok ? { name: remote, done: true } : null);
+        if (result.ok) remoteTimer.current = window.setTimeout(() => setRemote(null), REMOTE_DONE_MS);
+      }
       // `quiet`: the caller reads the error and says what it means.
       if (!result.ok && !opts.quiet) {
         // Stopped on conflicts, as the repository now shows (not git's words,
@@ -738,6 +766,7 @@ export function RepoView({
             icon={<RefreshCw size={15} />}
             label="Fetch"
             title="Fetch all remotes"
+            remote={remoteState('fetch')}
             disabled={isBusy || snap.remotes.length === 0}
             onClick={() => void op('fetch')}
           />
@@ -746,6 +775,7 @@ export function RepoView({
             label="Pull"
             title="Pull (fast-forward if possible, otherwise merge)"
             badge={snap.behind}
+            remote={remoteState('pull')}
             disabled={isBusy || noBranch || snap.remotes.length === 0}
             onClick={() => void op('pull', { mode: 'ff' })}
             moreLabel="Pull options"
@@ -762,6 +792,7 @@ export function RepoView({
             label="Push"
             title={snap.upstream ? `Push to ${snap.upstream}` : 'Publish this branch'}
             badge={snap.ahead}
+            remote={remoteState('push')}
             disabled={isBusy || noBranch || snap.remotes.length === 0}
             onClick={() => void push(ctx)}
             moreLabel="Push options"

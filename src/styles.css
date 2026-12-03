@@ -277,6 +277,7 @@ h2 {
 /* Nothing there to watch: what would run for ever waits. Only those: an
    entrance held at its first frame would play on the way back. */
 .app[hidden] .icon-btn.spinning svg,
+.app[hidden] .tool-btn.running > svg,
 .app[hidden] .ws-dot.ws-live,
 .app[hidden] .progress.on::after {
   animation-play-state: paused !important;
@@ -715,6 +716,17 @@ body.pane-dragging-y * {
   color: var(--text);
 }
 
+/* The one at work stays at full strength while the toolbar waits on it. */
+.tool-btn.running:disabled {
+  opacity: 1;
+}
+
+/* Fetch, pull or push has just worked: green, as passing checks are. */
+.tool-btn > .tool-done,
+.tool-btn:hover:not(:disabled) > .tool-done {
+  color: var(--add);
+}
+
 .tool-btn.split {
   padding-right: 5px;
   border-radius: var(--r-2) 0 0 var(--r-2);
@@ -736,6 +748,8 @@ body.pane-dragging-y * {
   line-height: 16px;
   text-align: center;
   font-variant-numeric: tabular-nums;
+  /* A changed count rolls in from below (motion.tsx's Roll). */
+  overflow: hidden;
 }
 
 .tool-chevron {
@@ -931,6 +945,25 @@ body.pane-dragging-y * {
 
 .side-toggle:hover {
   color: var(--text);
+}
+
+.side-toggle > .side-chevron {
+  flex: none;
+}
+
+.side-toggle[aria-expanded='true'] > .side-chevron {
+  transform: rotate(90deg);
+}
+
+/* A section's items, in a one-row grid whose row folds between 0fr and 1fr
+   as the section opens and closes (the movement is at the end). */
+.side-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.side-fold > .side-items {
+  min-height: 0;
 }
 
 .side-group {
@@ -2699,6 +2732,14 @@ td.del .wd {
   animation: toast-in 0.16s ease-out;
 }
 
+/* A toast or tab on its way out (src/motion.tsx): it folds up, its
+   contents cut off rather than squeezed, and the pointer passes through. */
+.leaving {
+  overflow: hidden;
+  pointer-events: none;
+  animation: none;
+}
+
 @keyframes toast-in {
   from {
     opacity: 0;
@@ -4127,6 +4168,18 @@ button.blame-tag:hover {
   }
 }
 
+@keyframes unfold {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+
+  to {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+}
+
 @keyframes drawer-in {
   from {
     opacity: 0;
@@ -4233,7 +4286,18 @@ button.blame-tag:hover {
       transform var(--dur-1) var(--ease);
   }
 
-  .btn:active:not(:disabled) {
+  .tool-btn,
+  .icon-btn {
+    transition:
+      background-color var(--dur-1) var(--ease),
+      border-color var(--dur-1) var(--ease),
+      color var(--dur-1) var(--ease),
+      transform var(--dur-1) var(--ease);
+  }
+
+  .btn:active:not(:disabled),
+  .tool-btn:active:not(:disabled),
+  .icon-btn:active:not(:disabled) {
     transform: scale(0.97);
   }
 
@@ -4243,7 +4307,8 @@ button.blame-tag:hover {
     transition:
       background-color var(--dur-1) var(--ease),
       color var(--dur-1) var(--ease),
-      opacity var(--dur-1) var(--ease);
+      opacity var(--dur-1) var(--ease),
+      transform var(--dur-1) var(--ease);
   }
 
   .menu {
@@ -4266,9 +4331,26 @@ button.blame-tag:hover {
   /* Panel content arrives when the selection changes; the panel itself stays.
      Inside a scrolling panel it settles from above: starting below would
      overflow the panel and flash its scrollbar. */
-  .detail > *,
-  .side-items {
+  .detail > * {
     animation: settle-in var(--dur-2) var(--ease) backwards;
+  }
+
+  /* A sidebar section folds open and shut, its chevron turning with it:
+     180ms, between --dur-2 and --dur-3, as the design review asks. */
+  .side-chevron {
+    transition: transform 180ms var(--ease);
+  }
+
+  .side-fold.unfolding {
+    animation: unfold 180ms var(--ease);
+  }
+
+  .side-fold.folding {
+    animation: unfold 180ms var(--ease) reverse forwards;
+  }
+
+  .side-fold:is(.unfolding, .folding) > .side-items {
+    overflow: clip;
   }
 
   .detail-drawer {
@@ -4310,7 +4392,8 @@ button.blame-tag:hover {
     animation: call-ring 700ms var(--ease) 2 both;
   }
 
-  /* Something running a while: cloning. */
+  /* Something running a while: cloning, or a fetch, pull or push. */
+  .tool-btn.running > svg:first-child,
   .spin {
     animation: spin 0.9s linear infinite;
   }

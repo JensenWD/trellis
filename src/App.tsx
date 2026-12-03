@@ -8,6 +8,7 @@ import type { Shell } from './RepoView.tsx';
 import type { Queued, Recents, RepoInfo } from './types.ts';
 import { AttentionBadge, arrivalMessage, attentionWords } from './workspaces.ts';
 import { ContextMenu, Dialog, IS_MAC, Toasts, Tooltips, baseName, keys, readJson, writeJson } from './ui.tsx';
+import { Leaving, useLeaving } from './motion.tsx';
 import type { Answers, AskConfig, MenuItem, Toast, ToastMessage } from './ui.tsx';
 
 const RECENT_KEY = 'trellis.recent';
@@ -597,18 +598,32 @@ export function App() {
     window.addEventListener('keydown', key, true);
   };
 
+  const [shownTabs, forgetTab] = useLeaving(tabs, (t) => t.id);
+
   return (
     <div className="shell">
-      {tabs.length > 0 && (
+      {shownTabs.length > 0 && (
         <div
           ref={barRef}
           className={`tabs ${drag ? 'reordering' : ''}`}
           role="tablist"
           aria-label="Open repositories"
         >
-          {tabs.map((tab, index) => {
+          {shownTabs.map(({ item: tab, gone }) => {
             const alias = aliasOf(aliases, tab.path);
             const name = label(tab);
+            // A closed tab folds away, and the ones after it close up.
+            if (gone)
+              return (
+                <Leaving key={tab.id} axis="x" className="tab" onDone={() => forgetTab(tab.id)}>
+                  <FolderGit2 size={14} />
+                  <span className="tab-name">{name}</span>
+                  <span className="icon-btn tab-close">
+                    <X size={13} />
+                  </span>
+                </Leaving>
+              );
+            const index = tabs.indexOf(tab);
             const classes = [
               'tab',
               tab.id === activeId && 'active',
