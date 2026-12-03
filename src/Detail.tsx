@@ -26,10 +26,15 @@ import { Before, places, settle } from './motion.tsx';
 import type { Places } from './motion.tsx';
 import { Splitter } from './panes.tsx';
 import type { CommitDetail, CommitInfo, DiffSpec, FileStatus } from './types.ts';
-import { FilePath, StatusBadge, formatDate, shortSha, useApp } from './ui.tsx';
+import { FilePath, StatusBadge, formatDate, keys, shortSha, useApp } from './ui.tsx';
 import type { Ctx, MenuItem } from './ui.tsx';
 import { WorkspacePanel } from './WorkspacePanel.tsx';
 import { wsPath } from './workspaces.ts';
+
+/** Past this many characters a summary line is cut short by most git tools. */
+const SUMMARY_MAX = 72;
+const COMMIT_KEYS = keys('⌘↵', 'Ctrl+Enter');
+const COMMIT_PUSH_KEYS = keys('⌘⇧↵', 'Ctrl+Shift+Enter');
 
 function WipFile({
   file,
@@ -261,6 +266,8 @@ function WipPanel() {
   const canCommit =
     !ctx.busy && conflicts === 0 && (draft.amend || snap.files.length > 0) && (draft.amend || draft.message.trim() !== '');
   const stageAllFirst = staged.length === 0 && !draft.amend;
+  // The summary's length, in characters as they are seen (not UTF-16 units).
+  const summary = [...draft.message.split('\n')[0]].length;
 
   const coAuthors = draft.coAuthors ?? [];
   const canPush = !!snap.branch && snap.remotes.length > 0;
@@ -314,7 +321,7 @@ function WipPanel() {
   const commitMenu = (e: React.MouseEvent) => {
     const templates = loadTemplates();
     ctx.menu(e, [
-      { label: 'Commit and push', hint: '⌘⇧↩', disabled: !canCommit || !canPush, onClick: () => void commit(true) },
+      { label: 'Commit and push', hint: COMMIT_PUSH_KEYS, disabled: !canCommit || !canPush, onClick: () => void commit(true) },
       { separator: true },
       {
         label: 'Skip hooks (--no-verify)',
@@ -502,24 +509,47 @@ function WipPanel() {
             )}
           </div>
         )}
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={draft.amend}
-            disabled={!snap.head}
-            onChange={(e) => void toggleAmend(e.target.checked)}
-          />
-          Amend previous commit
-        </label>
+        <div className="commit-options">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={draft.amend}
+              disabled={!snap.head}
+              onChange={(e) => void toggleAmend(e.target.checked)}
+            />
+            Amend previous commit
+          </label>
+          {summary > 0 && (
+            <span
+              className={`summary-count ${summary > SUMMARY_MAX ? 'over' : ''}`}
+              aria-label={`Summary: ${summary} characters`}
+              data-tip={
+                summary > SUMMARY_MAX
+                  ? `The summary is ${summary} characters: past ${SUMMARY_MAX}, most git tools cut it short`
+                  : `The summary (first line) is ${summary} characters: keep it to ${SUMMARY_MAX} or fewer`
+              }
+            >
+              {summary}
+            </span>
+          )}
+        </div>
         <div className="split-btn">
-          <button className="btn primary wide" disabled={!canCommit} onClick={() => void commit()} data-tip="⌘↩ commits, ⌘⇧↩ commits and pushes">
-            {conflicts > 0
-              ? 'Resolve conflicts to commit'
-              : draft.amend
-                ? 'Amend commit'
-                : stageAllFirst
-                  ? `Stage all and commit (${snap.files.length})`
-                  : `Commit ${staged.length} staged file${staged.length === 1 ? '' : 's'}`}
+          <button
+            className="btn primary wide"
+            disabled={!canCommit}
+            onClick={() => void commit()}
+            data-tip={`${COMMIT_KEYS} commits, ${COMMIT_PUSH_KEYS} commits and pushes`}
+          >
+            <span className="btn-label">
+              {conflicts > 0
+                ? 'Resolve conflicts to commit'
+                : draft.amend
+                  ? 'Amend commit'
+                  : stageAllFirst
+                    ? `Stage all and commit (${snap.files.length})`
+                    : `Commit ${staged.length} staged file${staged.length === 1 ? '' : 's'}`}
+            </span>
+            {conflicts === 0 && <kbd aria-hidden="true">{COMMIT_KEYS}</kbd>}
           </button>
           <button className="btn split-more" aria-label="More commit options" data-tip="Commit and push, hooks, co-authors, templates" onClick={commitMenu}>
             <ChevronDown size={14} />

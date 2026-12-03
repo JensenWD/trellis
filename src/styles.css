@@ -1937,6 +1937,31 @@ button.side-group:hover {
   gap: 1px;
 }
 
+/* A long label gives way before the shortcut beside it. */
+.btn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Amend, and the summary's length at the other end of the line. */
+.commit-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.summary-count {
+  font-size: var(--fs-1);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-count.over {
+  color: var(--warn);
+}
+
 .split-btn .btn.wide {
   flex: 1;
   min-width: 0;
@@ -2747,7 +2772,9 @@ td.del .wd {
   gap: 8px;
 }
 
-.welcome-card kbd {
+/* A button's shortcut, after its label (Open repository… ⌘O, Commit ⌘↵). */
+.btn kbd {
+  flex: none;
   margin-left: 4px;
   padding: 1px 5px;
   border-radius: var(--r-1);
