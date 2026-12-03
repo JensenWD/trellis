@@ -1,7 +1,7 @@
 // Right panel: details of the selected commit or stash, or the working-tree
 // changes with staging and the commit form.
 import { useEffect, useRef, useState, useMemo } from 'react';
-import { ArchiveRestore, ChevronDown, Copy, Minus, Plus, Undo2, Users, X } from 'lucide-react';
+import { Archive, ArchiveRestore, Ban, ChevronDown, Copy, FileMinus, History, Minus, Plus, ScanText, Undo2, Users, X } from 'lucide-react';
 import {
   applyStashFile,
   chooseCoAuthors,
@@ -26,10 +26,15 @@ import { Before, places, settle } from './motion.tsx';
 import type { Places } from './motion.tsx';
 import { Splitter } from './panes.tsx';
 import type { CommitDetail, CommitInfo, DiffSpec, FileStatus } from './types.ts';
-import { FilePath, StatusBadge, formatDate, shortSha, useApp } from './ui.tsx';
+import { FilePath, StatusBadge, formatDate, keys, shortSha, useApp } from './ui.tsx';
 import type { Ctx, MenuItem } from './ui.tsx';
 import { WorkspacePanel } from './WorkspacePanel.tsx';
 import { wsPath } from './workspaces.ts';
+
+/** Past this many characters a summary line is cut short by most git tools. */
+const SUMMARY_MAX = 72;
+const COMMIT_KEYS = keys('⌘↵', 'Ctrl+Enter');
+const COMMIT_PUSH_KEYS = keys('⌘⇧↵', 'Ctrl+Shift+Enter');
 
 function WipFile({
   file,
@@ -109,28 +114,30 @@ function fileMenu(ctx: Ctx, file: FileStatus, staged: boolean): MenuItem[] {
   const paths = file.orig && staged ? [file.path, file.orig] : [file.path];
   return [
     staged
-      ? { label: 'Unstage file', onClick: () => ctx.op('unstage', { paths }) }
-      : { label: 'Stage file', onClick: () => ctx.op('stage', { paths }) },
-    ...(staged ? [] : [{ label: 'Discard changes…', danger: true, onClick: () => discardFiles(ctx, [file]) }]),
-    { label: 'Stash this file…', onClick: () => stashChanges(ctx, [file]) },
+      ? { label: 'Unstage file', icon: Minus, onClick: () => ctx.op('unstage', { paths }) }
+      : { label: 'Stage file', icon: Plus, onClick: () => ctx.op('stage', { paths }) },
+    ...(staged ? [] : [{ label: 'Discard changes…', icon: Undo2, danger: true, onClick: () => discardFiles(ctx, [file]) }]),
+    { label: 'Stash this file…', icon: Archive, onClick: () => stashChanges(ctx, [file]) },
     file.untracked
-      ? { label: 'Ignore…', onClick: () => ignoreFiles(ctx, [file]) }
-      : { label: 'Stop tracking…', disabled: !untrackable(file), onClick: () => untrackFiles(ctx, [file]) },
+      ? { label: 'Ignore…', icon: Ban, onClick: () => ignoreFiles(ctx, [file]) }
+      : { label: 'Stop tracking…', icon: FileMinus, disabled: !untrackable(file), onClick: () => untrackFiles(ctx, [file]) },
     { separator: true },
     // A staged rename has no history under its new name yet.
     {
       label: 'File history',
+      icon: History,
       disabled: file.untracked,
       onClick: () => ctx.openFile(file.orig && file.x === 'R' ? file.orig : file.path, 'history'),
     },
     {
       label: 'Blame',
+      icon: ScanText,
       disabled: file.untracked,
       // A deleted file has no working copy to blame: use the last commit.
       onClick: () => ctx.openFile(file.path, 'blame', file.x === 'D' || file.y === 'D' ? 'HEAD' : null),
     },
     { separator: true },
-    { label: 'Copy path', onClick: () => ctx.copy(file.path, 'Path') },
+    { label: 'Copy path', icon: Copy, onClick: () => ctx.copy(file.path, 'Path') },
   ];
 }
 
@@ -140,19 +147,19 @@ function filesMenu(ctx: Ctx, files: FileStatus[], staged: boolean): MenuItem[] {
   const usable = files.filter((f) => !f.conflicted);
   return [
     staged
-      ? { label: `Unstage ${n} files`, onClick: () => ctx.op('unstage', { paths: filePaths(files, true) }) }
-      : { label: `Stage ${n} files`, onClick: () => ctx.op('stage', { paths: filePaths(files) }) },
+      ? { label: `Unstage ${n} files`, icon: Minus, onClick: () => ctx.op('unstage', { paths: filePaths(files, true) }) }
+      : { label: `Stage ${n} files`, icon: Plus, onClick: () => ctx.op('stage', { paths: filePaths(files) }) },
     ...(staged
       ? []
-      : [{ label: `Discard changes to ${n} files…`, danger: true, disabled: !usable.length, onClick: () => discardFiles(ctx, usable) }]),
-    { label: `Stash ${n} files…`, disabled: !usable.length, onClick: () => stashChanges(ctx, usable) },
+      : [{ label: `Discard changes to ${n} files…`, icon: Undo2, danger: true, disabled: !usable.length, onClick: () => discardFiles(ctx, usable) }]),
+    { label: `Stash ${n} files…`, icon: Archive, disabled: !usable.length, onClick: () => stashChanges(ctx, usable) },
     ...(files.every((f) => f.untracked)
-      ? [{ label: `Ignore ${n} files…`, onClick: () => ignoreFiles(ctx, files) }]
+      ? [{ label: `Ignore ${n} files…`, icon: Ban, onClick: () => ignoreFiles(ctx, files) }]
       : files.every(untrackable)
-        ? [{ label: `Stop tracking ${n} files…`, onClick: () => untrackFiles(ctx, files) }]
+        ? [{ label: `Stop tracking ${n} files…`, icon: FileMinus, onClick: () => untrackFiles(ctx, files) }]
         : []),
     { separator: true },
-    { label: 'Copy paths', onClick: () => ctx.copy(files.map((f) => f.path).join('\n'), 'Paths') },
+    { label: 'Copy paths', icon: Copy, onClick: () => ctx.copy(files.map((f) => f.path).join('\n'), 'Paths') },
   ];
 }
 
@@ -261,6 +268,8 @@ function WipPanel() {
   const canCommit =
     !ctx.busy && conflicts === 0 && (draft.amend || snap.files.length > 0) && (draft.amend || draft.message.trim() !== '');
   const stageAllFirst = staged.length === 0 && !draft.amend;
+  // The summary's length, in characters as they are seen (not UTF-16 units).
+  const summary = [...draft.message.split('\n')[0]].length;
 
   const coAuthors = draft.coAuthors ?? [];
   const canPush = !!snap.branch && snap.remotes.length > 0;
@@ -314,7 +323,7 @@ function WipPanel() {
   const commitMenu = (e: React.MouseEvent) => {
     const templates = loadTemplates();
     ctx.menu(e, [
-      { label: 'Commit and push', hint: '⌘⇧↩', disabled: !canCommit || !canPush, onClick: () => void commit(true) },
+      { label: 'Commit and push', hint: COMMIT_PUSH_KEYS, disabled: !canCommit || !canPush, onClick: () => void commit(true) },
       { separator: true },
       {
         label: 'Skip hooks (--no-verify)',
@@ -502,24 +511,47 @@ function WipPanel() {
             )}
           </div>
         )}
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={draft.amend}
-            disabled={!snap.head}
-            onChange={(e) => void toggleAmend(e.target.checked)}
-          />
-          Amend previous commit
-        </label>
+        <div className="commit-options">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={draft.amend}
+              disabled={!snap.head}
+              onChange={(e) => void toggleAmend(e.target.checked)}
+            />
+            Amend previous commit
+          </label>
+          {summary > 0 && (
+            <span
+              className={`summary-count ${summary > SUMMARY_MAX ? 'over' : ''}`}
+              aria-label={`Summary: ${summary} characters`}
+              data-tip={
+                summary > SUMMARY_MAX
+                  ? `The summary is ${summary} characters: past ${SUMMARY_MAX}, most git tools cut it short`
+                  : `The summary (first line) is ${summary} characters: keep it to ${SUMMARY_MAX} or fewer`
+              }
+            >
+              {summary}
+            </span>
+          )}
+        </div>
         <div className="split-btn">
-          <button className="btn primary wide" disabled={!canCommit} onClick={() => void commit()} data-tip="⌘↩ commits, ⌘⇧↩ commits and pushes">
-            {conflicts > 0
-              ? 'Resolve conflicts to commit'
-              : draft.amend
-                ? 'Amend commit'
-                : stageAllFirst
-                  ? `Stage all and commit (${snap.files.length})`
-                  : `Commit ${staged.length} staged file${staged.length === 1 ? '' : 's'}`}
+          <button
+            className="btn primary wide"
+            disabled={!canCommit}
+            onClick={() => void commit()}
+            data-tip={`${COMMIT_KEYS} commits, ${COMMIT_PUSH_KEYS} commits and pushes`}
+          >
+            <span className="btn-label">
+              {conflicts > 0
+                ? 'Resolve conflicts to commit'
+                : draft.amend
+                  ? 'Amend commit'
+                  : stageAllFirst
+                    ? `Stage all and commit (${snap.files.length})`
+                    : `Commit ${staged.length} staged file${staged.length === 1 ? '' : 's'}`}
+            </span>
+            {conflicts === 0 && <kbd aria-hidden="true">{COMMIT_KEYS}</kbd>}
           </button>
           <button className="btn split-more" aria-label="More commit options" data-tip="Commit and push, hooks, co-authors, templates" onClick={commitMenu}>
             <ChevronDown size={14} />

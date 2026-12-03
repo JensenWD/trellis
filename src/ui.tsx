@@ -1,9 +1,11 @@
 // Shared UI plumbing: app context, dialogs, context menus, toasts, formatting.
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, ChevronRight, CircleCheck, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { Leaving, useLeaving } from './motion.tsx';
+import { pickDirectory } from './api.ts';
 import type { GraphFilter } from './filter.ts';
 import type { DiffSpec, FileTab, PullRequests, Queued, Snapshot, Workspaces } from './types.ts';
 
@@ -48,8 +50,9 @@ export const laneColor = (n: number) => LANE_COLORS[n % LANE_COLORS.length];
 export interface Field {
   name: string;
   label: string;
-  /** `checklist`: pick any number of `options`; its answer is the picked values. */
-  type?: 'text' | 'textarea' | 'checkbox' | 'select' | 'checklist';
+  /** `checklist`: pick any number of `options`; its answer is the picked values.
+   *  `folder`: a path, typed or chosen with the system's folder picker. */
+  type?: 'text' | 'textarea' | 'checkbox' | 'select' | 'checklist' | 'folder';
   value?: string | boolean | string[];
   placeholder?: string;
   options?: { value: string; label: string; detail?: string }[];
@@ -318,6 +321,33 @@ export function Dialog({
                 />
                 {f.label}
               </label>
+            );
+          if (f.type === 'folder')
+            return (
+              <div key={f.name} className="field">
+                <label htmlFor={`field-${f.name}`}>{f.label}</label>
+                <div className="field-row">
+                  <input
+                    id={`field-${f.name}`}
+                    ref={ref as React.RefObject<HTMLInputElement>}
+                    type="text"
+                    spellCheck={false}
+                    autoComplete="off"
+                    placeholder={f.placeholder}
+                    value={String(values[f.name])}
+                    onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      void pickDirectory(f.label).then((path) => path && setValues((v) => ({ ...v, [f.name]: path })))
+                    }
+                  >
+                    Choose…
+                  </button>
+                </div>
+              </div>
             );
           return (
             <label key={f.name} className="field">
@@ -671,25 +701,46 @@ export function Toasts({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: num
     const found = document.querySelector('.app:not([hidden]) .center');
     if (found !== host) setHost(found);
   });
+  // A dismissed toast fades and folds away, and the ones below close up. One
+  // that the same notice replaced (counting up) just goes: it is still shown.
+  const [shown, forget] = useLeaving(
+    useMemo(() => [...toasts].reverse(), [toasts]),
+    (t) => t.id,
+    (t) => toasts.some((n) => n.title === t.title && n.detail === t.detail && n.kind === t.kind),
+  );
+  const body = (t: Toast) => (
+    <>
+      <span className="toast-icon" aria-hidden="true">
+        {t.kind === 'error' ? <AlertCircle size={16} /> : <CircleCheck size={16} />}
+      </span>
+      <div className="toast-text">
+        <div className="toast-title">
+          {t.title}
+          {t.count > 1 && <span className="toast-count"> ×{t.count}</span>}
+        </div>
+        {t.detail && <pre className="toast-detail">{t.detail}</pre>}
+      </div>
+    </>
+  );
   const list = (
     <div className={`toasts ${host ? 'in-graph' : ''}`} aria-live="polite">
-      {[...toasts].reverse().map((t) => (
-        <div key={t.id} data-toast={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
-          <span className="toast-icon" aria-hidden="true">
-            {t.kind === 'error' ? <AlertCircle size={16} /> : <CircleCheck size={16} />}
-          </span>
-          <div className="toast-text">
-            <div className="toast-title">
-              {t.title}
-              {t.count > 1 && <span className="toast-count"> ×{t.count}</span>}
-            </div>
-            {t.detail && <pre className="toast-detail">{t.detail}</pre>}
+      {shown.map(({ item: t, gone }) =>
+        gone ? (
+          <Leaving key={t.id} axis="y" className={`toast ${t.kind}`} onDone={() => forget(t.id)}>
+            {body(t)}
+            <span className="icon-btn">
+              <X size={14} />
+            </span>
+          </Leaving>
+        ) : (
+          <div key={t.id} data-toast={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
+            {body(t)}
+            <button className="icon-btn" aria-label="Dismiss" data-tip="Dismiss" onClick={() => dismiss(t.id)}>
+              <X size={14} />
+            </button>
           </div>
-          <button className="icon-btn" aria-label="Dismiss" data-tip="Dismiss" onClick={() => dismiss(t.id)}>
-            <X size={14} />
-          </button>
-        </div>
-      ))}
+        ),
+      )}
     </div>
   );
   return host ? createPortal(list, host) : list;

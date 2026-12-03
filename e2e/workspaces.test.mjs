@@ -82,7 +82,7 @@ export default async function ({ page, port, work, check }) {
   await page.waitForSelector('.diff .diff-body table');
   const diffText = await page.locator('.diff .diff-body').textContent();
   check(diffText.includes('rank by recency') && diffText.includes('and by popularity'), 'diff from the base to the working tree');
-  check((await page.locator('.diff header .chip').textContent()) === 'Since main', 'labelled with the base');
+  check((await page.locator('.diff header .diff-source').textContent()) === 'Since main', 'labelled with the base');
   check((await page.locator('.diff button:has-text("Stage"), .diff button:has-text("Discard")').count()) === 0, 'read-only: nothing acts on this window');
   await page.click('button[aria-label="Close diff"]');
 
@@ -120,7 +120,7 @@ export default async function ({ page, port, work, check }) {
   check((await page.locator('.ws-panel .ws-actions .btn.primary').textContent()).trim() === 'Review changes', 'reviewing is the next step');
   await page.click('.ws-panel .ws-actions button:has-text("Review changes")');
   await page.waitForSelector('.diff .diff-body table');
-  check((await page.locator('.diff header .chip').textContent()) === 'Since main', 'it opens the first change');
+  check((await page.locator('.diff header .diff-source').textContent()) === 'Since main', 'it opens the first change');
   await page.click('button[aria-label="Close diff"]');
   await refresh(page);
   await page.waitForFunction(() => document.documentElement.dataset.attention === '1');

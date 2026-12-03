@@ -6,7 +6,8 @@
 // Everything here goes through play(), which does nothing when the system
 // asks for reduced motion: the stylesheet's media queries don't reach
 // animations started from script.
-import { Component, useRef } from 'react';
+import { Component, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 
 const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -217,5 +218,98 @@ export function Roll({ value }: { value: number }) {
     <span key={value} className={changed.current ? 'roll' : undefined}>
       {value}
     </span>
+  );
+}
+
+// ---- leaving ------------------------------------------------------------------
+
+/** --dur-2 in styles.css: something small going away. */
+export const DUR_LEAVE = 140;
+
+/** A list as it was rendered, with the items that have since left it kept in
+ *  their places (`gone`) until `forget` says they have finished leaving.
+ *  With reduced motion they go at once, and so do those `atOnce` picks. */
+export function useLeaving<T>(items: T[], key: (item: T) => string | number, atOnce?: (item: T) => boolean) {
+  const shown = useRef<{ item: T; gone: boolean }[]>([]);
+  const forgotten = useRef(new Set<string | number>());
+  const [, redraw] = useState(0);
+  const now = new Set(items.map(key));
+  const out: { item: T; gone: boolean }[] = [];
+  const placed = new Set<string | number>();
+  let next = 0;
+  const upTo = (k: string | number) => {
+    while (next < items.length) {
+      const item = items[next++];
+      const at = key(item);
+      if (placed.has(at)) continue;
+      placed.add(at);
+      out.push({ item, gone: false });
+      if (at === k) return;
+    }
+  };
+  for (const was of shown.current) {
+    const k = key(was.item);
+    if (now.has(k)) upTo(k);
+    else if (!forgotten.current.has(k) && !motionOff() && !atOnce?.(was.item)) out.push({ item: was.item, gone: true });
+  }
+  upTo(NaN);
+  // What has finished leaving is out of the list now, for good.
+  forgotten.current.clear();
+  shown.current = out;
+  const forget = useCallback((k: string | number) => {
+    forgotten.current.add(k);
+    redraw((n) => n + 1);
+  }, []);
+  return [out, forget] as const;
+}
+
+/** Something that has left its list: it fades and folds up along `axis`
+ *  (taking the gap after it with it), then calls `onDone`. It can't be
+ *  reached meanwhile. */
+export function Leaving({
+  axis,
+  onDone,
+  className,
+  children,
+}: {
+  axis: 'x' | 'y';
+  onDone: () => void;
+  className: string;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const done = useRef(onDone);
+  done.current = onDone;
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    const style = getComputedStyle(el);
+    const list = el.parentElement ? getComputedStyle(el.parentElement) : null;
+    const gap = parseFloat((axis === 'x' ? list?.columnGap : list?.rowGap) ?? '') || 0;
+    const size = axis === 'x' ? el.offsetWidth : el.offsetHeight;
+    const [min, max] = axis === 'x' ? ['minWidth', 'maxWidth'] : ['minHeight', 'maxHeight'];
+    const sides = axis === 'x' ? ['Left', 'Right'] : ['Top', 'Bottom'];
+    const from: Keyframe = { opacity: 1, [min]: `${size}px`, [max]: `${size}px` };
+    const to: Keyframe = { opacity: 0, [min]: '0px', [max]: '0px' };
+    for (const side of sides) {
+      from[`padding${side}`] = style.getPropertyValue(`padding-${side.toLowerCase()}`);
+      from[`border${side}Width`] = style.getPropertyValue(`border-${side.toLowerCase()}-width`);
+      to[`padding${side}`] = '0px';
+      to[`border${side}Width`] = '0px';
+    }
+    const after = `margin${sides[1]}`;
+    from[after] = style.getPropertyValue(`margin-${sides[1].toLowerCase()}`);
+    to[after] = `${-gap}px`;
+    const leaving = play(el, 'leave', [from, to], { duration: DUR_LEAVE, fill: 'forwards' });
+    if (!leaving) {
+      done.current();
+      return;
+    }
+    leaving.onfinish = () => done.current();
+    return () => leaving.cancel();
+  }, [axis]);
+  return (
+    <div ref={ref} className={`${className} leaving`} inert aria-hidden="true">
+      {children}
+    </div>
   );
 }

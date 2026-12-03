@@ -165,9 +165,6 @@ export function PrView({ number }: { number: number }) {
         <span className="chip pr-number-chip" data-tip="Pull request">
           <GitPullRequest size={12} />#{number}
         </span>
-        <span className="diff-path pr-title" data-tip={pr?.title}>
-          {pr?.title}
-        </span>
         <span className="spacer" />
         {pr && (
           <button className="btn small" onClick={() => openLink(ctx, pr.url)}>
@@ -186,6 +183,8 @@ export function PrView({ number }: { number: number }) {
       ) : (
         <div className="pr-body">
           <section className="pr-main">
+            {/* The page's title, above who wants to merge what. */}
+            <h2 className="pr-title">{pr.title}</h2>
             <div className="pr-meta">
               {pr.draft && <span className="chip">Draft</span>}
               {REVIEW[pr.review] && (

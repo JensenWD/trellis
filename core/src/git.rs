@@ -149,7 +149,16 @@ fn run_raw_env(
 /// The git command an argument list runs, past global options such as
 /// `--literal-pathspecs`, for error messages.
 fn command<'a>(args: &[&'a str]) -> &'a str {
-    args.iter().copied().find(|a| !a.starts_with('-')).unwrap_or("")
+    // Past the options, and the value each `-c` takes (`-c key=value clone`).
+    let mut rest = args.iter().copied();
+    while let Some(a) = rest.next() {
+        if a == "-c" || a == "-C" {
+            rest.next();
+        } else if !a.starts_with('-') {
+            return a;
+        }
+    }
+    ""
 }
 
 fn raw_error(args: &[&str], out: &RawOutput) -> String {
@@ -210,7 +219,12 @@ pub fn write(cwd: &Path, args: &[&str]) -> Result<String, String> {
 /// Mutating call that talks to a remote. Returns stdout and stderr combined,
 /// since git reports network progress and results on stderr.
 pub fn network(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let out = run(cwd, args, true, NETWORK_TIMEOUT)?;
+    network_within(cwd, args, NETWORK_TIMEOUT)
+}
+
+/// [`network`], with a timeout of its own (a clone can take far longer).
+pub fn network_within(cwd: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
+    let out = run(cwd, args, true, timeout_secs)?;
     let combined = format!("{}{}", out.stdout, out.stderr).trim().to_string();
     check(args, out).map(|_| combined)
 }
@@ -252,4 +266,16 @@ pub fn run_program(program: &str, args: &[&str], timeout_secs: u64) -> Result<St
     let stdout = String::from_utf8_lossy(&out_thread.join().unwrap_or_default()).into_owned();
     let stderr = String::from_utf8_lossy(&err_thread.join().unwrap_or_default()).into_owned();
     if status.success() { Ok(stdout) } else { Err(stderr.trim().to_string()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::command;
+
+    #[test]
+    fn errors_name_the_git_command_past_its_options() {
+        assert_eq!(command(&["-c", "protocol.ext.allow=never", "clone", "--", "url"]), "clone");
+        assert_eq!(command(&["-C", "/repo", "fetch", "--all"]), "fetch");
+        assert_eq!(command(&["--no-pager", "log"]), "log");
+    }
 }

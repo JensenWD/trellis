@@ -7,11 +7,16 @@ import {
   ArchiveRestore,
   ArrowDownToLine,
   ArrowUpFromLine,
+  Check,
   ChevronDown,
+  FastForward,
   GitBranch,
+  GitCompareArrows,
+  GitPullRequest,
   MoreHorizontal,
   Redo2,
   RefreshCw,
+  ShieldAlert,
   Undo2,
 } from 'lucide-react';
 import { createBranch, push, stashChanges } from './actions.ts';
@@ -29,6 +34,7 @@ import { PrView } from './PrView.tsx';
 import { Splitter, sideRoom } from './panes.tsx';
 import { describeOp } from './describe.ts';
 import { CiIcon } from './CiIcon.tsx';
+import { Roll } from './motion.tsx';
 import { checksSummary, ciLabel, createPullRequest, prForRef } from './pulls.ts';
 import { AppContext, IS_MAC, keys } from './ui.tsx';
 import type { Answers, AskConfig, Ctx, Draft, MenuItem, OpResult, ToastMessage } from './ui.tsx';
@@ -36,6 +42,10 @@ import type { Answers, AskConfig, Ctx, Draft, MenuItem, OpResult, ToastMessage }
 const PAGE = 3000;
 /** Operations after which pull requests are read again. */
 const REMOTE_OPS = new Set(['push', 'fetch', 'fetchRemote', 'pull']);
+/** The toolbar button that says a remote operation is running. */
+const toolbarOp = (op: string) => (op === 'fetchRemote' ? 'fetch' : (op as 'fetch' | 'pull' | 'push'));
+/** How long the button shows that it worked. */
+const REMOTE_DONE_MS = 600;
 /** Rows requested for the first paint of a repository with no cache. */
 const FIRST_PAGE = 400;
 /** How often workspaces are read while they are shown, and how soon after
@@ -81,6 +91,7 @@ function ToolButton({
   badge,
   disabled,
   menu,
+  remote,
   onClick,
   onMore,
   moreLabel,
@@ -91,6 +102,8 @@ function ToolButton({
   badge?: number;
   disabled?: boolean;
   menu?: boolean;
+  /** Its remote operation is running (the icon spins), or has just worked. */
+  remote?: 'running' | 'done';
   onClick: (e: MouseEvent) => void;
   onMore?: (e: MouseEvent) => void;
   moreLabel?: string;
@@ -98,17 +111,22 @@ function ToolButton({
   return (
     <div className="tool">
       <button
-        className={`tool-btn ${onMore ? 'split' : ''}`}
+        className={`tool-btn ${onMore ? 'split' : ''} ${remote ?? ''}`}
         data-tip={title ?? label}
         // Its name when a narrow window hides the label.
         aria-label={label}
         aria-haspopup={menu ? 'menu' : undefined}
+        aria-busy={remote === 'running' || undefined}
         disabled={disabled}
         onClick={onClick}
       >
-        {icon}
+        {remote === 'done' ? <Check size={15} className="tool-done" /> : icon}
         <span className="tool-label">{label}</span>
-        {badge ? <span className="tool-badge">{badge}</span> : null}
+        {badge ? (
+          <span className="tool-badge">
+            <Roll value={badge} />
+          </span>
+        ) : null}
         {menu && <ChevronDown size={12} className="tool-chevron" />}
       </button>
       {onMore && (
@@ -154,6 +172,13 @@ export function RepoView({
   const [drawer, setDrawer] = useState(false);
   const selections = useRef(0);
   const [busy, setBusy] = useState(0);
+  const [remote, setRemote] = useState<{ name: 'fetch' | 'pull' | 'push'; done: boolean } | null>(null);
+  const remoteTimer = useRef(0);
+  // Which remote operation the toolbar shows: a later one takes it over, and
+  // an earlier one finishing leaves it alone.
+  const remoteRun = useRef(0);
+  useEffect(() => () => window.clearTimeout(remoteTimer.current), []);
+  const remoteState = (name: 'fetch' | 'pull' | 'push') => (remote?.name === name ? (remote.done ? 'done' : 'running') : undefined);
   const [draft, setDraft] = useState<Draft>({ message: '', amend: false });
   // Remembered per repository; read before the first snapshot so the first
   // paint is already filtered.
@@ -416,6 +441,13 @@ export function RepoView({
       opts: { quiet?: boolean; root?: string; refresh?: boolean } = {},
     ): Promise<OpResult> => {
       setBusy((n) => n + 1);
+      // Fetch, pull and push say on their buttons that they are running, then that they worked.
+      const remote = REMOTE_OPS.has(name) && !(opts.root && opts.root !== rootRef.current) ? toolbarOp(name) : null;
+      const run = remote ? ++remoteRun.current : 0;
+      if (remote) {
+        window.clearTimeout(remoteTimer.current);
+        setRemote({ name: remote, done: false });
+      }
       // Worded before it runs: afterwards the branch or stash may be gone.
       const before = snapRef.current;
       // In another worktree, with that worktree's branch: this tab's is not the one acted on.
@@ -440,6 +472,10 @@ export function RepoView({
         result = { ok: false, error: (e as Error).message, failed: `${words.failed}${where}` };
       }
       if (opts.refresh !== false) await refresh();
+      if (remote && run === remoteRun.current) {
+        setRemote(result.ok ? { name: remote, done: true } : null);
+        if (result.ok) remoteTimer.current = window.setTimeout(() => setRemote(null), REMOTE_DONE_MS);
+      }
       // `quiet`: the caller reads the error and says what it means.
       if (!result.ok && !opts.quiet) {
         // Stopped on conflicts, as the repository now shows (not git's words,
@@ -734,6 +770,7 @@ export function RepoView({
             icon={<RefreshCw size={15} />}
             label="Fetch"
             title="Fetch all remotes"
+            remote={remoteState('fetch')}
             disabled={isBusy || snap.remotes.length === 0}
             onClick={() => void op('fetch')}
           />
@@ -742,14 +779,15 @@ export function RepoView({
             label="Pull"
             title="Pull (fast-forward if possible, otherwise merge)"
             badge={snap.behind}
+            remote={remoteState('pull')}
             disabled={isBusy || noBranch || snap.remotes.length === 0}
             onClick={() => void op('pull', { mode: 'ff' })}
             moreLabel="Pull options"
             onMore={(e) =>
               menu(e, [
-                { label: 'Pull (fast-forward if possible)', onClick: () => void op('pull', { mode: 'ff' }) },
-                { label: 'Pull (fast-forward only)', onClick: () => void op('pull', { mode: 'ff-only' }) },
-                { label: 'Pull (rebase)', onClick: () => void op('pull', { mode: 'rebase' }) },
+                { label: 'Pull (fast-forward if possible)', icon: ArrowDownToLine, onClick: () => void op('pull', { mode: 'ff' }) },
+                { label: 'Pull (fast-forward only)', icon: FastForward, onClick: () => void op('pull', { mode: 'ff-only' }) },
+                { label: 'Pull (rebase)', icon: GitCompareArrows, onClick: () => void op('pull', { mode: 'rebase' }) },
               ])
             }
           />
@@ -758,19 +796,20 @@ export function RepoView({
             label="Push"
             title={snap.upstream ? `Push to ${snap.upstream}` : 'Publish this branch'}
             badge={snap.ahead}
+            remote={remoteState('push')}
             disabled={isBusy || noBranch || snap.remotes.length === 0}
             onClick={() => void push(ctx)}
             moreLabel="Push options"
             onMore={(e) =>
               menu(e, [
-                { label: 'Push', onClick: () => void push(ctx) },
-                { label: 'Force push (with lease)…', danger: true, onClick: () => void push(ctx, true) },
+                { label: 'Push', icon: ArrowUpFromLine, onClick: () => void push(ctx) },
+                { label: 'Force push (with lease)…', icon: ShieldAlert, danger: true, onClick: () => void push(ctx, true) },
                 ...(prs?.repo
                   ? [
                       { separator: true },
                       currentPr
-                        ? { label: `Show pull request #${currentPr.number}`, onClick: () => openPr(currentPr.number) }
-                        : { label: 'Create pull request…', onClick: () => void createPullRequest(ctx) },
+                        ? { label: `Show pull request #${currentPr.number}`, icon: GitPullRequest, onClick: () => openPr(currentPr.number) }
+                        : { label: 'Create pull request…', icon: GitPullRequest, onClick: () => void createPullRequest(ctx) },
                     ]
                   : []),
               ])

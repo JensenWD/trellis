@@ -8,6 +8,7 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  FileCheck,
   GitBranchPlus,
   GitCompareArrows,
   GitMerge,
@@ -326,16 +327,17 @@ export function conflictMenu(ctx: Ctx, file: FileStatus): MenuItem[] {
   const sides = conflictSides(ctx, file);
   const item = (side: 'ours' | 'theirs') => ({
     label: `Take ${sides[side].label} (whole file${sides[side].deletes ? ': deletes it' : ''})`,
+    icon: FileCheck,
     danger: sides[side].deletes,
     onClick: () => void takeSide(ctx, file.path, side, sides[side].label, sides[side].deletes),
   });
   return [
-    { label: 'Resolve conflicts…', onClick: () => ctx.openConflict(file.path) },
+    { label: 'Resolve conflicts…', icon: GitMerge, onClick: () => ctx.openConflict(file.path) },
     sep,
     item('ours'),
     item('theirs'),
     sep,
-    { label: 'Copy path', onClick: () => ctx.copy(file.path, 'Path') },
+    { label: 'Copy path', icon: Copy, onClick: () => ctx.copy(file.path, 'Path') },
   ];
 }
 

@@ -6,6 +6,8 @@
   --hover: #232a37;
   --hover-2: #2d3544;
   --select: #26324a;
+  /* The lit top edge of a raised surface (dialogs, menus), apart from the scrim. */
+  --raised-edge: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --border: #252b38;
   --text: #d9dee7;
   --dim: #8a93a6;
@@ -119,8 +121,11 @@ h2 {
   color: var(--dim);
 }
 
+/* Hashes, paths and ids set among UI text: 1px smaller than the text
+   beside them, so the two read at one size. */
 .mono {
   font-family: var(--mono);
+  font-size: calc(1em - 1px);
 }
 
 .count {
@@ -208,8 +213,8 @@ h2 {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--r-2);
   color: var(--dim);
   flex: none;
@@ -220,12 +225,14 @@ h2 {
   color: var(--text);
 }
 
+/* Hashes, paths and other things to click inside text: plain text, with
+   an underline on hover. Teal is kept for "current" and the primary action. */
 .link {
-  color: var(--accent);
   margin-right: 8px;
+  text-underline-offset: 2px;
 }
 
-.link:hover {
+.link:hover:not(:disabled) {
   text-decoration: underline;
 }
 
@@ -270,6 +277,7 @@ h2 {
 /* Nothing there to watch: what would run for ever waits. Only those: an
    entrance held at its first frame would play on the way back. */
 .app[hidden] .icon-btn.spinning svg,
+.app[hidden] .tool-btn.running > svg,
 .app[hidden] .ws-dot.ws-live,
 .app[hidden] .progress.on::after {
   animation-play-state: paused !important;
@@ -389,8 +397,6 @@ h2 {
 .tab-add {
   align-self: center;
   margin-left: 4px;
-  width: 26px;
-  height: 26px;
 }
 
 /* Reordering by drag: the dragged tab dims and a bar marks the gap it would
@@ -710,6 +716,17 @@ body.pane-dragging-y * {
   color: var(--text);
 }
 
+/* The one at work stays at full strength while the toolbar waits on it. */
+.tool-btn.running:disabled {
+  opacity: 1;
+}
+
+/* Fetch, pull or push has just worked: green, as passing checks are. */
+.tool-btn > .tool-done,
+.tool-btn:hover:not(:disabled) > .tool-done {
+  color: var(--add);
+}
+
 .tool-btn.split {
   padding-right: 5px;
   border-radius: var(--r-2) 0 0 var(--r-2);
@@ -731,6 +748,8 @@ body.pane-dragging-y * {
   line-height: 16px;
   text-align: center;
   font-variant-numeric: tabular-nums;
+  /* A changed count rolls in from below (motion.tsx's Roll). */
+  overflow: hidden;
 }
 
 .tool-chevron {
@@ -893,6 +912,26 @@ body.pane-dragging-y * {
   padding-right: 6px;
 }
 
+/* A section's actions (hide in graph, add, refresh, •••) wait out of sight
+   until the section is hovered or the keyboard reaches its header. One that
+   is switched on (a hidden group) or at work (refreshing) always shows. */
+@media (hover: hover) {
+  .side-section > header .icon-btn,
+  .queue-tools .icon-btn {
+    opacity: 0;
+  }
+
+  .side-section:hover > header .icon-btn,
+  .side-section > header:has(:focus-visible) .icon-btn,
+  .agent-queue:hover .queue-tools .icon-btn,
+  .queue-tools:has(:focus-visible) .icon-btn,
+  .side-section > header .icon-btn.on,
+  .side-section > header .icon-btn.spinning,
+  .queue-tools .icon-btn.spinning {
+    opacity: 1;
+  }
+}
+
 .side-toggle {
   flex: 1;
   display: flex;
@@ -906,6 +945,25 @@ body.pane-dragging-y * {
 
 .side-toggle:hover {
   color: var(--text);
+}
+
+.side-toggle > .side-chevron {
+  flex: none;
+}
+
+.side-toggle[aria-expanded='true'] > .side-chevron {
+  transform: rotate(90deg);
+}
+
+/* A section's items, in a one-row grid whose row folds between 0fr and 1fr
+   as the section opens and closes (the movement is at the end). */
+.side-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.side-fold > .side-items {
+  min-height: 0;
 }
 
 .side-group {
@@ -1264,6 +1322,8 @@ button.side-group:hover {
   fill: var(--select);
 }
 
+/* Only the checked-out branch is filled. Every other ref is its lane's
+   colour on a neutral chip; a remote one is told apart by its cloud alone. */
 .ref-badge {
   display: inline-flex;
   align-items: center;
@@ -1272,9 +1332,10 @@ button.side-group:hover {
   max-width: 100%;
   padding: 0 7px;
   border-radius: var(--r-1);
-  border: 1px solid color-mix(in srgb, var(--c) 55%, transparent);
-  background: color-mix(in srgb, var(--c) 16%, var(--bg));
-  color: color-mix(in srgb, var(--c) 70%, white);
+  /* Transparent, so the filled badge is the same size as the rest. */
+  border: 1px solid transparent;
+  background: var(--hover);
+  color: var(--c);
   font-size: var(--fs-2);
   line-height: 20px;
 }
@@ -1294,10 +1355,6 @@ button.side-group:hover {
   border-color: var(--c);
   color: var(--ink);
   font-weight: 700;
-}
-
-.ref-badge.remote {
-  border-style: dashed;
 }
 
 /* A local branch with its remote copy on the same commit: one badge, the
@@ -1756,19 +1813,32 @@ button.side-group:hover {
   border-top: 1px solid var(--border);
 }
 
-.file-group.grow,
-.wip-panel .file-group {
+.file-group.grow {
   flex: 1 1 0;
   min-height: 90px;
 }
 
-/* Unstaged and staged files share the space as their divider says. */
+/* Unstaged and staged files: each list is as tall as its files. When both
+   have more than fits, they share the room as their divider says; one with
+   fewer gives what it doesn't use to the other. What neither uses falls
+   below them, above the commit form. */
+.wip-panel .file-group {
+  flex: 1 1 0;
+  max-height: max-content;
+  /* Dragged very short, a list is cut off rather than drawn over the next. */
+  overflow: hidden;
+}
+
 .wip-panel .file-group.wip-unstaged {
   flex-grow: var(--pane-wip, 1);
 }
 
 .wip-panel .file-group.wip-staged {
   flex-grow: var(--pane-wip-rest, 1);
+}
+
+.wip-panel .commit-form {
+  margin-top: auto;
 }
 
 .file-group > header {
@@ -1923,6 +1993,31 @@ button.side-group:hover {
   gap: 1px;
 }
 
+/* A long label gives way before the shortcut beside it. */
+.btn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Amend, and the summary's length at the other end of the line. */
+.commit-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.summary-count {
+  font-size: var(--fs-1);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-count.over {
+  color: var(--warn);
+}
+
 .split-btn .btn.wide {
   flex: 1;
   min-width: 0;
@@ -1978,14 +2073,38 @@ button.side-group:hover {
   white-space: nowrap;
 }
 
-/* The way back to the graph, first in the header. */
+/* Where a diff is, as a breadcrumb: History (the way back to the graph) ›
+   the commit's subject, or which changes › the file. The subject gives way
+   before the file's path does. */
+.diff-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+  white-space: nowrap;
+}
+
+.diff-source {
+  flex: 0 1000 auto;
+  min-width: 3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dim);
+}
+
+.diff-crumbs > .diff-path {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 .diff-back {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
   flex: none;
-  margin-left: -6px;
-  padding: 3px 8px 3px 4px;
+  /* Its padding is for the hover fill: the text lines up as if it had none. */
+  margin: 0 -6px;
+  padding: 3px 6px;
   border-radius: var(--r-2);
   color: var(--dim);
 }
@@ -2353,7 +2472,9 @@ td.del .wd {
   border-radius: var(--r-3);
   background: var(--panel-2);
   border: 1px solid var(--border);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  box-shadow:
+    var(--raised-edge),
+    0 20px 60px rgba(0, 0, 0, 0.55);
 }
 
 .dialog h2 {
@@ -2374,9 +2495,21 @@ td.del .wd {
   gap: 5px;
 }
 
-.field span {
+.field span,
+.field > label {
   font-size: var(--fs-3);
   color: var(--dim);
+}
+
+/* A field with a button beside it (a folder: type it, or choose it). */
+.field-row {
+  display: flex;
+  gap: 8px;
+}
+
+.field-row input {
+  flex: 1;
+  min-width: 0;
 }
 
 .field input,
@@ -2448,7 +2581,9 @@ td.del .wd {
   border-radius: var(--r-3);
   background: var(--panel-2);
   border: 1px solid var(--border);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+  box-shadow:
+    var(--raised-edge),
+    0 12px 36px rgba(0, 0, 0, 0.5);
 }
 
 .menu:focus {
@@ -2597,6 +2732,14 @@ td.del .wd {
   animation: toast-in 0.16s ease-out;
 }
 
+/* A toast or tab on its way out (src/motion.tsx): it folds up, its
+   contents cut off rather than squeezed, and the pointer passes through. */
+.leaving {
+  overflow: hidden;
+  pointer-events: none;
+  animation: none;
+}
+
 @keyframes toast-in {
   from {
     opacity: 0;
@@ -2691,7 +2834,15 @@ td.del .wd {
   color: var(--dim);
 }
 
-.welcome-card kbd {
+.welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* A button's shortcut, after its label (Open repository… ⌘O, Commit ⌘↵). */
+.btn kbd {
+  flex: none;
   margin-left: 4px;
   padding: 1px 5px;
   border-radius: var(--r-1);
@@ -2752,6 +2903,22 @@ td.del .wd {
   white-space: nowrap;
   color: var(--dim);
   font-size: var(--fs-2);
+}
+
+/* The path gives way; its branch stays. */
+.recent-item .recent-where {
+  display: flex;
+}
+
+.recent-where > span {
+  font-size: inherit;
+}
+
+.recent-where > .recent-head {
+  flex: none;
+  max-width: 60%;
+  /* Its leading space would be dropped at the start of its own line. */
+  white-space: pre;
 }
 
 .recent-attn {
@@ -3260,12 +3427,14 @@ button.blame-tag:hover {
 }
 
 .pr-view .pr-title {
-  font-family: inherit;
+  margin: 0 0 8px;
+  font-size: var(--fs-4);
   font-weight: 600;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .pr-body {
@@ -3563,6 +3732,11 @@ button.blame-tag:hover {
 
 .agent-item > .ws-dot {
   margin-top: 4px;
+}
+
+/* A row's title: a step above the line under it, short of bold. */
+.ws-title {
+  font-weight: 500;
 }
 
 /* The state, in a word. Only what waits for you is coloured; the dot
@@ -3996,6 +4170,18 @@ button.blame-tag:hover {
   }
 }
 
+@keyframes unfold {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+
+  to {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+}
+
 @keyframes drawer-in {
   from {
     opacity: 0;
@@ -4102,8 +4288,29 @@ button.blame-tag:hover {
       transform var(--dur-1) var(--ease);
   }
 
-  .btn:active:not(:disabled) {
+  .tool-btn,
+  .icon-btn {
+    transition:
+      background-color var(--dur-1) var(--ease),
+      border-color var(--dur-1) var(--ease),
+      color var(--dur-1) var(--ease),
+      transform var(--dur-1) var(--ease);
+  }
+
+  .btn:active:not(:disabled),
+  .tool-btn:active:not(:disabled),
+  .icon-btn:active:not(:disabled) {
     transform: scale(0.97);
+  }
+
+  /* A section's actions fade in as it is hovered. */
+  .side-section > header .icon-btn,
+  .queue-tools .icon-btn {
+    transition:
+      background-color var(--dur-1) var(--ease),
+      color var(--dur-1) var(--ease),
+      opacity var(--dur-1) var(--ease),
+      transform var(--dur-1) var(--ease);
   }
 
   .menu {
@@ -4126,9 +4333,26 @@ button.blame-tag:hover {
   /* Panel content arrives when the selection changes; the panel itself stays.
      Inside a scrolling panel it settles from above: starting below would
      overflow the panel and flash its scrollbar. */
-  .detail > *,
-  .side-items {
+  .detail > * {
     animation: settle-in var(--dur-2) var(--ease) backwards;
+  }
+
+  /* A sidebar section folds open and shut, its chevron turning with it:
+     180ms, between --dur-2 and --dur-3, as the design review asks. */
+  .side-chevron {
+    transition: transform 180ms var(--ease);
+  }
+
+  .side-fold.unfolding {
+    animation: unfold 180ms var(--ease);
+  }
+
+  .side-fold.folding {
+    animation: unfold 180ms var(--ease) reverse forwards;
+  }
+
+  .side-fold:is(.unfolding, .folding) > .side-items {
+    overflow: clip;
   }
 
   .detail-drawer {
@@ -4168,6 +4392,12 @@ button.blame-tag:hover {
     inset: 0;
     border-radius: 50%;
     animation: call-ring 700ms var(--ease) 2 both;
+  }
+
+  /* Something running a while: cloning, or a fetch, pull or push. */
+  .tool-btn.running > svg:first-child,
+  .spin {
+    animation: spin 0.9s linear infinite;
   }
 
   /* A count that changes rolls to its new number. */

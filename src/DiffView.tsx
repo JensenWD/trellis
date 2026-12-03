@@ -4,12 +4,12 @@
 // lines, at a time.
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ChevronDown, ChevronLeft, ChevronUp, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, X } from 'lucide-react';
 import { core } from './api.ts';
 import { languageOf, lineHtml, loadHighlighter, wordDiff } from './highlight.ts';
 import type { Highlighter, Range, Segment } from './highlight.ts';
-import type { DiffSpec } from './types.ts';
-import { baseName, plural, shortSha, useApp } from './ui.tsx';
+import type { CommitDetail, DiffSpec } from './types.ts';
+import { baseName, plural, readJson, shortSha, useApp, writeJson } from './ui.tsx';
 
 const MAX_LINES = 6000;
 /** Appended by the core when it cuts a diff short. */
@@ -105,6 +105,10 @@ const isChange = (l: Line) => l.type === 'add' || l.type === 'del';
 
 type Layout = 'inline' | 'split';
 const LAYOUT_KEY = 'trellis.diffLayout';
+/** Set once the line-picking hint has been shown: from then on the line
+ *  numbers' tooltip says it. */
+const PICK_HINT_KEY = 'trellis.pickHintSeen';
+const PICK_TIP = 'Click to pick this line: shift-click or drag for a range';
 
 function savedLayout(): Layout {
   try {
@@ -266,6 +270,23 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
   }, [spec, version, snap.repo.root]);
 
   const parsed = useMemo(() => (text === null ? null : parse(text)), [text]);
+
+  // A commit's diff is named by its subject: from the graph when it is
+  // loaded there, otherwise read.
+  const sha = spec.kind === 'commit' ? spec.sha : undefined;
+  const loadedSubject = useMemo(() => (sha ? snap.rows.find((r) => r.id === sha)?.subject : undefined), [sha, snap.rows]);
+  const [readSubject, setReadSubject] = useState<{ sha: string; subject: string } | null>(null);
+  useEffect(() => {
+    if (!sha || loadedSubject !== undefined) return;
+    let live = true;
+    core<CommitDetail>('detail', { root: spec.root ?? snap.repo.root, sha })
+      .then((d) => live && setReadSubject({ sha, subject: d.message.split('\n')[0] }))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [sha, loadedSubject, spec.root, snap.repo.root]);
+  const subject = loadedSubject ?? (readSubject?.sha === sha ? readSubject?.subject : undefined);
   // Each file starts at its top.
   useLayoutEffect(() => {
     if (body.current) body.current.scrollTop = 0;
@@ -318,6 +339,14 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
   const partial = wip && !spec.orig && !!file && !file.orig && !file.conflicted && !file.untracked && !!stillThere;
   const lineMode = partial && !!parsed && !parsed.wholeFile;
   const locked = ctx.busy || acting || !fresh;
+  // How to pick lines is said once, in a row above the first diff that
+  // allows it (and kept while that diff is open); after that, by the line
+  // numbers' tooltip.
+  const [pickHint] = useState(() => !readJson(PICK_HINT_KEY, false));
+  const hinting = pickHint && lineMode && !!parsed && parsed.hunks.length > 0;
+  useEffect(() => {
+    if (hinting) writeJson(PICK_HINT_KEY, true);
+  }, [hinting]);
 
   // Changed lines in display order, for range selection.
   const order = useMemo(() => {
@@ -484,6 +513,8 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
     onMouseDown: (e: React.MouseEvent) => pressLine(e, l),
     onMouseEnter: () => enterLine(l),
   });
+  /** The line number cell's tooltip: how to pick it, where it can be. */
+  const pickTip = (l: Line) => (pickable(l) ? PICK_TIP : undefined);
 
   const sign = (l: Line) => (l.type === 'add' ? '+' : l.type === 'del' ? '−' : '');
 
@@ -493,10 +524,10 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
       const g = gutter(l);
       return (
         <tr key={k} className={`dl ${l.type} ${selected.has(k) ? 'sel' : ''} ${pickable(l) ? 'pick' : ''}`}>
-          <td className="ln" {...g}>
+          <td className="ln" data-tip={pickTip(l)} {...g}>
             {l.oldNo ?? ''}
           </td>
-          <td className="ln" {...g}>
+          <td className="ln" data-tip={pickTip(l)} {...g}>
             {l.newNo ?? ''}
           </td>
           <td className="sign" {...g}>
@@ -523,7 +554,7 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
     const g = isChange(l) ? gutter(l) : {};
     return (
       <>
-        <td className={`ln ${cls}`} {...g}>
+        <td className={`ln ${cls}`} data-tip={pickTip(l)} {...g}>
           {side === 'old' ? l.oldNo : l.newNo}
         </td>
         <td className={`sign ${cls}`} {...g}>
@@ -569,7 +600,7 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
   const source =
     spec.label ??
     (spec.kind === 'commit'
-      ? shortSha(spec.sha ?? '')
+      ? (subject ?? shortSha(spec.sha ?? ''))
       : spec.kind === 'staged'
         ? 'Staged'
         : spec.kind === 'untracked'
@@ -583,14 +614,26 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
   return (
     <div className="diff">
       <header>
-        {!embedded && (
-          <button className="diff-back" data-tip="Back to the history (Esc)" onClick={() => ctx.openDiff(null)}>
-            <ChevronLeft size={14} />
-            History
-          </button>
-        )}
-        <span className="chip">{source}</span>
-        <span className="diff-path">{spec.orig ? `${spec.orig} → ${spec.path}` : spec.path}</span>
+        {/* Where this is: History › the commit (or the changes) › the file. */}
+        <nav className="diff-crumbs" aria-label="Diff of">
+          {!embedded && (
+            <>
+              <button className="diff-back" data-tip="Back to the history (Esc)" onClick={() => ctx.openDiff(null)}>
+                History
+              </button>
+              <span className="crumb-sep" aria-hidden="true">
+                ›
+              </span>
+            </>
+          )}
+          <span className="diff-source" data-tip={spec.kind === 'commit' && spec.sha ? `${source}\n${shortSha(spec.sha)}` : undefined}>
+            {source}
+          </span>
+          <span className="crumb-sep" aria-hidden="true">
+            ›
+          </span>
+          <span className="diff-path">{spec.orig ? `${spec.orig} → ${spec.path}` : spec.path}</span>
+        </nav>
         {stat && shown === spec && (
           <span className="diff-stat" aria-label={`${plural(stat.add, 'line')} added, ${stat.del} removed`}>
             <span className="add">+{stat.add}</span>
@@ -670,7 +713,7 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
       </header>
       {/* Stays put while lines are picked: a layout shift under a pressed
           mouse button would extend the selection by itself. */}
-      {lineMode && parsed && parsed.hunks.length > 0 && (
+      {hinting && (
         <div className="diff-hint">
           Click line numbers to pick lines (shift-click or drag for a range{n ? '; Esc clears' : ''}).
         </div>

@@ -7,6 +7,21 @@ export interface RepoInfo {
   name: string;
 }
 
+/** A recent repository as the welcome screen lists it. */
+export interface Recent {
+  path: string;
+  /** The path with the home folder as `~`. */
+  display: string;
+  /** Its branch, or `detached at abc1234`. */
+  head: string | null;
+  missing: boolean;
+}
+
+export interface Recents {
+  home: string | null;
+  repos: Recent[];
+}
+
 export interface RefInfo {
   name: string;
   short: string;

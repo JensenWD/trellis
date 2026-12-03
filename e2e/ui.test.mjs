@@ -312,15 +312,8 @@ export default async function ({ page, port, work, check, ghState }) {
   check((await width(`${app} .center`)) >= 360, 'a narrow window leaves the graph its room', await width(`${app} .center`));
   await page.setViewportSize({ width: 1500, height: 950 });
   check((await width(`${app} .sidebar`)) === 280, 'and the panels come back as wide as they were');
-  // Inside the uncommitted-changes panel: unstaged above, staged below.
-  await page.click('.row.wip');
-  await page.waitForSelector('.wip-panel .wip-staged');
-  const heights = () =>
-    page.evaluate(() => [...document.querySelectorAll('.wip-panel .file-group')].slice(0, 2).map((g) => Math.round(g.getBoundingClientRect().height)));
-  const [u0, s0] = await heights();
-  await drag(`${app} .pane-split[data-pane="wip"]`, 0, 80);
-  const [u1, s1] = await heights();
-  check(Math.abs(u1 - u0 - 80) <= 3 && Math.abs(s0 - s1 - 80) <= 3, 'unstaged and staged files share the space as dragged', { u0, s0, u1, s1 });
+  // The divider between unstaged and staged files: see wip-lists.test.mjs
+  // (the lists are as tall as their files, so it needs long lists to move).
 
   // ---- notifications: at the top, saying what happened ---------------------------------------
   await page.click('.tool-btn:has-text("Branch")');

@@ -10,16 +10,22 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock,
+  Copy,
   Cloud,
   Crosshair,
   Eraser,
+  ExternalLink,
   Eye,
   EyeOff,
   Folder,
   FolderOpen,
   FolderTree,
   GitBranch,
+  GitPullRequest,
+  LogIn,
   MoreHorizontal,
   Plug,
   Pencil,
@@ -65,7 +71,7 @@ import {
 import { CiIcon } from './CiIcon.tsx';
 import { canCheckout, checkoutPr, checksSummary, ciLabel, createPullRequest, openLink, prForRef } from './pulls.ts';
 import { isHidden, isShown, isSoloed, toggleHidden } from './filter.ts';
-import { Before, places, settle } from './motion.tsx';
+import { Before, motionOff, places, settle } from './motion.tsx';
 import type { Places } from './motion.tsx';
 import { baseName, plural, useApp } from './ui.tsx';
 import type { Ctx } from './ui.tsx';
@@ -92,6 +98,9 @@ interface Openness {
 
 const OpenContext = createContext<Openness | null>(null);
 const useOpen = () => useContext(OpenContext)!;
+
+/** How long a section takes to fold open or shut (styles.css). */
+const FOLD_MS = 180;
 
 /** Each level of a tree indents by this much. */
 const INDENT = 14;
@@ -122,6 +131,20 @@ function Section({
   const key = `section:${id}`;
   // Sections start collapsed; a filter opens the ones with matches.
   const open = (state.forced && count > 0) || state.isOpen(key, was ? state.isOpen(`section:${was}`, false) : false);
+  // Opening and closing fold the items' height (the stylesheet's), so a
+  // closing section keeps them until they have folded away.
+  const [fold, setFold] = useState<'' | 'unfolding' | 'folding'>('');
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    setFold(motionOff() ? '' : open ? 'unfolding' : 'folding');
+  }
+  useEffect(() => {
+    if (!fold) return;
+    // In case the animation never ends (a tab in the background).
+    const t = window.setTimeout(() => setFold(''), FOLD_MS + 100);
+    return () => window.clearTimeout(t);
+  }, [fold]);
   return (
     <section className="side-section">
       <header>
@@ -131,7 +154,7 @@ function Section({
           data-section={id}
           onClick={() => state.set({ [key]: !open })}
         >
-          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          <ChevronRight className="side-chevron" size={13} />
           <span>{title}</span>
           <span className="count">{count}</span>
         </button>
@@ -142,7 +165,17 @@ function Section({
           </button>
         )}
       </header>
-      {open && <div className="side-items">{children}</div>}
+      {(open || fold === 'folding') && (
+        <div
+          className={`side-fold ${fold}`}
+          inert={!open}
+          onAnimationEnd={(e) => {
+            if (e.target === e.currentTarget) setFold('');
+          }}
+        >
+          <div className="side-items">{children}</div>
+        </div>
+      )}
     </section>
   );
 }
@@ -266,11 +299,11 @@ function FolderItem({ folder, depth, scope, refPrefix, allKeys }: TreeProps & { 
         onClick={() => state.set({ [key]: !open })}
         onContextMenu={(e) =>
           ctx.menu(e, [
-            { label: open ? 'Collapse' : 'Expand', onClick: () => state.set({ [key]: !open }) },
-            { label: 'Expand all folders', onClick: () => state.set(Object.fromEntries(allKeys.map((k) => [k, true]))) },
-            { label: 'Collapse all folders', onClick: () => state.set(Object.fromEntries(allKeys.map((k) => [k, false]))) },
+            { label: open ? 'Collapse' : 'Expand', icon: open ? Folder : FolderOpen, onClick: () => state.set({ [key]: !open }) },
+            { label: 'Expand all folders', icon: ChevronsUpDown, onClick: () => state.set(Object.fromEntries(allKeys.map((k) => [k, true]))) },
+            { label: 'Collapse all folders', icon: ChevronsDownUp, onClick: () => state.set(Object.fromEntries(allKeys.map((k) => [k, false]))) },
             { separator: true },
-            { label: hidden ? `Show ${folder.path}/ in graph` : `Hide ${folder.path}/ in graph`, onClick: toggleHide },
+            { label: hidden ? `Show ${folder.path}/ in graph` : `Hide ${folder.path}/ in graph`, icon: hidden ? Eye : EyeOff, onClick: toggleHide },
           ])
         }
       >
@@ -575,11 +608,11 @@ function PullRequestSection({ match }: { match: (text: string) => boolean }) {
           onClick={() => ctx.openPr(p.number)}
           onContextMenu={(e) =>
             ctx.menu(e, [
-              { label: 'Show pull request', onClick: () => ctx.openPr(p.number) },
-              { label: 'Open on GitHub', onClick: () => openLink(ctx, p.url) },
-              { label: 'Check out branch', disabled: !canCheckout(ctx, p), onClick: () => void checkoutPr(ctx, p) },
+              { label: 'Show pull request', icon: GitPullRequest, onClick: () => ctx.openPr(p.number) },
+              { label: 'Open on GitHub', icon: ExternalLink, onClick: () => openLink(ctx, p.url) },
+              { label: 'Check out branch', icon: LogIn, disabled: !canCheckout(ctx, p), onClick: () => void checkoutPr(ctx, p) },
               { separator: true },
-              { label: 'Copy link', onClick: () => ctx.copy(p.url, 'Link') },
+              { label: 'Copy link', icon: Copy, onClick: () => ctx.copy(p.url, 'Link') },
             ])
           }
         >

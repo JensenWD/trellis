@@ -1,13 +1,14 @@
 // The window shell: repository tabs, the welcome screen and app-wide overlays.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { FolderGit2, FolderOpen, Plus, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Copy, FolderDown, FolderGit2, FolderOpen, ListX, LoaderCircle, Pencil, Plus, RotateCcw, X } from 'lucide-react';
 import { attentionRoots, core, inTauri, initialRepo, onAttention, onFolderDrop, pickDirectory } from './api.ts';
 import { RepoView } from './RepoView.tsx';
 import type { Shell } from './RepoView.tsx';
-import type { Queued, RepoInfo } from './types.ts';
+import type { Queued, Recents, RepoInfo } from './types.ts';
 import { AttentionBadge, arrivalMessage, attentionWords } from './workspaces.ts';
 import { ContextMenu, Dialog, IS_MAC, Toasts, Tooltips, baseName, keys, readJson, writeJson } from './ui.tsx';
+import { Leaving, useLeaving } from './motion.tsx';
 import type { Answers, AskConfig, MenuItem, Toast, ToastMessage } from './ui.tsx';
 
 const RECENT_KEY = 'trellis.recent';
@@ -19,9 +20,8 @@ const DRAG_THRESHOLD = 4;
 /** How often the attention queue is read where the app shell can't (a browser). */
 const ATTENTION_EVERY = 10_000;
 const NO_QUEUE: Queued[] = [];
-/** With no repository open, this many recent ones have their agents read. */
-const RECENT_WATCHED = 8;
-/** And how often: slower than the queue, as nothing is announced from it. */
+/** With no repository open, how often the recent ones have their agents
+ *  read: slower than the queue, as nothing is announced from it. */
 const RECENT_EVERY = 30_000;
 const OPEN_KEYS = keys('⌘O', 'Ctrl+O');
 
@@ -45,6 +45,12 @@ const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : [];
 
 const normalize = (path: string) => (path.length > 1 ? path.replace(/\/+$/, '') : path);
+
+/** The folder holding `path`. */
+const parentOf = (path: string) => {
+  const cut = normalize(path).lastIndexOf('/');
+  return cut > 0 ? path.slice(0, cut) : '/';
+};
 
 function readAliases(): Record<string, string> {
   const value = readJson<unknown>(ALIASES_KEY, {});
@@ -248,17 +254,47 @@ export function App() {
     if (path) await openRepo(path);
   }, [openRepo]);
 
+  /** Asks for an address and a folder, clones there, and opens the clone in a tab. */
+  const [cloning, setCloning] = useState(false);
+  const cloneRepo = useCallback(async () => {
+    // Beside the last repository opened, or in the home folder.
+    const latest = strings(readJson(RECENT_KEY, []))[0];
+    const home = latest ? null : await core<Recents>('recents', { paths: [] }).then((r) => r.home, () => null);
+    const answers = await ask({
+      title: 'Clone repository',
+      fields: [
+        { name: 'url', label: 'Repository address', placeholder: 'https://github.com/owner/repo.git' },
+        { name: 'parent', label: 'Into a new folder in', type: 'folder', value: latest ? parentOf(latest) : (home ?? '') },
+      ],
+      confirmLabel: 'Clone',
+    });
+    if (!answers) return;
+    const url = String(answers.url).trim();
+    setCloning(true);
+    if (tabsRef.current.length) toast({ title: `Cloning ${url}…`, detail: 'It opens in a tab when it is done.' });
+    try {
+      const done = await core<{ root: string; name: string }>('clone', { url, parent: String(answers.parent) });
+      toast({ title: `Cloned ${done.name}`, detail: done.root });
+      await openRepo(done.root);
+    } catch (e) {
+      toast({ title: `Couldn't clone ${url}`, detail: (e as Error).message }, 'error');
+    } finally {
+      setCloning(false);
+    }
+  }, [ask, toast, openRepo]);
+
   const repoMenu = useCallback(
     (e: MouseEvent, current: string | null) => {
       const open = new Set(tabsRef.current.map((t) => t.path));
       const others = recent.filter((p) => p !== current && !open.has(p));
       showMenu(e, [
-        { label: 'Open repository in new tab…', onClick: () => void chooseRepo() },
+        { label: 'Open repository in new tab…', icon: FolderOpen, hint: OPEN_KEYS, onClick: () => void chooseRepo() },
+        { label: 'Clone repository…', icon: FolderDown, disabled: cloning, onClick: () => void cloneRepo() },
         ...(others.length ? [{ separator: true }] : []),
-        ...others.map((p) => ({ label: `${aliasOf(aliases, p) ?? baseName(p)}  —  ${p}`, onClick: () => void openRepo(p) })),
+        ...others.map((p) => ({ label: `${aliasOf(aliases, p) ?? baseName(p)}  —  ${p}`, icon: FolderGit2, onClick: () => void openRepo(p) })),
       ]);
     },
-    [recent, aliases, showMenu, chooseRepo, openRepo],
+    [recent, aliases, showMenu, chooseRepo, cloneRepo, cloning, openRepo],
   );
 
   // Startup: restore the previous session's tabs, plus any repository given
@@ -340,17 +376,20 @@ export function App() {
   // The welcome screen shows the recent repositories' agents. Read apart
   // from the attention queue: they are not open, so they neither count on
   // the badge nor announce arrivals.
+  // Each also says where it is and what is checked out there.
   const [recentQueue, setRecentQueue] = useState<Map<string, Queued[]>>(new Map());
+  const [recentInfo, setRecentInfo] = useState<Recents | null>(null);
   const welcoming = booted && tabs.length === 0;
-  const watched = recent.slice(0, RECENT_WATCHED).join('\n');
+  const watched = recent.join('\n');
   useEffect(() => {
     if (!welcoming || !watched) {
       setRecentQueue((old) => (old.size ? new Map() : old));
       return;
     }
     let live = true;
-    const read = () =>
-      void core<Reading>('attention', { roots: watched.split('\n') })
+    const read = () => {
+      const roots = watched.split('\n');
+      void core<Reading>('attention', { roots })
         .then((r) => {
           if (!live) return;
           const next = new Map<string, Queued[]>();
@@ -358,6 +397,10 @@ export function App() {
           setRecentQueue(next);
         })
         .catch(() => undefined);
+      void core<Recents>('recents', { paths: roots })
+        .then((r) => live && setRecentInfo(r))
+        .catch(() => undefined);
+    };
     read();
     const timer = window.setInterval(read, RECENT_EVERY);
     window.addEventListener('focus', read);
@@ -555,18 +598,33 @@ export function App() {
     window.addEventListener('keydown', key, true);
   };
 
+  // The last tab goes with the strip, at once: the welcome screen is already there.
+  const [shownTabs, forgetTab] = useLeaving(tabs, (t) => t.id, () => tabs.length === 0);
+
   return (
     <div className="shell">
-      {tabs.length > 0 && (
+      {shownTabs.length > 0 && (
         <div
           ref={barRef}
           className={`tabs ${drag ? 'reordering' : ''}`}
           role="tablist"
           aria-label="Open repositories"
         >
-          {tabs.map((tab, index) => {
+          {shownTabs.map(({ item: tab, gone }) => {
             const alias = aliasOf(aliases, tab.path);
             const name = label(tab);
+            // A closed tab folds away, and the ones after it close up.
+            if (gone)
+              return (
+                <Leaving key={tab.id} axis="x" className="tab" onDone={() => forgetTab(tab.id)}>
+                  <FolderGit2 size={14} />
+                  <span className="tab-name">{name}</span>
+                  <span className="icon-btn tab-close">
+                    <X size={13} />
+                  </span>
+                </Leaving>
+              );
+            const index = tabs.indexOf(tab);
             const classes = [
               'tab',
               tab.id === activeId && 'active',
@@ -594,21 +652,24 @@ export function App() {
                 onAuxClick={(e) => e.button === 1 && closeTab(tab.id)}
                 onContextMenu={(e) =>
                   showMenu(e, [
-                    { label: 'Close tab', onClick: () => closeTab(tab.id) },
+                    { label: 'Close tab', icon: X, onClick: () => closeTab(tab.id) },
                     {
                       label: 'Close other tabs',
+                      icon: ListX,
                       disabled: tabs.length < 2,
                       onClick: () => tabs.filter((t) => t.id !== tab.id).forEach((t) => closeTab(t.id)),
                     },
                     { separator: true },
-                    { label: 'Rename tab…', onClick: () => setEditing({ id: tab.id, keyboard: false }) },
-                    ...(alias ? [{ label: 'Reset name', onClick: () => renamed(tab.id, '') }] : []),
+                    // F2 renames the tab that has the focus.
+                    { label: 'Rename tab…', icon: Pencil, hint: 'F2', onClick: () => setEditing({ id: tab.id, keyboard: false }) },
+                    ...(alias ? [{ label: 'Reset name', icon: RotateCcw, onClick: () => renamed(tab.id, '') }] : []),
                     { separator: true },
-                    { label: 'Move tab left', disabled: index === 0, onClick: () => moveBy(tab.id, -1) },
-                    { label: 'Move tab right', disabled: index === tabs.length - 1, onClick: () => moveBy(tab.id, 1) },
+                    { label: 'Move tab left', icon: ArrowLeft, disabled: index === 0, onClick: () => moveBy(tab.id, -1) },
+                    { label: 'Move tab right', icon: ArrowRight, disabled: index === tabs.length - 1, onClick: () => moveBy(tab.id, 1) },
                     { separator: true },
                     {
                       label: 'Copy path',
+                      icon: Copy,
                       onClick: () =>
                         void navigator.clipboard.writeText(tab.path).then(
                           () => toast({ title: 'Copied the repository path to the clipboard', detail: tab.path }),
@@ -682,18 +743,30 @@ export function App() {
               <div className="welcome-start">
                 <h1>Trellis</h1>
                 <p>See your history, and what your agents are waiting on.</p>
-                <button className="btn primary" onClick={() => void chooseRepo()}>
-                  <FolderOpen size={15} /> Open repository… <kbd>{OPEN_KEYS}</kbd>
-                </button>
+                <div className="welcome-actions">
+                  <button className="btn primary" onClick={() => void chooseRepo()}>
+                    <FolderOpen size={15} /> Open repository… <kbd>{OPEN_KEYS}</kbd>
+                  </button>
+                  <button className="btn" disabled={cloning} onClick={() => void cloneRepo()}>
+                    {cloning ? <LoaderCircle size={15} className="spin" /> : <FolderDown size={15} />}
+                    {cloning ? 'Cloning…' : 'Clone…'}
+                  </button>
+                </div>
                 {inTauri && <p className="welcome-drop">Or drop a folder anywhere in this window.</p>}
               </div>
               {recent.length > 0 && (
                 <div className="recent">
                   <h2>Recent</h2>
-                  {recent.map((p) => (
-                    <button key={p} className="recent-item" onClick={() => void openRepo(p)}>
+                  {recent.map((p) => {
+                    const info = recentInfo?.repos.find((r) => r.path === p);
+                    return (
+                    <button key={p} className="recent-item" data-path={p} data-tip={p} onClick={() => void openRepo(p)}>
                       <strong>{aliasOf(aliases, p) ?? baseName(p)}</strong>
-                      <span>{p}</span>
+                      {/* Where it is, with the home folder as ~, and its branch. */}
+                      <span className="recent-where">
+                        <span className="recent-path">{info?.display ?? p}</span>
+                        {(info?.head || info?.missing) && <span className="recent-head"> · {info.head ?? 'not found'}</span>}
+                      </span>
                       {/* The most pressing group only. */}
                       {attentionWords(recentQueue.get(p) ?? NO_QUEUE)
                         .slice(0, 1)
@@ -703,7 +776,8 @@ export function App() {
                         </em>
                       ))}
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
