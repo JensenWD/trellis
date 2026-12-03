@@ -293,9 +293,10 @@ export function App() {
       const tab = list.find((t) => t.id === id);
       if (!tab || tab.group === group) return;
       const rest = list.filter((t) => t.id !== id);
-      // Into a group: after its last tab. Out of one: just past it.
+      // Into a group: after its last tab. Out of one: just past it (out of a
+      // group of its own, where it is).
       const by = group ?? tab.group;
-      let at = rest.length;
+      let at = group === null ? list.indexOf(tab) : rest.length;
       for (let i = 0; i < rest.length; i++) if (rest[i].group === by) at = i + 1;
       rest.splice(at, 0, { ...tab, group });
       apply(
@@ -350,8 +351,8 @@ export function App() {
   /**
    * Moves a tab into gap `gap` (0…tabs.length) of the tab order (which is
    * also the saved order). Dropped between two tabs of a group, it joins
-   * that group; next to the tabs of its own group, it stays in it; anywhere
-   * else it leaves its group.
+   * that group; next to the tabs of its own group (or anywhere, if it is
+   * its group's only tab), it stays in it; anywhere else it leaves its group.
    */
   const dropTab = useCallback(
     (id: number, gap: number) => {
@@ -362,10 +363,11 @@ export function App() {
       const rest = list.filter((t) => t.id !== id);
       const to = Math.max(0, Math.min(rest.length, gap > from ? gap - 1 : gap));
       const [before, after] = [rest[to - 1], rest[to]];
+      const alone = tab.group !== null && !rest.some((t) => t.group === tab.group);
       const group =
         before && after && before.group !== null && before.group === after.group
           ? before.group
-          : tab.group !== null && (before?.group === tab.group || after?.group === tab.group)
+          : tab.group !== null && (alone || before?.group === tab.group || after?.group === tab.group)
             ? tab.group
             : null;
       rest.splice(to, 0, { ...tab, group });
@@ -737,10 +739,12 @@ export function App() {
       : tab.name);
 
   /** Whether a tab can move a step left (-1) or right (1): a tab in a group
-   *  always can (out of it, at its ends). */
+   *  with others always can (out of it, at its ends). */
   const canMove = (id: number, delta: number) => {
     const at = tabs.findIndex((t) => t.id === id);
-    return at >= 0 && (tabs[at].group !== null || at + delta in tabs);
+    if (at < 0) return false;
+    const { group } = tabs[at];
+    return (group !== null && tabs.some((t) => t.id !== id && t.group === group)) || at + delta in tabs;
   };
 
   /** Moves a tab a step left (-1) or right (1). Out of a group, it steps over
@@ -751,7 +755,9 @@ export function App() {
     const tab = list[at];
     const next = list[at + delta];
     if (!tab) return;
-    if (tab.group !== null && next?.group !== tab.group) {
+    // A group's only tab moves as an ungrouped one would, taking its group along.
+    const alone = tab.group !== null && !list.some((t) => t.id !== id && t.group === tab.group);
+    if (tab.group !== null && !alone && next?.group !== tab.group) {
       // Out of its group, where it is: before or after the rest of it.
       apply(list.map((t) => (t.id === id ? { ...t, group: null } : t)));
       return;
@@ -759,7 +765,7 @@ export function App() {
     if (!next) return;
     const rest = list.filter((t) => t.id !== id);
     let to = rest.indexOf(next) + (delta > 0 ? 1 : 0);
-    if (tab.group === null && next.group !== null) {
+    if ((tab.group === null || alone) && next.group !== null && next.group !== tab.group) {
       const members = rest.flatMap((t, i) => (t.group === next.group ? [i] : []));
       to = delta > 0 ? members[members.length - 1] + 1 : members[0];
     }
@@ -990,7 +996,6 @@ export function App() {
           </span>
         </Leaving>
       );
-    const index = tabs.indexOf(tab);
     const classes = [
       'tab',
       tab.group !== null && 'grouped',
@@ -1078,7 +1083,10 @@ export function App() {
   for (const entry of shownTabs) {
     const group = entry.item.group === null ? null : (groupById.get(entry.item.group) ?? null);
     const last = runs[runs.length - 1];
-    if (group && last?.group === group) last.items.push(entry);
+    // A leaving tab whose group is gone stays in the run it sits in, so it
+    // doesn't split a group in two.
+    const orphan = entry.gone && entry.item.group !== null && !group;
+    if (last && ((group && last.group === group) || orphan)) last.items.push(entry);
     else runs.push({ group, items: [entry] });
   }
   const headed = new Set<number>();
@@ -1104,7 +1112,8 @@ export function App() {
                 aria-label={group.name}
               >
                 {first && groupHead(group)}
-                {!group.collapsed && items.map(renderTab)}
+                {/* Collapsed, only a tab still folding away (closed just before) shows, to finish. */}
+                {(group.collapsed ? items.filter((e) => e.gone) : items).map(renderTab)}
               </div>
             );
           })}

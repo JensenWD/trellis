@@ -262,4 +262,41 @@ export default async function ({ page, port, work, check }) {
   check(same(await names(), ['work', 'work-hotfix']), 'Close group closes its tabs', await names());
   check((await head.count()) === 0 && same((await saved()).groups, []), 'and the group is gone');
   check((await active()) === 'work-hotfix', 'the tab in front was in it: the next one comes forward');
+
+  // A group of one tab: moved or dragged, the tab takes its group along;
+  // taken out of it, it stays where it is.
+  const session = (groups) =>
+    page.evaluate(
+      ([paths, groups]) => localStorage.setItem('trellis.tabs', JSON.stringify({ paths, active: paths[0], groups })),
+      [[work, extra, other, hotfix], groups],
+    );
+  await session([{ name: 'Solo', collapsed: false, paths: [extra] }]);
+  await page.reload();
+  await shown();
+  await tabNamed('work-extra').click({ button: 'right' });
+  await item(top, 'Move tab left').click();
+  check(same(await names(), ['work-extra', 'work', 'other', 'work-hotfix']), 'Move tab left moves a lone grouped tab', await names());
+  check(same((await saved()).groups, [{ name: 'Solo', collapsed: false, paths: [extra] }]), 'and its group goes with it', (await saved()).groups);
+  const past = await tabNamed('other').boundingBox();
+  await drag(tabNamed('work-extra'), past.x + past.width - 4);
+  check(same(await names(), ['work', 'other', 'work-extra', 'work-hotfix']), 'dragged', await names());
+  check(same((await saved()).groups, [{ name: 'Solo', collapsed: false, paths: [extra] }]), 'its group goes with it', (await saved()).groups);
+  await tabNamed('work-extra').click({ button: 'right' });
+  await item(top, 'Remove from group').click();
+  check(same(await names(), ['work', 'other', 'work-extra', 'work-hotfix']), 'taken out of its group, it stays where it was', await names());
+  check(same((await saved()).groups, []), 'and the group is gone');
+
+  // A group collapsed while one of its tabs folds away: the fold finishes
+  // (it does not wait, to play again when the group opens).
+  await session([{ name: 'Pair', collapsed: false, paths: [other, hotfix] }]);
+  await page.reload();
+  await shown();
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await tabNamed('work-hotfix').click({ button: 'middle' });
+  await head.click();
+  await page.waitForTimeout(500);
+  await head.click();
+  check((await page.locator('.tabs .tab:not([role="tab"])').count()) === 0, 'opened again, nothing folds away');
+  check(same(await names(), ['work', 'work-extra', 'other']), 'the closed tab is gone', await names());
+  await page.emulateMedia({ reducedMotion: 'reduce' });
 }
