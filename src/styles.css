@@ -2917,6 +2917,8 @@ td.del .wd {
 .recent-where > .recent-head {
   flex: none;
   max-width: 60%;
+  /* Its leading space would be dropped at the start of its own line. */
+  white-space: pre;
 }
 
 .recent-attn {

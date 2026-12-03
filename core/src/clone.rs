@@ -149,15 +149,24 @@ pub fn clone(url: &str, parent: &str, name: Option<&str>) -> Result<Cloned, Stri
         // git tidies up after itself, but not when it is stopped (timed out):
         // what it left would block every retry. Only what this call made, or
         // filled, goes: the folder was not there, or was empty.
-        if !existed {
-            let _ = std::fs::remove_dir_all(&target);
-        } else if let Ok(entries) = std::fs::read_dir(&target) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        // A stopped git's helpers may still be writing for a moment: try a
+        // few times, and say so if something stays.
+        let left = |t: &Path| if existed { std::fs::read_dir(t).map_or(false, |mut d| d.next().is_some()) } else { t.exists() };
+        for _ in 0..5 {
+            if !existed {
+                let _ = std::fs::remove_dir_all(&target);
+            } else if let Ok(entries) = std::fs::read_dir(&target) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+                }
             }
+            if !left(&target) {
+                return Err(e);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        return Err(e);
+        return Err(format!("{e}\n\nPart of the clone is left in {}: delete it before trying again.", target.display()));
     }
     let repo = read::resolve(&target)?;
     Ok(Cloned { root: repo.root, name: repo.name })

@@ -41,6 +41,14 @@ export default async function ({ page, port, work, check }) {
   await page.waitForSelector(`.recent-item[data-path="${work}"] .recent-where:has-text(" · main")`);
   check((await item(work).locator('.recent-where').textContent()) === `${work} · main`, 'a recent says where it is and its branch', await item(work).locator('.recent-where').textContent());
   check((await item(others[3]).locator('.recent-where').textContent()).endsWith(' · branch-4'), "each its own branch");
+  // The space before the dot is drawn, not dropped at the start of the branch's own box.
+  const space = await item(work).locator('.recent-head').evaluate((el) => {
+    const range = document.createRange();
+    range.setStart(el.firstChild, 0);
+    range.setEnd(el.firstChild, 1);
+    return range.getBoundingClientRect().width;
+  });
+  check(space > 2, 'the path and its branch are spaced apart', space);
   await page.waitForSelector(`.recent-item[data-path="${work}"] .recent-attn`, { timeout: 15000 });
   check((await item(work).locator('.recent-attn').innerText()) === '1 working', 'the tenth recent shows its agents too', await item(work).locator('.recent-attn').innerText());
 
