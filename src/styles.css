@@ -1757,19 +1757,32 @@ button.side-group:hover {
   border-top: 1px solid var(--border);
 }
 
-.file-group.grow,
-.wip-panel .file-group {
+.file-group.grow {
   flex: 1 1 0;
   min-height: 90px;
 }
 
-/* Unstaged and staged files share the space as their divider says. */
+/* Unstaged and staged files: each list is as tall as its files. When both
+   have more than fits, they share the room as their divider says; one with
+   fewer gives what it doesn't use to the other. What neither uses falls
+   below them, above the commit form. */
+.wip-panel .file-group {
+  flex: 1 1 0;
+  max-height: max-content;
+  /* Dragged very short, a list is cut off rather than drawn over the next. */
+  overflow: hidden;
+}
+
 .wip-panel .file-group.wip-unstaged {
   flex-grow: var(--pane-wip, 1);
 }
 
 .wip-panel .file-group.wip-staged {
   flex-grow: var(--pane-wip-rest, 1);
+}
+
+.wip-panel .commit-form {
+  margin-top: auto;
 }
 
 .file-group > header {
