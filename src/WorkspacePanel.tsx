@@ -197,7 +197,7 @@ export function WorkspacePanel({ path }: { path: string }) {
           </span>
         )}
         <span className="spacer" />
-        <span className="ws-where" data-tip={base ? `${where}: ${counts ?? 'unknown'} ${base}` : where}>
+        <span className="ws-where" data-tip={base && counts ? `${where}: ${counts} ${base}` : where}>
           {where}
           {counts && <span className="dim"> · {counts}</span>}
         </span>
