@@ -454,7 +454,9 @@ function arrive(content: HTMLElement, old: Snapshot, snap: Snapshot) {
   snap.rows.forEach((r, i) => {
     if (was.has(r.id)) lastKept = i;
   });
-  const arrived = snap.rows.filter((r, i) => i < lastKept && r.kind === 'commit' && !was.has(r.id));
+  // Any new row: the uncommitted-changes row and a stash open the same way,
+  // or the rows they push aside would start on top of them.
+  const arrived = snap.rows.filter((r, i) => i < lastKept && !was.has(r.id));
   if (arrived.length > MAX_ARRIVALS) return;
   const fresh = new Set(arrived.map((r) => r.id));
   for (const el of content.querySelectorAll<HTMLElement>('.row[data-id]')) {
@@ -528,9 +530,13 @@ export function Graph({
   snap,
   searchSlot,
   revealRequest,
+  compact,
   onLoadMore,
 }: {
   snap: Snapshot;
+  /** A narrow window: the Branch / Tag column folds into the message
+   *  whatever room the graph has (a drawer may cover part of it). */
+  compact: boolean;
   /** Where the commit search goes: the toolbar's right edge. */
   searchSlot: HTMLElement | null;
   revealRequest: { id: string; n: number } | null;
@@ -598,12 +604,18 @@ export function Graph({
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const measure = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+    // Not while its tab is in the background (it keeps its layout there, and
+    // would re-render on every window resize); measured again when shown.
+    const measure = () => {
+      if (!ctx.active) return;
+      const [w, h] = [el.clientWidth, el.clientHeight];
+      setSize((s) => (s.w === w && s.h === h ? s : { w, h }));
+    };
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     measure();
     return () => observer.disconnect();
-  }, []);
+  }, [ctx.active]);
 
   const scrollToIndex = (index: number) => {
     const el = scroller.current;
@@ -689,7 +701,7 @@ export function Graph({
   const fixed = (l: ColumnId[]) => l.filter((c) => c !== 'subject').reduce((sum, c) => sum + width(c), 0);
   // The refs fold before anything is dropped: also above the fixed width,
   // when the message would otherwise lose the date first.
-  const inlineRefs = shown.includes('refs') && (size.w < FOLD_REFS_BELOW || size.w - fixed(shown) < COLUMNS.subject.min);
+  const inlineRefs = shown.includes('refs') && (compact || size.w < FOLD_REFS_BELOW || size.w - fixed(shown) < COLUMNS.subject.min);
   const columnKey = (() => {
     let list = inlineRefs ? shown.filter((c) => c !== 'refs') : shown;
     for (const c of AUTO_HIDE) {
@@ -792,6 +804,17 @@ export function Graph({
         },
       })),
     ]);
+
+  // The date column's text, worked out once per date and minute, not for
+  // every row on every scroll.
+  const whenOf = useMemo(() => {
+    const said = new Map<number, string>();
+    return (date: number) => {
+      let text = said.get(date);
+      if (text === undefined) said.set(date, (text = formatShortDate(date, now)));
+      return text;
+    };
+  }, [now]);
 
   // What the graph showed before a new snapshot, to move from there to here.
   const shownSnap = useRef(snap);
@@ -938,7 +961,7 @@ export function Graph({
                 dim={matchSet !== null && !matchSet.has(first + i)}
                 fileCount={snap.files.length}
                 inlineRefs={inlineRefs}
-                when={formatShortDate(row.date, now)}
+                when={whenOf(row.date)}
               />
             ))}
           </div>

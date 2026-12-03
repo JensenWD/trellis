@@ -275,11 +275,16 @@ export function RepoView({
   // Open pull requests on GitHub. Read in the background once the repository
   // is loaded, at most once a minute while it is in use, and right after
   // anything that talks to a remote. Repositories without a GitHub remote are
-  // only asked again when their remotes change; nothing at all goes out for them.
+  // asked the same way (a remote's URL can change under its name): for them
+  // it is one read of the remotes, and nothing goes out.
   const [prs, setPrs] = useState<PullRequests | null>(null);
   const prsAt = useRef<{ at: number; remotes: string } | null>(null);
   const prsLoading = useRef<Promise<void> | null>(null);
   const prsAgain = useRef(false);
+  const prsFailed = useRef(0);
+  const prsTimer = useRef(0);
+  const prsText = useRef('');
+  useEffect(() => () => window.clearTimeout(prsTimer.current), []);
   const loadPrs = useCallback((force = false): Promise<void> => {
     if (!infoRef.current) return Promise.resolve();
     // A forced load during another (say, one started before a push) reads
@@ -290,18 +295,32 @@ export function RepoView({
     }
     const remotes = () => (snapRef.current?.remotes ?? []).join('\n');
     const last = prsAt.current;
-    if (!force && last && last.remotes === remotes() && (!prsRef.current?.repo || Date.now() - last.at < 60_000)) {
-      return Promise.resolve();
-    }
+    // Asked again after a minute, with or without a GitHub repository last
+    // time: a remote's URL can change under the same name.
+    if (!force && last && last.remotes === remotes() && Date.now() - last.at < 60_000) return Promise.resolve();
     prsLoading.current = (async () => {
       try {
         do {
           prsAgain.current = false;
           prsAt.current = { at: Date.now(), remotes: remotes() };
           try {
-            setPrs(await core<PullRequests>('pullRequests', { root: rootRef.current }));
+            const next = await core<PullRequests>('pullRequests', { root: rootRef.current });
+            prsFailed.current = 0;
+            // The same answer leaves the view alone.
+            const text = JSON.stringify(next);
+            if (text !== prsText.current) {
+              prsText.current = text;
+              setPrs(next);
+            }
           } catch {
-            /* keep what is shown */
+            // Keep what is shown, and ask again sooner than a minute: a
+            // first answer that failed must not leave the tab without any.
+            // A few times on a timer (while this tab is shown), each a
+            // little later, and no more often than that with snapshots.
+            const wait = 2000 * ++prsFailed.current;
+            prsAt.current = { at: Date.now() - 60_000 + Math.min(wait, 60_000), remotes: remotes() };
+            window.clearTimeout(prsTimer.current);
+            if (prsFailed.current <= 3) prsTimer.current = window.setTimeout(() => activeRef.current && void loadPrs(), wait + 50);
           }
         } while (prsAgain.current);
       } finally {
@@ -538,6 +557,7 @@ export function RepoView({
     () =>
       snap && {
         snap,
+        active,
         busy: busy > 0 || snap.partial,
         selected,
         selectedFrom,
@@ -572,6 +592,7 @@ export function RepoView({
       watchWorkspaces,
       queue,
       snap,
+      active,
       busy,
       selected,
       selectedFrom,
@@ -644,7 +665,8 @@ export function RepoView({
     let mark: number | null = null;
     const down = (e: PointerEvent) => {
       const el = e.target as Element;
-      mark = el.closest?.('.detail-drawer, .menu, .overlay, .toast') ? null : selections.current;
+      // Dragging a pane or column border is not a click elsewhere.
+      mark = el.closest?.('.detail-drawer, .menu, .overlay, .toast, .pane-split, .col-resize') ? null : selections.current;
     };
     const click = (e: globalThis.MouseEvent) => {
       // A click made by the keyboard (detail 0) had no press of its own: the
@@ -861,6 +883,7 @@ export function RepoView({
               snap={snap}
               searchSlot={searchSlot}
               revealRequest={revealRequest}
+              compact={narrow}
               onLoadMore={() => {
                 limitRef.current += PAGE;
                 void refresh();

@@ -71,9 +71,13 @@ const MAX_TRAVEL = 12;
 
 const marked = (scope: Element) => [...scope.querySelectorAll<HTMLElement>('[data-flip]')];
 
-function seenIn(rect: DOMRect, box: Element | null): boolean {
+/** Each list's box, read once per pass. */
+type Boxes = Map<Element, DOMRect>;
+
+function seenIn(rect: DOMRect, box: Element | null, boxes: Boxes): boolean {
   if (!box) return true;
-  const b = box.getBoundingClientRect();
+  let b = boxes.get(box);
+  if (!b) boxes.set(box, (b = box.getBoundingClientRect()));
   return rect.bottom > b.top && rect.top < b.bottom;
 }
 
@@ -84,9 +88,10 @@ export function places(scope: Element | null): Places | null {
   const rows = marked(scope);
   if (rows.length === 0 || rows.length > MAX_ROWS) return null;
   const map: Places = new Map();
+  const boxes: Boxes = new Map();
   for (const el of rows) {
     const rect = el.getBoundingClientRect();
-    map.set(el.dataset.flip!, { rect, seen: seenIn(rect, el.parentElement) });
+    map.set(el.dataset.flip!, { rect, seen: seenIn(rect, el.parentElement, boxes) });
   }
   return map;
 }
@@ -103,39 +108,51 @@ export function settle(scope: Element | null, before: Places | null) {
     stop(el, 'flip');
     lower(el);
   }
+  // Everything is read first, then everything is started: reading a row's
+  // place after starting another's animation would lay the page out again
+  // for each row.
   const now = new Set(rows.map((el) => el.dataset.flip!));
-  const travellers: { el: HTMLElement; from: DOMRect; to: DOMRect }[] = [];
-  const up: { el: HTMLElement; moving: Animation }[] = [];
-  let down = false;
-  for (const el of rows) {
+  const boxes: Boxes = new Map();
+  const at = rows.map((el) => {
     const to = el.getBoundingClientRect();
+    return { el, to, seen: seenIn(to, el.parentElement, boxes) };
+  });
+  const slides: { el: HTMLElement; dx: number; dy: number }[] = [];
+  const travellers: { el: HTMLElement; from: DOMRect; to: DOMRect }[] = [];
+  for (const { el, to, seen } of at) {
     const was = before.get(el.dataset.flip!);
     if (was) {
       const dx = was.rect.left - to.left;
       const dy = was.rect.top - to.top;
-      if ((dx || dy) && (was.seen || seenIn(to, el.parentElement))) {
-        const moving = play(el, 'flip', [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }]);
-        if (moving && dy > 0) up.push({ el, moving });
-        if (dy < 0) down = true;
-      }
+      if ((dx || dy) && (was.seen || seen)) slides.push({ el, dx, dy });
       continue;
     }
     const source = el.dataset.flipFrom;
     const from = source && !now.has(source) ? before.get(source) : undefined;
-    if (from?.seen && seenIn(to, el.parentElement)) travellers.push({ el, from: from.rect, to });
+    if (from?.seen && seen) travellers.push({ el, from: from.rect, to });
   }
   // Rows changing places cross: the ones on their way up pass over the rest.
-  if (down) for (const { el, moving } of up) raise(el, moving);
+  const crossing = slides.some((s) => s.dy < 0) && slides.some((s) => s.dy > 0);
+  const behind = new Map(crossing ? slides.filter((s) => s.dy > 0).map((s) => [s.el, backdrop(s.el)] as const) : []);
+  for (const { el, dx, dy } of slides) {
+    const moving = play(el, 'flip', [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }]);
+    const colour = behind.get(el);
+    if (moving && colour !== undefined) raise(el, moving, colour);
+  }
   if (travellers.length <= MAX_TRAVEL) for (const t of travellers) travel(t.el, t.from, t.to);
 }
 
-/** Puts a row above its neighbours, on the colour behind it, while it moves. */
-function raise(el: HTMLElement, moving: Animation) {
-  let behind = '';
-  for (let p: Element | null = el; p && !behind; p = p.parentElement) {
+/** The colour showing behind a row: its own, or the nearest painted one. */
+function backdrop(el: Element): string {
+  for (let p: Element | null = el; p; p = p.parentElement) {
     const colour = getComputedStyle(p).backgroundColor;
-    if (colour && colour !== 'transparent' && !/,\s*0\)$/.test(colour)) behind = colour;
+    if (colour && colour !== 'transparent' && !/,\s*0\)$/.test(colour)) return colour;
   }
+  return '';
+}
+
+/** Puts a row above its neighbours, on the colour behind it, while it moves. */
+function raise(el: HTMLElement, moving: Animation, behind: string) {
   const { position, zIndex, backgroundColor } = el.style;
   raised.set(el, { moving, restore: { position, zIndex, backgroundColor } });
   Object.assign(el.style, { position: 'relative', zIndex: '1', backgroundColor: behind });

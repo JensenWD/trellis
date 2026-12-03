@@ -26,14 +26,14 @@ A fast, native visual Git client. Rust core, Tauri shell, a small React UI for t
 - **File history and blame** — right-click a file in the commit or working-tree panel. History lists every commit that changed the file, following renames, with the file's diff at the selected commit (each under the path it had then). Blame shows who last changed each line, grouped by commit, for the working copy or any commit; click a commit to select it in the graph.
 - <a id="rich-text"></a>**Rich text** — commit messages, pull request descriptions and comments are shown with their Markdown formatting: **bold**, *italic*, ~~strikethrough~~, `code`, code blocks, lists, links and, in pull requests, headings, task lists, tables, quotes and character references (`&lt;`). Commit messages keep their line breaks and indentation as git shows them, and `snake_case_names` stay as written. Pull request text also shows the HTML GitHub shows, which bots such as CodeRabbit write a lot of: folding `<details>`/`<summary>` sections, `<blockquote>`, `<table>`, lists, headings, `<pre>`, `<b>`, `<i>`, `<code>`, `<a href>`, `<sub>`, `<kbd>` and the like, with the Markdown inside them. A block tag counts where an HTML block begins (at the start of a line, or inside another); code is never read as HTML. The text is untrusted, so it is never handed to the page as HTML: those tags are rebuilt as the app's own elements, with no attribute but a checked link address, an alignment, `open` and a list's start; any other tag (a `<script>`, an `<iframe>`) shows as text; template `<!-- comments -->` are left out; links open in your browser and only for `http(s)`; and pictures are never fetched (each is a link to it).
 - **Commit actions** (right-click) — checkout, branch, tag, cherry-pick, revert, reset soft/mixed/hard, merge, rebase.
-- **Agent workspaces** — the *Workspaces* section is an [attention queue](#attention-queue) of every worktree as a place an agent may be working: what needs you first (an agent waiting for your input), then finished work ready to review, failed or crashed agents, and agents at work, with a count on the section, on the repository's tab and on the dock icon. Each shows the agent and its task (from its [session record](#session-record)), whether it is working, waiting for you, idle, stale or finished (Trellis decides that itself), commits ahead of and behind its base, uncommitted files, a merge or rebase in progress there, the last activity and its pull request with checks. Click one to review everything it changed since its base, committed or not, with the usual diff view; merge it into the current branch (undoable), open or create its pull request, open it in a tab (double-click) or discard it. **+** makes a new workspace for an agent. See [Agent workspaces](#agent-workspaces).
+- **Agent workspaces** — the *Agents* list at the top of the sidebar is an [attention queue](#attention-queue) of every worktree as a place an agent may be working: what needs you first (an agent waiting for your input), then finished work ready to review, failed or crashed agents, and agents at work, with a count on the section, on the repository's tab and on the dock icon. Each shows the agent and its task (from its [session record](#session-record)), whether it is working, waiting for you, idle, stale or finished (Trellis decides that itself), commits ahead of and behind its base, uncommitted files, a merge or rebase in progress there, the last activity and its pull request with checks. Click one to review everything it changed since its base, committed or not, with the usual diff view; merge it into the current branch (undoable), open or create its pull request, open it in a tab (double-click) or discard it. **+** makes a new workspace for an agent. See [Agent workspaces](#agent-workspaces).
 - **In-progress merges / rebases** — a banner with Continue and Abort; conflicted files are marked in the file list.
 - **Conflict editor** — each conflict side by side, labelled from its marker lines (so the sides read correctly during a rebase), with the common ancestor for diff3-style markers. Take either side, both in either order, or edit the result, then *Save and mark resolved* writes the file and stages it. Line endings (CRLF) and the final newline are preserved exactly, and the file is refused if it changed on disk since it was opened. Binary and modify/delete conflicts, or any conflicted file from its context menu, can be resolved by taking one side for the whole file (a side that deleted the file removes it).
 
 ## Agent workspaces
 
 Run several coding agents at once, each in its own worktree, and manage them from the
-*Workspaces* section of the sidebar.
+*Agents* list at the top of the sidebar.
 
 **What each workspace shows.** Everything but the agent is read from git and the file system and
 needs nothing from the agent:
@@ -81,7 +81,7 @@ needs from you (in git's order within a group):
 4. **Working**: at work, idle included.
 5. **Finished** (nothing to review, or reviewed) and **No agent**.
 
-Each tab and the *Workspaces* section's header (open or not) show a badge for each of the first two
+Each tab and the *Agents* list's header show a badge for each of the first two
 groups and for *Working*, with its count: amber for waiting for you, teal for ready to review, green
 for agents at work. The first two are also counted on the **dock icon's badge**, for every open
 repository. When a workspace moves into one of them, a
@@ -264,7 +264,7 @@ for you: that takes hooks.
 ### Connecting agents
 
 Trellis connects four agents with one click: **Claude Code**, **Codex**, **Gemini CLI** and
-**Copilot CLI**. Until one is connected, the *Workspaces* section shows **Connect agents…** at the
+**Copilot CLI**. Until one is connected, the *Agents* list shows **Connect agents…** at the
 top of its list, which lists them (the ones used on this computer first); the section's **⋯** menu
 always has a *Connect*, *Reconnect* or *Disconnect* item for each. A dialog says exactly what
 connecting does: Trellis adds its hooks to the agent's settings, and from then on every session of

@@ -614,7 +614,7 @@ function WatchWorkspaces() {
 
 /** The agents in this repository's worktrees, most urgent first, pinned at
  *  the top of the sidebar: each says its state in a word and what that
- *  means in one sentence. Worktrees without an agent are under Branches. */
+ *  means in one sentence. Worktrees without an agent have a section of their own. */
 function AgentQueue() {
   const ctx = useApp();
   const [loading, setLoading] = useState(false);

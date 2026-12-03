@@ -71,7 +71,7 @@ export default async function ({ page, port, work, check, ghState }) {
   // The tab counts the agents at work, apart from those that need you.
   await page.waitForSelector('.tab.active .attn-badge.working');
   check((await page.locator('.tab.active .attn-badge.working').textContent()) === '1' && (await page.locator('.tab.active .attn-badge').count()) === 1, 'the tab counts one agent at work, in green');
-  check((await page.locator('.tab.active .attn-badge.working').getAttribute('data-tip')) === 'Workspaces: 1 working', 'and says so');
+  check((await page.locator('.tab.active .attn-badge.working').getAttribute('data-tip')) === 'Agents: 1 working', 'and says so');
 
   // ---- inactive for weeks ----------------------------------------------------------------
   check((await item(old).getAttribute('data-stale')) === 'true', 'a workspace still for a month is marked');

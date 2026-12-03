@@ -1,6 +1,6 @@
 // Right panel: details of the selected commit or stash, or the working-tree
 // changes with staging and the commit form.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useMemo } from 'react';
 import { ArchiveRestore, ChevronDown, Copy, Minus, Plus, Undo2, Users, X } from 'lucide-react';
 import {
   applyStashFile,
@@ -180,7 +180,7 @@ function WipPanel() {
   // A file staged or unstaged travels to the other list, and the rows it
   // leaves close the gap.
   const panel = useRef<HTMLDivElement | null>(null);
-  const lists = `${filePaths(unstaged).join('\n')}\n\n${filePaths(staged).join('\n')}`;
+  const lists = useMemo(() => snap.files.map((f) => `${f.x}${f.y}${f.conflicted ? '!' : ''}${f.path}`).join('\n'), [snap.files]);
   const shownLists = useRef(lists);
 
   // Several files can be selected in one list at a time (⌘/Ctrl-click,
@@ -243,17 +243,21 @@ function WipPanel() {
   const selectedStaged = many(true);
   const selecting = !!(selectedUnstaged || selectedStaged);
   useEffect(() => {
-    if (!selecting) return;
+    if (!selecting || !ctx.active) return;
     const key = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
       if (e.key !== 'Escape' || el.closest('input, textarea') || document.querySelector('.overlay, .menu')) return;
+      // Not for a selection out of sight (the panel as a drawer, hidden under a diff).
+      if (panel.current?.closest('[hidden]')) return;
       // Used: a drawer holding this panel stays open.
       e.preventDefault();
       setSel((s) => ({ staged: s.staged, paths: new Set() }));
     };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, [selecting]);
+    // Before the listeners that close things (a diff beside this panel, a
+    // drawer holding it): they leave a key that was used alone.
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [selecting, ctx.active]);
   const canCommit =
     !ctx.busy && conflicts === 0 && (draft.amend || snap.files.length > 0) && (draft.amend || draft.message.trim() !== '');
   const stageAllFirst = staged.length === 0 && !draft.amend;

@@ -25,7 +25,9 @@ export default async function ({ page, port, work, check }) {
   await page.setViewportSize({ width: 1000, height: 700 });
   await page.waitForSelector('.main.narrow');
   check((await page.locator('.detail').count()) === 0, 'nothing selected: no panel, the graph has the room');
-  check((await page.locator('.row .cell.refs').count()) > 0, 'with that room, the Branch / Tag column is back');
+  // The drawer will cover part of that room: the refs stay folded.
+  check((await page.locator('.row .cell.refs').count()) === 0, 'the Branch / Tag column stays folded');
+  check((await width(row('Validate login input').locator('.cell.subject'))) >= 300, 'and the message has the room', await width(row('Validate login input').locator('.cell.subject')));
   const drawer = page.locator('.detail-drawer');
   await pick('Validate login input');
   await drawer.locator('.commit-panel h2').waitFor();
@@ -45,6 +47,14 @@ export default async function ({ page, port, work, check }) {
   await pick('Validate login input');
   await drawer.locator('h2:text-is("Validate login input")').waitFor();
   check((await drawer.count()) === 1, 'selecting another row keeps it open');
+  // Dragging the sidebar's border is not a click elsewhere.
+  const split = await page.locator('.app:not([hidden]) .pane-split[data-pane="side"]').boundingBox();
+  await page.mouse.move(split.x + split.width / 2, split.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(split.x + split.width / 2 + 20, split.y + 200, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  check((await drawer.count()) === 1, 'resizing the sidebar keeps it open');
   // A click that selects nothing closes it.
   await page.locator('.app:not([hidden]) .repo-btn.static').click();
   await drawer.waitFor({ state: 'detached' });

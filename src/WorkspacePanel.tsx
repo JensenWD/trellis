@@ -156,7 +156,9 @@ export function WorkspacePanel({ path }: { path: string }) {
   );
   let actions: ReactNode = null;
   if (missing) actions = null;
-  else if (attention === 'review')
+  // Nothing to review (or the changes could not be read): the terminal is
+  // the way on, not a button that cannot be pressed.
+  else if (attention === 'review' && (files.length > 0 || (!review && !error)))
     actions = (
       <>
         <button className="btn small primary" disabled={!files.length} data-tip="Open the first changed file's diff" onClick={() => openFile(0)}>
@@ -178,7 +180,7 @@ export function WorkspacePanel({ path }: { path: string }) {
     actions = (
       <>
         {terminal(true)}
-        {attention === 'trouble' && canMarkReviewed(agent) && mark(true)}
+        {(attention === 'trouble' || attention === 'review') && canMarkReviewed(agent) && mark(true)}
         {agent?.reviewed ? mark(false) : null}
       </>
     );

@@ -114,6 +114,9 @@ export interface CoAuthor {
 
 export interface Ctx {
   snap: Snapshot;
+  /** This repository's tab is the one shown. Window-wide listeners (keys)
+   *  check it: tabs in the background stay mounted. */
+  active: boolean;
   busy: boolean;
   selected: string | null;
   draft: Draft;

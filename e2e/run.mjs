@@ -84,6 +84,10 @@ for (const file of tests) {
   // A missing author picture is an expected 404 (Gravatar's d=404).
   const expected404 = (url) => url.endsWith('/favicon.ico') || new URL(url).hostname !== '127.0.0.1';
   page.on('response', (r) => r.status() >= 400 && !expected404(r.url()) && errors.push(`HTTP ${r.status()} ${r.url()}`));
+  // A command that never reached the server. The app carries on without its
+  // answer (and asks again where that matters), so this is a note, not a
+  // failure: it explains a later one.
+  page.on('requestfailed', (r) => r.url().endsWith('/invoke') && console.log(`  note request failed: ${r.failure()?.errorText} ${r.postData()?.slice(0, 80)}`));
   page.on('dialog', (d) => {
     errors.push(`unexpected native dialog: ${d.message()}`);
     void d.dismiss();
