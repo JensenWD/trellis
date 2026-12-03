@@ -43,4 +43,30 @@ export default async function ({ page, port, work, check }) {
   await show.waitFor();
   check((await style(show, 'color')) === (await style(page.locator('.history-item.active'), 'color')), "a file history's links are plain text");
   await page.keyboard.press('Escape');
+
+  // ---- icon buttons: a 28px target; a section's actions show when wanted ----
+  const close = page.locator('.tab-close').first();
+  const size = await close.evaluate((el) => [el.getBoundingClientRect().width, el.getBoundingClientRect().height]);
+  check(size[0] === 28 && size[1] === 28, 'an icon button is 28px square', size);
+  await page.mouse.move(700, 900);
+  const add = page.locator('.side-section:has([data-section="local"]) button[aria-label="Create branch"]');
+  check((await style(add, 'opacity')) === '0', "a section's actions are out of sight at rest");
+  await page.locator('[data-section="local"]').hover();
+  check((await style(add, 'opacity')) === '1', 'hovering the section shows them');
+  await page.mouse.move(700, 900);
+  await page.locator('.side-filter').focus();
+  await page.keyboard.press('Tab');
+  check(await page.locator('[data-section="local"]').evaluate((el) => el === document.activeElement), 'the keyboard reaches the section');
+  check((await style(add, 'opacity')) === '1', 'and shows them');
+  await page.keyboard.press('Tab');
+  check(await add.evaluate((el) => el === document.activeElement), 'they can be tabbed to');
+  await page.locator('.side-filter').focus();
+  const queuePlus = page.locator('.queue-tools button[aria-label="New agent workspace"]');
+  check((await style(queuePlus, 'opacity')) === '0', "the agents' actions too");
+  const eye = page.locator('.side-section:has([data-section="remote"]) button[aria-label="Hide remote branches in graph"]');
+  await page.locator('[data-section="remote"]').hover();
+  await eye.click();
+  await page.mouse.move(700, 900);
+  check((await style(page.locator('.side-section:has([data-section="remote"]) .icon-btn.on'), 'opacity')) === '1', 'one switched on stays in sight');
+  await page.locator('.side-section:has([data-section="remote"]) .icon-btn.on').click();
 }

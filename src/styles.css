@@ -208,8 +208,8 @@ h2 {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--r-2);
   color: var(--dim);
   flex: none;
@@ -391,8 +391,6 @@ h2 {
 .tab-add {
   align-self: center;
   margin-left: 4px;
-  width: 26px;
-  height: 26px;
 }
 
 /* Reordering by drag: the dragged tab dims and a bar marks the gap it would
@@ -893,6 +891,26 @@ body.pane-dragging-y * {
   display: flex;
   align-items: center;
   padding-right: 6px;
+}
+
+/* A section's actions (hide in graph, add, refresh, •••) wait out of sight
+   until the section is hovered or the keyboard reaches its header. One that
+   is switched on (a hidden group) or at work (refreshing) always shows. */
+@media (hover: hover) {
+  .side-section > header .icon-btn,
+  .queue-tools .icon-btn {
+    opacity: 0;
+  }
+
+  .side-section:hover > header .icon-btn,
+  .side-section > header:has(:focus-visible) .icon-btn,
+  .agent-queue:hover .queue-tools .icon-btn,
+  .queue-tools:has(:focus-visible) .icon-btn,
+  .side-section > header .icon-btn.on,
+  .side-section > header .icon-btn.spinning,
+  .queue-tools .icon-btn.spinning {
+    opacity: 1;
+  }
 }
 
 .side-toggle {
@@ -4201,6 +4219,15 @@ button.blame-tag:hover {
 
   .btn:active:not(:disabled) {
     transform: scale(0.97);
+  }
+
+  /* A section's actions fade in as it is hovered. */
+  .side-section > header .icon-btn,
+  .queue-tools .icon-btn {
+    transition:
+      background-color var(--dur-1) var(--ease),
+      color var(--dur-1) var(--ease),
+      opacity var(--dur-1) var(--ease);
   }
 
   .menu {
