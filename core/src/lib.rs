@@ -4,6 +4,7 @@
 //! [`dispatch`], so the two always behave identically.
 
 pub mod avatars;
+pub mod clone;
 pub mod conflict;
 pub mod connect;
 pub mod files;
@@ -61,6 +62,12 @@ pub(crate) fn write_atomic(path: &Path, tmp: &Path, bytes: &[u8], permissions: O
 pub fn dispatch(cmd: &str, args: &Value) -> Result<Value, String> {
     match cmd {
         "resolve" => to_value(read::resolve(Path::new(text(args, "path")?))?),
+        // The welcome screen's recent repositories: where they are and on what branch.
+        "recents" => {
+            let paths: Vec<String> = ops::list(args, "paths").into_iter().map(str::to_string).collect();
+            to_value(clone::recents(&paths))
+        }
+        "clone" => to_value(clone::clone(text(args, "url")?, text(args, "parent")?, opt(args, "name"))?),
         "snapshot" => {
             let limit = args
                 .get("limit")

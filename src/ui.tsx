@@ -4,6 +4,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent, ReactNode } from 
 import { createPortal } from 'react-dom';
 import { AlertCircle, ChevronRight, CircleCheck, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { pickDirectory } from './api.ts';
 import type { GraphFilter } from './filter.ts';
 import type { DiffSpec, FileTab, PullRequests, Queued, Snapshot, Workspaces } from './types.ts';
 
@@ -48,8 +49,9 @@ export const laneColor = (n: number) => LANE_COLORS[n % LANE_COLORS.length];
 export interface Field {
   name: string;
   label: string;
-  /** `checklist`: pick any number of `options`; its answer is the picked values. */
-  type?: 'text' | 'textarea' | 'checkbox' | 'select' | 'checklist';
+  /** `checklist`: pick any number of `options`; its answer is the picked values.
+   *  `folder`: a path, typed or chosen with the system's folder picker. */
+  type?: 'text' | 'textarea' | 'checkbox' | 'select' | 'checklist' | 'folder';
   value?: string | boolean | string[];
   placeholder?: string;
   options?: { value: string; label: string; detail?: string }[];
@@ -318,6 +320,33 @@ export function Dialog({
                 />
                 {f.label}
               </label>
+            );
+          if (f.type === 'folder')
+            return (
+              <div key={f.name} className="field">
+                <label htmlFor={`field-${f.name}`}>{f.label}</label>
+                <div className="field-row">
+                  <input
+                    id={`field-${f.name}`}
+                    ref={ref as React.RefObject<HTMLInputElement>}
+                    type="text"
+                    spellCheck={false}
+                    autoComplete="off"
+                    placeholder={f.placeholder}
+                    value={String(values[f.name])}
+                    onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      void pickDirectory(f.label).then((path) => path && setValues((v) => ({ ...v, [f.name]: path })))
+                    }
+                  >
+                    Choose…
+                  </button>
+                </div>
+              </div>
             );
           return (
             <label key={f.name} className="field">

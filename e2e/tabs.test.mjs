@@ -250,6 +250,6 @@ export default async function ({ page, port, work, check }) {
     await tabs.nth(i).locator('.tab-close').click();
   }
   await page.waitForSelector('.welcome');
-  const welcome = page.locator('.recent-item', { has: page.locator(`span:text-is("${work}")`) });
+  const welcome = page.locator(`.recent-item[data-path="${work}"]`);
   check((await welcome.locator('strong').innerText()) === 'Main checkout', 'welcome screen shows the name');
 }

@@ -2375,9 +2375,21 @@ td.del .wd {
   gap: 5px;
 }
 
-.field span {
+.field span,
+.field > label {
   font-size: var(--fs-3);
   color: var(--dim);
+}
+
+/* A field with a button beside it (a folder: type it, or choose it). */
+.field-row {
+  display: flex;
+  gap: 8px;
+}
+
+.field-row input {
+  flex: 1;
+  min-width: 0;
 }
 
 .field input,
@@ -2692,6 +2704,12 @@ td.del .wd {
   color: var(--dim);
 }
 
+.welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .welcome-card kbd {
   margin-left: 4px;
   padding: 1px 5px;
@@ -2753,6 +2771,20 @@ td.del .wd {
   white-space: nowrap;
   color: var(--dim);
   font-size: var(--fs-2);
+}
+
+/* The path gives way; its branch stays. */
+.recent-item .recent-where {
+  display: flex;
+}
+
+.recent-where > span {
+  font-size: inherit;
+}
+
+.recent-where > .recent-head {
+  flex: none;
+  max-width: 60%;
 }
 
 .recent-attn {
@@ -4169,6 +4201,11 @@ button.blame-tag:hover {
     inset: 0;
     border-radius: 50%;
     animation: call-ring 700ms var(--ease) 2 both;
+  }
+
+  /* Something running a while: cloning. */
+  .spin {
+    animation: spin 0.9s linear infinite;
   }
 
   /* A count that changes rolls to its new number. */
