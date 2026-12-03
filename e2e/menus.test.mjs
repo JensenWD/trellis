@@ -57,6 +57,22 @@ export default async function ({ page, port, work, check }) {
   );
   await page.keyboard.press('Escape');
 
+  // On the way to a submenu, the pointer may cross the items between.
+  await row('Add login form').click({ button: 'right' });
+  const resetItem = top.locator('.menu-item:has-text("Reset main to here")');
+  await resetItem.hover();
+  await sub.waitFor();
+  const from = await resetItem.boundingBox();
+  const to = await sub.locator('.menu-item').last().boundingBox();
+  const below = await top.locator('.menu-item:has-text("Copy")').boundingBox();
+  // Into the item below first, heading right, then on to the submenu.
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.move(from.x + from.width - 30, below.y + below.height / 2, { steps: 4 });
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 4 });
+  await page.waitForTimeout(450);
+  check((await sub.innerText()).includes('Hard'), 'crossing another item on the way keeps the submenu', await sub.innerText().catch(() => ''));
+  await page.keyboard.press('Escape');
+
   // Resetting from the submenu still asks first (hard) and does it. A
   // submenu the pointer opened is still entered by the right arrow.
   await row('Add login form').click({ button: 'right' });

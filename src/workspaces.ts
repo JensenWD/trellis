@@ -510,7 +510,7 @@ export function workspaceItems(ctx: Ctx, wt: Worktree, inPanel = false): MenuIte
     {
       label: current ? `Merge ${wt.branch ?? 'its HEAD'} into ${current}…` : 'Merge into the current branch…',
       icon: GitMerge,
-      disabled: wt.current || !current || !wt.head,
+      disabled: ctx.busy || wt.current || !current || !wt.head,
       onClick: () => void mergeWorkspace(ctx, wt),
     },
   ];
@@ -518,7 +518,7 @@ export function workspaceItems(ctx: Ctx, wt: Worktree, inPanel = false): MenuIte
     items.push(
       pr
         ? { label: `Show pull request #${pr.number}`, icon: GitPullRequest, onClick: () => ctx.openPr(pr.number) }
-        : { label: 'Create pull request…', icon: GitPullRequest, onClick: () => void workspacePullRequest(ctx, wt) },
+        : { label: 'Create pull request…', icon: GitPullRequest, disabled: ctx.busy, onClick: () => void workspacePullRequest(ctx, wt) },
     );
   }
   if (ws?.agent && canMarkReviewed(ws.agent)) {
@@ -531,7 +531,7 @@ export function workspaceItems(ctx: Ctx, wt: Worktree, inPanel = false): MenuIte
   if (ws?.agent?.session) items.push({ label: 'Copy session id', icon: Copy, onClick: () => ctx.copy(ws.agent!.session!, 'Session id') });
   items.push(
     { separator: true },
-    { label: 'Discard workspace…', icon: Trash2, danger: true, disabled: wt.main || wt.current, onClick: () => void discardWorkspace(ctx, wt) },
+    { label: 'Discard workspace…', icon: Trash2, danger: true, disabled: ctx.busy || wt.main || wt.current, onClick: () => void discardWorkspace(ctx, wt) },
   );
   return items;
 }
