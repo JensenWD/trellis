@@ -1264,6 +1264,8 @@ button.side-group:hover {
   fill: var(--select);
 }
 
+/* Only the checked-out branch is filled. Every other ref is its lane's
+   colour on a neutral chip; a remote one is told apart by its cloud alone. */
 .ref-badge {
   display: inline-flex;
   align-items: center;
@@ -1272,9 +1274,10 @@ button.side-group:hover {
   max-width: 100%;
   padding: 0 7px;
   border-radius: var(--r-1);
-  border: 1px solid color-mix(in srgb, var(--c) 55%, transparent);
-  background: color-mix(in srgb, var(--c) 16%, var(--bg));
-  color: color-mix(in srgb, var(--c) 70%, white);
+  /* Transparent, so the filled badge is the same size as the rest. */
+  border: 1px solid transparent;
+  background: var(--hover);
+  color: var(--c);
   font-size: var(--fs-2);
   line-height: 20px;
 }
@@ -1294,10 +1297,6 @@ button.side-group:hover {
   border-color: var(--c);
   color: var(--ink);
   font-weight: 700;
-}
-
-.ref-badge.remote {
-  border-style: dashed;
 }
 
 /* A local branch with its remote copy on the same commit: one badge, the
