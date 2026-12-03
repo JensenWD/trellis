@@ -290,7 +290,11 @@ h2 {
 .tab-drag {
   flex: 1 0 48px;
   align-self: stretch;
-  /* Kept in view when the tabs overflow and scroll. */
+}
+
+/* As the title bar it stays in view when the tabs overflow and scroll:
+   otherwise nothing is left to move the window by. */
+.titlebar-overlay .tab-drag {
   position: sticky;
   right: 0;
   background: var(--bg);

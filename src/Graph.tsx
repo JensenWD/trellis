@@ -51,7 +51,8 @@ const PREFS_VERSION = 2;
 const AUTO_HIDE: ColumnId[] = ['date', 'author'];
 /** Below this panel width (a window under about 1150px with both side
  *  panels open) the Branch / Tag column folds into the message, as badges
- *  ahead of it: the message is what shrinks last. */
+ *  ahead of it: the message is what shrinks last. It folds sooner when the
+ *  shown columns leave the message no room: before any of them is dropped. */
 const FOLD_REFS_BELOW = 560;
 const COLUMNS_KEY = 'trellis.columns';
 
