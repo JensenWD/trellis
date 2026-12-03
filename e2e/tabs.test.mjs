@@ -2,7 +2,7 @@
 // from the context menu, and give a tab its own name inline (saved, shown in
 // the tooltip, the toolbar and the recent lists) or reset it.
 import path from 'node:path';
-import { git, idle } from './lib.mjs';
+import { git, idle, refresh } from './lib.mjs';
 
 export default async function ({ page, port, work, check }) {
   const hotfix = path.join(path.dirname(work), 'work-hotfix');
@@ -48,6 +48,36 @@ export default async function ({ page, port, work, check }) {
   await page.keyboard.press('Escape');
   await page.waitForSelector('.app:not([hidden]) .diff', { state: 'detached' });
   check(true, 'and closes it in its own tab');
+
+  // Beside an open diff, Escape first clears a selection of files, then
+  // closes the diff. Stepping: once the last file of the list leaves it,
+  // there is no next file.
+  const front = '.app:not([hidden])';
+  const file = (name) => page.locator(`${front} .wip-unstaged .file-row[data-path="${name}"]`);
+  await page.click(`${front} .row.wip`);
+  await file('notes.txt').click();
+  await page.waitForSelector(`${front} .diff`);
+  await file('README.md').click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] });
+  await page.waitForSelector(`${front} .selection-count`);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector(`${front} .selection-count`, { state: 'detached' });
+  await page.waitForTimeout(100);
+  check((await page.locator(`${front} .diff`).count()) === 1, 'Escape clears the selection of files and leaves the diff open');
+  const order = await page.locator(`${front} .wip-unstaged .file-row`).evaluateAll((els) => els.map((e) => e.dataset.path));
+  const lastFile = order[order.length - 1];
+  await file(lastFile).click();
+  await page.waitForSelector(`${front} .diff-path:has-text("${lastFile}")`);
+  await file(lastFile).hover();
+  await page.click(`${front} button[aria-label="Stage ${lastFile}"]`);
+  await file(lastFile).waitFor({ state: 'detached' });
+  await idle(page);
+  check(await page.locator(`${front} .diff button[aria-label="Next file"]`).isDisabled(), 'after the last file is staged there is no next file');
+  check(await page.locator(`${front} .diff button[aria-label="Previous file"]`).isEnabled(), 'and the one before it is a step back');
+  git(work, 'reset', '-q');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector(`${front} .diff`, { state: 'detached' });
+  await page.click(`${front} .row.commit >> nth=0`);
+  await refresh(page);
 
   /** Presses on tab `from`, moves to `x` in steps, runs `during`, releases. */
   async function drag(from, x, during) {

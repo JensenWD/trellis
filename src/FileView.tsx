@@ -237,7 +237,7 @@ export function FileView({ path, rev, tab: initial }: { path: string; rev: strin
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && ctx.active && !document.querySelector('.overlay, .menu')) ctx.openDiff(null);
+      if (e.key === 'Escape' && ctx.active && !e.defaultPrevented && !document.querySelector('.overlay, .menu')) ctx.openDiff(null);
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);

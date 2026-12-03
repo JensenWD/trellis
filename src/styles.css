@@ -267,11 +267,11 @@ h2 {
   visibility: hidden !important;
 }
 
-/* Nothing there to watch: its spinners and pulses wait (paused, not
-   removed, so nothing plays again on the way back). */
-.app[hidden] *,
-.app[hidden] *::before,
-.app[hidden] *::after {
+/* Nothing there to watch: what would run for ever waits. Only those: an
+   entrance held at its first frame would play on the way back. */
+.app[hidden] .icon-btn.spinning svg,
+.app[hidden] .ws-dot.ws-live,
+.app[hidden] .progress.on::after {
   animation-play-state: paused !important;
 }
 
@@ -484,7 +484,7 @@ h2 {
   z-index: 8;
   display: flex;
   flex-direction: column;
-  /* Never over the sidebar, and some of the graph always shows. */
+  /* Some of the graph always shows, down to the panel's own minimum. */
   width: max(280px, min(var(--pane-detail, 384px), calc(100% - var(--pane-side, 264px) - 120px)));
   border-left: 1px solid var(--border);
   box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35);
@@ -1207,7 +1207,7 @@ button.side-group:hover {
 
 /* Sharing its row, the checked-out branch keeps its name: the others give
    way first. */
-.cell.refs > .ref-badge.current {
+.cell.refs > .ref-badge.current:not(:only-child) {
   flex-shrink: 0;
   max-width: 70%;
 }

@@ -23,12 +23,17 @@ if (inTauri && IS_MAC) {
       .then((full) => root.classList.toggle('fullscreen', full))
       .catch(() => undefined);
   void sync();
-  // Once a resize has settled, not for every step of a drag.
+  // At the first step of a resize and once it has settled, not for every
+  // step of a drag.
   let timer = 0;
   void win
     .onResized(() => {
+      if (!timer) void sync();
       window.clearTimeout(timer);
-      timer = window.setTimeout(sync, 150);
+      timer = window.setTimeout(() => {
+        timer = 0;
+        void sync();
+      }, 150);
     })
     .catch(() => undefined);
 }
