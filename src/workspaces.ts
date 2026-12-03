@@ -112,7 +112,7 @@ export function AttentionBadge({ items }: { items: Queued[] }) {
     Fragment,
     null,
     ...badges.map(([bucket, n, words]) =>
-      createElement('span', { key: bucket, className: `attn-badge ${bucket}`, 'data-tip': `Workspaces: ${n} ${words}`, 'aria-label': `${n} ${words}` }, createElement(Roll, { value: n })),
+      createElement('span', { key: bucket, className: `attn-badge ${bucket}`, 'data-tip': `Agents: ${n} ${words}`, 'aria-label': `${n} ${words}` }, createElement(Roll, { value: n })),
     ),
   );
 }
@@ -127,7 +127,7 @@ export function arrivalMessage(q: Queued): { title: string; detail: string } {
     ? { title: `${who} is waiting for you in ${where}`, detail: `${task ? `${task}\n` : ''}Answer it where the agent runs.${branch ? ` Workspace${branch}.` : ''}` }
     : {
         title: `${where} is ready to review`,
-        detail: `${who} finished${task ? `: ${task}` : ''}.\nReview its changes in the Workspaces section, then merge, open a pull request or discard it.`,
+        detail: `${who} finished${task ? `: ${task}` : ''}.\nReview its changes from the Agents list, then merge, open a pull request or discard it.`,
       };
 }
 
@@ -651,7 +651,7 @@ export async function connectAgent(ctx: Ctx, menuSetup: AgentSetup) {
     message: createElement(
       'div',
       { className: 'ws-connect-text' },
-      para(`Every ${name} session will sign in to the worktree it works in, so it shows up under Workspaces with what it is doing: working, waiting for you, or gone.`),
+      para(`Every ${name} session will sign in to the worktree it works in, so it shows up under Agents with what it is doing: working, waiting for you, or gone.`),
       setup.backup
         ? para('Trellis adds its hooks to ', path(setup.settings), ' and keeps the previous file as ', path(setup.backup), '. Nothing else in it changes.')
         : para('Trellis puts its hooks in a file of their own, ', path(setup.settings), '. Nothing else changes.'),
@@ -666,7 +666,7 @@ export async function connectAgent(ctx: Ctx, menuSetup: AgentSetup) {
   });
   if (!a) return;
   const done = `${name} is connected`;
-  await applySetup(ctx, 'agentConnect', setup, setup.note ? { title: done, detail: setup.note } : `${done}. New sessions will show up under Workspaces.`);
+  await applySetup(ctx, 'agentConnect', setup, setup.note ? { title: done, detail: setup.note } : `${done}. New sessions will show up under Agents.`);
 }
 
 export async function disconnectAgent(ctx: Ctx, menuSetup: AgentSetup) {

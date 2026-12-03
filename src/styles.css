@@ -267,6 +267,14 @@ h2 {
   visibility: hidden !important;
 }
 
+/* Nothing there to watch: its spinners and pulses wait (paused, not
+   removed, so nothing plays again on the way back). */
+.app[hidden] *,
+.app[hidden] *::before,
+.app[hidden] *::after {
+  animation-play-state: paused !important;
+}
+
 /* ---- tabs ---- */
 
 .tabs {
@@ -477,7 +485,7 @@ h2 {
   display: flex;
   flex-direction: column;
   /* Never over the sidebar, and some of the graph always shows. */
-  width: min(var(--pane-detail, 384px), calc(100% - var(--pane-side, 264px) - 120px));
+  width: max(280px, min(var(--pane-detail, 384px), calc(100% - var(--pane-side, 264px) - 120px)));
   border-left: 1px solid var(--border);
   box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35);
 }
@@ -832,6 +840,16 @@ body.pane-dragging-y * {
     animation: none;
     width: 100%;
   }
+
+  /* Busy without the spin. */
+  .icon-btn.spinning svg {
+    animation: none;
+    opacity: 0.45;
+  }
+
+  .pane-split::after {
+    transition: none;
+  }
 }
 
 .banner {
@@ -1185,6 +1203,13 @@ button.side-group:hover {
   justify-content: flex-end;
   gap: 4px;
   padding-right: 0;
+}
+
+/* Sharing its row, the checked-out branch keeps its name: the others give
+   way first. */
+.cell.refs > .ref-badge.current {
+  flex-shrink: 0;
+  max-width: 70%;
 }
 
 /* The Branch / Tag column folded (narrow panels): its first badge, and a
@@ -2096,7 +2121,7 @@ button.side-group:hover {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  font-family: var(--sans);
   user-select: none;
   -webkit-user-select: none;
 }

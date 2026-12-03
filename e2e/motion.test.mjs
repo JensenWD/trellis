@@ -159,6 +159,25 @@ export default async function ({ page, port, work, check }) {
   await settled();
   check(!has(await moves(), 'row'), 'nor does showing it again', await moves());
 
+  // The uncommitted-changes row arrives like a commit: the rows under it
+  // must not start on top of it.
+  git(work, 'add', '-A');
+  git(work, 'commit', '-qm', 'Clean');
+  await refresh(page);
+  await page.waitForSelector('.row.wip', { state: 'detached' });
+  await settled();
+  await clear();
+  fs.writeFileSync(path.join(work, 'd.txt'), 'd\n');
+  await refresh(page);
+  await page.waitForSelector('.row.wip');
+  list = await moves();
+  check(
+    list.some((m) => m.id === 'row' && m.cls.includes('wip') && m.frames.includes('clipPath')),
+    'the uncommitted-changes row opens as the rows under it slide',
+    list,
+  );
+  await settled();
+
   // ---- a checkout: the HEAD mark slides ----
   await clear();
   git(work, 'checkout', '-q', 'feature/login');

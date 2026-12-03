@@ -290,9 +290,9 @@ export function RepoView({
     }
     const remotes = () => (snapRef.current?.remotes ?? []).join('\n');
     const last = prsAt.current;
-    if (!force && last && last.remotes === remotes() && (!prsRef.current?.repo || Date.now() - last.at < 60_000)) {
-      return Promise.resolve();
-    }
+    // Asked again after a minute, with or without a GitHub repository last
+    // time: a remote's URL can change under the same name.
+    if (!force && last && last.remotes === remotes() && Date.now() - last.at < 60_000) return Promise.resolve();
     prsLoading.current = (async () => {
       try {
         do {
@@ -301,7 +301,9 @@ export function RepoView({
           try {
             setPrs(await core<PullRequests>('pullRequests', { root: rootRef.current }));
           } catch {
-            /* keep what is shown */
+            // Keep what is shown, and ask again with the next snapshot: a
+            // first answer that failed must not leave the tab without any.
+            prsAt.current = null;
           }
         } while (prsAgain.current);
       } finally {
@@ -538,6 +540,7 @@ export function RepoView({
     () =>
       snap && {
         snap,
+        active,
         busy: busy > 0 || snap.partial,
         selected,
         selectedFrom,
@@ -572,6 +575,7 @@ export function RepoView({
       watchWorkspaces,
       queue,
       snap,
+      active,
       busy,
       selected,
       selectedFrom,
@@ -644,7 +648,8 @@ export function RepoView({
     let mark: number | null = null;
     const down = (e: PointerEvent) => {
       const el = e.target as Element;
-      mark = el.closest?.('.detail-drawer, .menu, .overlay, .toast') ? null : selections.current;
+      // Dragging a pane or column border is not a click elsewhere.
+      mark = el.closest?.('.detail-drawer, .menu, .overlay, .toast, .pane-split, .col-resize') ? null : selections.current;
     };
     const click = (e: globalThis.MouseEvent) => {
       // A click made by the keyboard (detail 0) had no press of its own: the
@@ -861,6 +866,7 @@ export function RepoView({
               snap={snap}
               searchSlot={searchSlot}
               revealRequest={revealRequest}
+              compact={narrow}
               onLoadMore={() => {
                 limitRef.current += PAGE;
                 void refresh();

@@ -80,7 +80,7 @@ export function ConflictView({ path }: { path: string }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const typing = (e.target as HTMLElement).closest('textarea, input');
-      if (e.key === 'Escape' && !typing && !document.querySelector('.overlay, .menu')) ctx.openDiff(null);
+      if (e.key === 'Escape' && ctx.active && !typing && !document.querySelector('.overlay, .menu')) ctx.openDiff(null);
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);

@@ -34,6 +34,21 @@ export default async function ({ page, port, work, check }) {
   check(same(await names(), ['work', 'work-hotfix', 'work-extra']), 'three tabs restored in order', await names());
   check((await active()) === 'work', 'first tab active');
 
+  // Escape is for the tab in front: a diff left open in another tab stays.
+  await page.locator('.app:not([hidden]) .row.commit').nth(1).click();
+  await page.locator('.app:not([hidden]) .detail .file-row').first().click();
+  await page.waitForSelector('.app:not([hidden]) .diff');
+  await tabs.nth(1).click();
+  await shown();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(100);
+  await tabs.nth(0).click();
+  await shown();
+  check((await page.locator('.app:not([hidden]) .diff').count()) === 1, "Escape in one tab leaves another tab's diff open");
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.app:not([hidden]) .diff', { state: 'detached' });
+  check(true, 'and closes it in its own tab');
+
   /** Presses on tab `from`, moves to `x` in steps, runs `during`, releases. */
   async function drag(from, x, during) {
     const b = await tabs.nth(from).boundingBox();

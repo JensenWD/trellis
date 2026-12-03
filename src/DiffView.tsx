@@ -211,7 +211,8 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
   const lastAt = useRef(0);
   if (at >= 0) lastAt.current = at;
   const before = at >= 0 ? files[at - 1] : files[lastAt.current - 1];
-  const after = at >= 0 ? files[at + 1] : files[Math.min(lastAt.current, files.length - 1)];
+  // What followed it has moved up into its place; after the last file there is none.
+  const after = at >= 0 ? files[at + 1] : files[lastAt.current];
   const step = (to: DiffSpec | undefined) => to && ctx.openDiff(to, siblings);
   const [text, setText] = useState<string | null>(null);
   /** The file `text` is the diff of: stepping to another file leaves the last
@@ -343,7 +344,9 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || document.querySelector('.overlay, .menu')) return;
+      // Not a background tab's diff, and not a key the panel beside it used
+      // (to clear its selection of files).
+      if (e.key !== 'Escape' || !ctx.active || e.defaultPrevented || document.querySelector('.overlay, .menu')) return;
       if (selected.size) setSelected(new Set());
       else if (!embedded) ctx.openDiff(null);
     };

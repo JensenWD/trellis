@@ -151,7 +151,7 @@ export function PrView({ number }: { number: number }) {
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.querySelector('.overlay, .menu')) ctx.openDiff(null);
+      if (e.key === 'Escape' && ctx.active && !document.querySelector('.overlay, .menu')) ctx.openDiff(null);
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);

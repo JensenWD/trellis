@@ -23,7 +23,14 @@ if (inTauri && IS_MAC) {
       .then((full) => root.classList.toggle('fullscreen', full))
       .catch(() => undefined);
   void sync();
-  void win.onResized(sync).catch(() => undefined);
+  // Once a resize has settled, not for every step of a drag.
+  let timer = 0;
+  void win
+    .onResized(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(sync, 150);
+    })
+    .catch(() => undefined);
 }
 applySavedPanes();
 createRoot(document.getElementById('root')!).render(<App />);
