@@ -766,6 +766,9 @@ function workspaceRow(ctx: Ctx, wt: Worktree, bucket: AttentionBucket, liveness:
   };
 }
 
+/** As long as the dot's two rings take (styles.css), and a little more. */
+const CALL_MS = 1500;
+
 function AgentItem({ wt, bucket }: { wt: Worktree; bucket: AttentionBucket }) {
   const ctx = useApp();
   const ws = stateOf(ctx, wt.path);
@@ -785,6 +788,13 @@ function AgentItem({ wt, bucket }: { wt: Worktree; bucket: AttentionBucket }) {
     if (was.current !== bucket && bucket === 'needs-you') setCalled((n) => n + 1);
     was.current = bucket;
   }, [bucket]);
+  // Taken away once played: left in, it would play again whenever its tab
+  // comes back into view.
+  useEffect(() => {
+    if (!called) return;
+    const timer = window.setTimeout(() => setCalled(0), CALL_MS);
+    return () => window.clearTimeout(timer);
+  }, [called]);
   return (
     <button
       className={`side-item ws-item agent-item ${ctx.selected === wsKey(wt.path) ? 'active' : ''}`}

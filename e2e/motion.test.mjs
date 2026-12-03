@@ -110,8 +110,9 @@ export default async function ({ page, port, work, check }) {
     list,
   );
   // The fixture's stash sits between the uncommitted changes and HEAD, so the
-  // new commit lands a row above the old one. The ring is measured at rest,
-  // not mid-pop: it ends as wide as HEAD's ring is.
+  // new commit lands a row above the old one and the HEAD mark crosses to it.
+  // (Without the stash it lands on the row HEAD was on, and nothing slides.)
+  // The ring is measured at rest, not mid-pop: it ends as wide as HEAD's ring is.
   const ring = list.filter((m) => m.id === 'head' && m.cls === 'head-ghost').map((m) => JSON.parse(m.frames))[1];
   check(ring && parseFloat(ring[2].width) > 14, 'the HEAD ring slides up to it at its full size', ring);
   await settled();
@@ -188,4 +189,18 @@ export default async function ({ page, port, work, check }) {
     await page.locator(`${waiting} .ws-call`).evaluate((el) => getComputedStyle(el).display === 'none'),
     'with reduced motion there is no tint',
   );
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  // Once played it is taken away, so a tab coming back into view (its page
+  // was display: none) cannot play it again.
+  await page.waitForSelector('.ws-call', { state: 'detached' });
+  check((await page.locator('.ws-call, .ws-ring').count()) === 0, 'the call is taken away once played');
+  await clear();
+  await page.locator('.app:not([hidden])').evaluate((el) => {
+    el.hidden = true;
+    void el.offsetWidth;
+    el.hidden = false;
+  });
+  await settled();
+  const running = await page.evaluate(() => document.getAnimations().filter((a) => /call-/.test(a.animationName ?? '')).length);
+  check(running === 0 && (await moves()).length === 0, 'coming back into view replays nothing', { running, moves: await moves() });
 }

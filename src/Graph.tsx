@@ -492,8 +492,8 @@ function slideHead(content: HTMLElement, before: GraphBefore, snap: Snapshot) {
   ] as const;
   for (const [from, to, paint] of pairs) {
     if (!from || !to) continue;
-    // A commit or a pull lands HEAD where it was on screen: nothing to cross.
-    if (Math.abs(from.x - to.box.x) < 1 && Math.abs(from.y - to.box.y) < 1) continue;
+    // A commit or a pull mostly lands HEAD on the row it was on: no rows to cross.
+    if (Math.abs(from.y + from.h / 2 - (to.box.y + to.box.h / 2)) < ROW_H / 2) continue;
     const look = getComputedStyle(to.el);
     const ghost = document.createElement('div');
     ghost.className = 'head-ghost';
@@ -506,13 +506,16 @@ function slideHead(content: HTMLElement, before: GraphBefore, snap: Snapshot) {
       ghost.style.borderRadius = look.borderRadius;
     }
     const place = (b: Box) => ({ left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
+    content.append(ghost);
     const moving = play(ghost, 'head', [
       { ...place(from), opacity: 1 },
       { ...place(to.box), opacity: 1, offset: 0.7 },
       { ...place(to.box), opacity: 0 },
     ]);
-    if (!moving) continue;
-    content.append(ghost);
+    if (!moving) {
+      ghost.remove();
+      continue;
+    }
     stop(to.el, 'head');
     play(to.el, 'head', [{ opacity: 0 }, { opacity: 0, offset: 0.7 }, { opacity: 1 }]);
     moving.onfinish = moving.oncancel = () => ghost.remove();

@@ -147,12 +147,15 @@ function travel(el: HTMLElement, from: DOMRect, to: DOMRect) {
     width: `${to.width}px`,
     height: `${to.height}px`,
   });
+  document.body.append(copy);
   const moving = play(copy, 'travel', [
     { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` },
     { transform: 'none' },
   ]);
-  if (!moving) return;
-  document.body.append(copy);
+  if (!moving) {
+    copy.remove();
+    return;
+  }
   // The row holds its place, unseen, until its copy lands on it.
   const waiting = play(el, 'flip', [{ visibility: 'hidden' }, { visibility: 'hidden' }]);
   const done = () => {
