@@ -25,4 +25,22 @@ export default async function ({ page, port, work, check }) {
   check((await remote.locator('svg').count()) === 1 && (await remote.locator('svg.lucide-cloud').count()) === 1, 'its cloud tells it apart');
   const heights = await Promise.all([current, other, remote].map((b) => b.evaluate((el) => el.getBoundingClientRect().height)));
   check(new Set(heights).size === 1, 'filled and plain badges are the same height', heights);
+
+  // ---- teal means "current" and "primary action", not "you can click this" ----
+  await page.locator('.row:has(.cell.subject:text-is("Validate login input"))').click();
+  const parent = page.locator('.commit-parents button');
+  await parent.waitFor();
+  const accent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+  check((await style(parent, 'color')) === (await style(page.locator('.commit-parents'), 'color')), 'a parent hash is the colour of the text around it');
+  check((await style(parent, 'color')) !== rgb(accent), 'not teal');
+  check((await style(parent, 'textDecorationLine')) === 'none', 'no underline at rest');
+  await parent.hover();
+  check((await style(parent, 'textDecorationLine')) === 'underline', 'an underline on hover');
+
+  await page.locator('.commit-panel .file-row:has(.file-name:text-is("login.txt"))').click({ button: 'right' });
+  await page.click('.menu-item:text-is("File history")');
+  const show = page.locator('.history-actions .link').first();
+  await show.waitFor();
+  check((await style(show, 'color')) === (await style(page.locator('.history-item.active'), 'color')), "a file history's links are plain text");
+  await page.keyboard.press('Escape');
 }

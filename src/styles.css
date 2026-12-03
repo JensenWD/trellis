@@ -220,12 +220,14 @@ h2 {
   color: var(--text);
 }
 
+/* Hashes, paths and other things to click inside text: plain text, with
+   an underline on hover. Teal is kept for "current" and the primary action. */
 .link {
-  color: var(--accent);
   margin-right: 8px;
+  text-underline-offset: 2px;
 }
 
-.link:hover {
+.link:hover:not(:disabled) {
   text-decoration: underline;
 }
 
