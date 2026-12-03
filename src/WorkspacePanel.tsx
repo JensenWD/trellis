@@ -35,7 +35,13 @@ const OP_LABEL: Record<string, string> = { merge: 'A merge', rebase: 'A rebase',
 function summary(agent: Agent | null, attention: AttentionBucket, ws: WorkspaceState | undefined): string {
   const who = agent?.name ?? 'The agent';
   const last = ws?.lastActivity ?? agent?.written ?? null;
-  if (!agent) return 'No agent works here: a worktree of this repository.';
+  // The queue can know of an agent before this repository's reading has it.
+  if (!agent)
+    return attention === 'none'
+      ? 'No agent works here: a worktree of this repository.'
+      : attention === 'needs-you'
+        ? "The agent is waiting for your answer. Reply where it runs: Trellis can't answer for you."
+        : 'Reading what the agent last did…';
   if (agent.unreadable) return agent.reason;
   switch (attention) {
     case 'needs-you':
@@ -159,7 +165,7 @@ export function WorkspacePanel({ path }: { path: string }) {
         {canMarkReviewed(agent) && mark(true)}
       </>
     );
-  else if (!agent)
+  else if (!agent && attention === 'none')
     actions = (
       <>
         <button className="btn small primary" disabled={wt.current} data-tip={wt.current ? 'Open in this tab' : undefined} onClick={() => void ctx.openRepo(path)}>
@@ -173,7 +179,7 @@ export function WorkspacePanel({ path }: { path: string }) {
       <>
         {terminal(true)}
         {attention === 'trouble' && canMarkReviewed(agent) && mark(true)}
-        {agent.reviewed ? mark(false) : null}
+        {agent?.reviewed ? mark(false) : null}
       </>
     );
 

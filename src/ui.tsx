@@ -465,12 +465,18 @@ function MenuPanel({
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const step = e.key === 'ArrowDown' ? 1 : -1;
-      list[(at + step + list.length) % list.length]?.focus();
+      // From the menu itself (nothing focused yet), up goes to the last item.
+      const next = at < 0 ? (step > 0 ? 0 : list.length - 1) : (at + step + list.length) % list.length;
+      list[next]?.focus();
     } else if (e.key === 'ArrowRight' && at >= 0) {
       const index = Number(list[at].dataset.index);
       if (items[index]?.items) {
         e.preventDefault();
-        open(index, list[at], true);
+        // Already open (by the pointer): the same panel stays, so its first
+        // item is focused here.
+        const shown = sub?.index === index ? menu.nextElementSibling : null;
+        if (shown instanceof HTMLElement && shown.classList.contains('submenu')) menuItems(shown)[0]?.focus();
+        else open(index, list[at], true);
       }
     } else if (e.key === 'ArrowLeft' && onBack) {
       e.preventDefault();

@@ -552,10 +552,12 @@ export function Graph({
   // however wide the panel is. Memoized so rows only re-render when the
   // columns really change.
   const shown = prefs.order.filter((c) => !prefs.hidden.includes(c));
-  const inlineRefs = shown.includes('refs') && size.w < FOLD_REFS_BELOW;
+  const fixed = (l: ColumnId[]) => l.filter((c) => c !== 'subject').reduce((sum, c) => sum + width(c), 0);
+  // The refs fold before anything is dropped: also above the fixed width,
+  // when the message would otherwise lose the date first.
+  const inlineRefs = shown.includes('refs') && (size.w < FOLD_REFS_BELOW || size.w - fixed(shown) < COLUMNS.subject.min);
   const columnKey = (() => {
     let list = inlineRefs ? shown.filter((c) => c !== 'refs') : shown;
-    const fixed = (l: ColumnId[]) => l.filter((c) => c !== 'subject').reduce((sum, c) => sum + width(c), 0);
     for (const c of AUTO_HIDE) {
       if (size.w - fixed(list) >= COLUMNS.subject.min) break;
       list = list.filter((x) => x !== c);

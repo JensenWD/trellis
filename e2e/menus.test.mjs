@@ -48,9 +48,24 @@ export default async function ({ page, port, work, check }) {
   const sha = await row('Add login form').getAttribute('data-id');
   check((await page.evaluate(() => navigator.clipboard.readText())) === sha, 'the hash is on the clipboard');
 
-  // Resetting from the submenu still asks first (hard) and does it.
+  // Up from a menu just opened goes to its last item.
+  await row('Add login form').click({ button: 'right' });
+  await page.keyboard.press('ArrowUp');
+  check(
+    await top.locator('.menu-item:not(:disabled)').last().evaluate((el) => el === document.activeElement),
+    'up from a new menu lands on the last item',
+  );
+  await page.keyboard.press('Escape');
+
+  // Resetting from the submenu still asks first (hard) and does it. A
+  // submenu the pointer opened is still entered by the right arrow.
   await row('Add login form').click({ button: 'right' });
   await top.locator('.menu-item:has-text("Reset main to here")').click();
+  await page.keyboard.press('ArrowRight');
+  check(
+    await sub.locator('.menu-item').first().evaluate((el) => el === document.activeElement),
+    'right arrow enters a submenu the pointer opened',
+  );
   await sub.locator('.menu-item:has-text("Hard")').click();
   await page.waitForSelector('.dialog');
   await page.click('.dialog button:has-text("Cancel")');

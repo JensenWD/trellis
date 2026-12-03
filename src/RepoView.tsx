@@ -30,7 +30,7 @@ import { Splitter, sideRoom } from './panes.tsx';
 import { describeOp } from './describe.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { checksSummary, ciLabel, createPullRequest, prForRef } from './pulls.ts';
-import { AppContext, keys } from './ui.tsx';
+import { AppContext, IS_MAC, keys } from './ui.tsx';
 import type { Answers, AskConfig, Ctx, Draft, MenuItem, OpResult, ToastMessage } from './ui.tsx';
 
 const PAGE = 3000;
@@ -100,6 +100,8 @@ function ToolButton({
       <button
         className={`tool-btn ${onMore ? 'split' : ''}`}
         data-tip={title ?? label}
+        // Its name when a narrow window hides the label.
+        aria-label={label}
         aria-haspopup={menu ? 'menu' : undefined}
         disabled={disabled}
         onClick={onClick}
@@ -607,6 +609,8 @@ export function RepoView({
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       const letter = (e.key ?? '').toLowerCase();
       if (letter === 'f' && !e.shiftKey) {
+        // The platform's own modifier only: Ctrl+F on a Mac moves the caret.
+        if (!(IS_MAC ? e.metaKey : e.ctrlKey)) return;
         const input = searchSlot?.querySelector('input');
         if (!input || document.querySelector('.overlay')) return;
         e.preventDefault();
@@ -642,8 +646,10 @@ export function RepoView({
       const el = e.target as Element;
       mark = el.closest?.('.detail-drawer, .menu, .overlay, .toast') ? null : selections.current;
     };
-    const click = () => {
-      if (mark !== null && selections.current === mark) setDrawer(false);
+    const click = (e: globalThis.MouseEvent) => {
+      // A click made by the keyboard (detail 0) had no press of its own: the
+      // mark may be left from a press that never became a click.
+      if (e.detail > 0 && mark !== null && selections.current === mark) setDrawer(false);
       mark = null;
     };
     window.addEventListener('keydown', key);
