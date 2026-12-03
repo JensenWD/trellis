@@ -3673,6 +3673,7 @@ button.blame-tag:hover {
 /* Counts of workspaces that need you or are ready to review, on each tab. */
 .attn-badge {
   flex: none;
+  overflow: hidden;
   min-width: 17px;
   padding: 0 5px;
   border-radius: var(--r-full);
@@ -3984,6 +3985,68 @@ button.blame-tag:hover {
   }
 }
 
+@keyframes call-tint {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes call-ring {
+  from {
+    box-shadow: 0 0 0 0 var(--warn);
+  }
+  to {
+    box-shadow: 0 0 0 9px transparent;
+  }
+}
+
+@keyframes roll-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+/* Movement that is measured (motion.tsx): started from script, which checks
+   for reduced motion itself. */
+
+/* A file on its way between the staging lists: a copy above the page. */
+.flip-copy {
+  position: fixed;
+  z-index: 50;
+  margin: 0;
+  pointer-events: none;
+  border-radius: var(--r-2);
+  background: var(--hover);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.flip-copy .row-action {
+  display: none;
+}
+
+/* The HEAD mark crossing the graph's rows on a checkout. */
+.head-ghost {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+/* A node pops from its own centre. */
+.graph-cell .node {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.ws-call,
+.ws-ring {
+  display: none;
+}
+
+.ws-dot {
+  position: relative;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .btn,
   .icon-btn,
@@ -4060,5 +4123,31 @@ button.blame-tag:hover {
 
   .detail > :nth-child(n + 3) {
     animation-delay: 40ms;
+  }
+
+  /* An agent starts waiting for you: its row tints once and its dot rings
+     twice, then both rest. */
+  .ws-call {
+    display: block;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--warn) 18%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 70%, transparent);
+    animation: call-tint 900ms var(--ease) both;
+  }
+
+  .ws-ring {
+    display: block;
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    animation: call-ring 700ms var(--ease) 2 both;
+  }
+
+  /* A count that changes rolls to its new number. */
+  .roll {
+    display: inline-block;
+    animation: roll-in var(--dur-3) var(--ease) backwards;
   }
 }
