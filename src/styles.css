@@ -6,6 +6,8 @@
   --hover: #232a37;
   --hover-2: #2d3544;
   --select: #26324a;
+  /* The lit top edge of a raised surface (dialogs, menus), apart from the scrim. */
+  --raised-edge: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --border: #252b38;
   --text: #d9dee7;
   --dim: #8a93a6;
@@ -2434,7 +2436,9 @@ td.del .wd {
   border-radius: var(--r-3);
   background: var(--panel-2);
   border: 1px solid var(--border);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  box-shadow:
+    var(--raised-edge),
+    0 20px 60px rgba(0, 0, 0, 0.55);
 }
 
 .dialog h2 {
@@ -2541,7 +2545,9 @@ td.del .wd {
   border-radius: var(--r-3);
   background: var(--panel-2);
   border: 1px solid var(--border);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+  box-shadow:
+    var(--raised-edge),
+    0 12px 36px rgba(0, 0, 0, 0.5);
 }
 
 .menu:focus {

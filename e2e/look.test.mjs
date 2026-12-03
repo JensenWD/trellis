@@ -69,4 +69,15 @@ export default async function ({ page, port, work, check }) {
   await page.mouse.move(700, 900);
   check((await style(page.locator('.side-section:has([data-section="remote"]) .icon-btn.on'), 'opacity')) === '1', 'one switched on stays in sight');
   await page.locator('.side-section:has([data-section="remote"]) .icon-btn.on').click();
+
+  // ---- raised surfaces: a lit top edge sets them apart from the scrim ----
+  const lit = (shadow) => /rgba\(255, 255, 255, 0\.04\) 0px 1px 0px 0px inset/.test(shadow);
+  await page.locator('.row:has(.cell.subject:text-is("Add login form"))').click({ button: 'right' });
+  const menu = page.locator('.menu').first();
+  check(lit(await style(menu, 'boxShadow')), 'a menu has a 1px inner highlight', await style(menu, 'boxShadow'));
+  await page.keyboard.press('Escape');
+  await page.click('.tool-btn:has-text("Branch")');
+  const dialog = page.locator('.dialog');
+  check(lit(await style(dialog, 'boxShadow')), 'so does a dialog', await style(dialog, 'boxShadow'));
+  await page.keyboard.press('Escape');
 }
