@@ -1992,14 +1992,38 @@ button.side-group:hover {
   white-space: nowrap;
 }
 
-/* The way back to the graph, first in the header. */
+/* Where a diff is, as a breadcrumb: History (the way back to the graph) ›
+   the commit's subject, or which changes › the file. The subject gives way
+   before the file's path does. */
+.diff-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+  white-space: nowrap;
+}
+
+.diff-source {
+  flex: 0 1000 auto;
+  min-width: 3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dim);
+}
+
+.diff-crumbs > .diff-path {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 .diff-back {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
   flex: none;
-  margin-left: -6px;
-  padding: 3px 8px 3px 4px;
+  /* Its padding is for the hover fill: the text lines up as if it had none. */
+  margin: 0 -6px;
+  padding: 3px 6px;
   border-radius: var(--r-2);
   color: var(--dim);
 }
