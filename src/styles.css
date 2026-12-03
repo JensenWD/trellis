@@ -3375,12 +3375,14 @@ button.blame-tag:hover {
 }
 
 .pr-view .pr-title {
-  font-family: inherit;
+  margin: 0 0 8px;
+  font-size: var(--fs-4);
   font-weight: 600;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .pr-body {
