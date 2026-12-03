@@ -35,6 +35,13 @@ export default async function ({ page, port, work, check, ghState }) {
 
   await open(page, port, work);
   await page.click('.sidebar [data-section="prs"]');
+  // Its row's menu leads each item with an icon.
+  await page.locator('.side-pr-item[data-pr="7"]').click({ button: 'right' });
+  const rowMenu = page.locator('.menu:not(.submenu) > .menu-item');
+  await rowMenu.first().waitFor();
+  const bare = await rowMenu.evaluateAll((items) => items.filter((i) => !i.querySelector('.menu-lead svg')).map((i) => i.textContent));
+  check((await rowMenu.count()) > 1 && bare.length === 0, 'every item in a pull request’s menu has an icon', bare);
+  await page.keyboard.press('Escape');
   await page.click('.side-pr-item[data-pr="7"]');
   const heading = page.locator('.pr-view .pr-main > h2.pr-title');
   await heading.waitFor();

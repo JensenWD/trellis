@@ -10,16 +10,22 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock,
+  Copy,
   Cloud,
   Crosshair,
   Eraser,
+  ExternalLink,
   Eye,
   EyeOff,
   Folder,
   FolderOpen,
   FolderTree,
   GitBranch,
+  GitPullRequest,
+  LogIn,
   MoreHorizontal,
   Plug,
   Pencil,
@@ -266,11 +272,11 @@ function FolderItem({ folder, depth, scope, refPrefix, allKeys }: TreeProps & { 
         onClick={() => state.set({ [key]: !open })}
         onContextMenu={(e) =>
           ctx.menu(e, [
-            { label: open ? 'Collapse' : 'Expand', onClick: () => state.set({ [key]: !open }) },
-            { label: 'Expand all folders', onClick: () => state.set(Object.fromEntries(allKeys.map((k) => [k, true]))) },
-            { label: 'Collapse all folders', onClick: () => state.set(Object.fromEntries(allKeys.map((k) => [k, false]))) },
+            { label: open ? 'Collapse' : 'Expand', icon: open ? Folder : FolderOpen, onClick: () => state.set({ [key]: !open }) },
+            { label: 'Expand all folders', icon: ChevronsUpDown, onClick: () => state.set(Object.fromEntries(allKeys.map((k) => [k, true]))) },
+            { label: 'Collapse all folders', icon: ChevronsDownUp, onClick: () => state.set(Object.fromEntries(allKeys.map((k) => [k, false]))) },
             { separator: true },
-            { label: hidden ? `Show ${folder.path}/ in graph` : `Hide ${folder.path}/ in graph`, onClick: toggleHide },
+            { label: hidden ? `Show ${folder.path}/ in graph` : `Hide ${folder.path}/ in graph`, icon: hidden ? Eye : EyeOff, onClick: toggleHide },
           ])
         }
       >
@@ -575,11 +581,11 @@ function PullRequestSection({ match }: { match: (text: string) => boolean }) {
           onClick={() => ctx.openPr(p.number)}
           onContextMenu={(e) =>
             ctx.menu(e, [
-              { label: 'Show pull request', onClick: () => ctx.openPr(p.number) },
-              { label: 'Open on GitHub', onClick: () => openLink(ctx, p.url) },
-              { label: 'Check out branch', disabled: !canCheckout(ctx, p), onClick: () => void checkoutPr(ctx, p) },
+              { label: 'Show pull request', icon: GitPullRequest, onClick: () => ctx.openPr(p.number) },
+              { label: 'Open on GitHub', icon: ExternalLink, onClick: () => openLink(ctx, p.url) },
+              { label: 'Check out branch', icon: LogIn, disabled: !canCheckout(ctx, p), onClick: () => void checkoutPr(ctx, p) },
               { separator: true },
-              { label: 'Copy link', onClick: () => ctx.copy(p.url, 'Link') },
+              { label: 'Copy link', icon: Copy, onClick: () => ctx.copy(p.url, 'Link') },
             ])
           }
         >

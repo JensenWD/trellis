@@ -8,10 +8,14 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   ChevronDown,
+  FastForward,
   GitBranch,
+  GitCompareArrows,
+  GitPullRequest,
   MoreHorizontal,
   Redo2,
   RefreshCw,
+  ShieldAlert,
   Undo2,
 } from 'lucide-react';
 import { createBranch, push, stashChanges } from './actions.ts';
@@ -747,9 +751,9 @@ export function RepoView({
             moreLabel="Pull options"
             onMore={(e) =>
               menu(e, [
-                { label: 'Pull (fast-forward if possible)', onClick: () => void op('pull', { mode: 'ff' }) },
-                { label: 'Pull (fast-forward only)', onClick: () => void op('pull', { mode: 'ff-only' }) },
-                { label: 'Pull (rebase)', onClick: () => void op('pull', { mode: 'rebase' }) },
+                { label: 'Pull (fast-forward if possible)', icon: ArrowDownToLine, onClick: () => void op('pull', { mode: 'ff' }) },
+                { label: 'Pull (fast-forward only)', icon: FastForward, onClick: () => void op('pull', { mode: 'ff-only' }) },
+                { label: 'Pull (rebase)', icon: GitCompareArrows, onClick: () => void op('pull', { mode: 'rebase' }) },
               ])
             }
           />
@@ -763,14 +767,14 @@ export function RepoView({
             moreLabel="Push options"
             onMore={(e) =>
               menu(e, [
-                { label: 'Push', onClick: () => void push(ctx) },
-                { label: 'Force push (with lease)…', danger: true, onClick: () => void push(ctx, true) },
+                { label: 'Push', icon: ArrowUpFromLine, onClick: () => void push(ctx) },
+                { label: 'Force push (with lease)…', icon: ShieldAlert, danger: true, onClick: () => void push(ctx, true) },
                 ...(prs?.repo
                   ? [
                       { separator: true },
                       currentPr
-                        ? { label: `Show pull request #${currentPr.number}`, onClick: () => openPr(currentPr.number) }
-                        : { label: 'Create pull request…', onClick: () => void createPullRequest(ctx) },
+                        ? { label: `Show pull request #${currentPr.number}`, icon: GitPullRequest, onClick: () => openPr(currentPr.number) }
+                        : { label: 'Create pull request…', icon: GitPullRequest, onClick: () => void createPullRequest(ctx) },
                     ]
                   : []),
               ])

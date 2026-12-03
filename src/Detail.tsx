@@ -1,7 +1,7 @@
 // Right panel: details of the selected commit or stash, or the working-tree
 // changes with staging and the commit form.
 import { useEffect, useRef, useState, useMemo } from 'react';
-import { ArchiveRestore, ChevronDown, Copy, Minus, Plus, Undo2, Users, X } from 'lucide-react';
+import { Archive, ArchiveRestore, Ban, ChevronDown, Copy, FileMinus, History, Minus, Plus, ScanText, Undo2, Users, X } from 'lucide-react';
 import {
   applyStashFile,
   chooseCoAuthors,
@@ -114,28 +114,30 @@ function fileMenu(ctx: Ctx, file: FileStatus, staged: boolean): MenuItem[] {
   const paths = file.orig && staged ? [file.path, file.orig] : [file.path];
   return [
     staged
-      ? { label: 'Unstage file', onClick: () => ctx.op('unstage', { paths }) }
-      : { label: 'Stage file', onClick: () => ctx.op('stage', { paths }) },
-    ...(staged ? [] : [{ label: 'Discard changes…', danger: true, onClick: () => discardFiles(ctx, [file]) }]),
-    { label: 'Stash this file…', onClick: () => stashChanges(ctx, [file]) },
+      ? { label: 'Unstage file', icon: Minus, onClick: () => ctx.op('unstage', { paths }) }
+      : { label: 'Stage file', icon: Plus, onClick: () => ctx.op('stage', { paths }) },
+    ...(staged ? [] : [{ label: 'Discard changes…', icon: Undo2, danger: true, onClick: () => discardFiles(ctx, [file]) }]),
+    { label: 'Stash this file…', icon: Archive, onClick: () => stashChanges(ctx, [file]) },
     file.untracked
-      ? { label: 'Ignore…', onClick: () => ignoreFiles(ctx, [file]) }
-      : { label: 'Stop tracking…', disabled: !untrackable(file), onClick: () => untrackFiles(ctx, [file]) },
+      ? { label: 'Ignore…', icon: Ban, onClick: () => ignoreFiles(ctx, [file]) }
+      : { label: 'Stop tracking…', icon: FileMinus, disabled: !untrackable(file), onClick: () => untrackFiles(ctx, [file]) },
     { separator: true },
     // A staged rename has no history under its new name yet.
     {
       label: 'File history',
+      icon: History,
       disabled: file.untracked,
       onClick: () => ctx.openFile(file.orig && file.x === 'R' ? file.orig : file.path, 'history'),
     },
     {
       label: 'Blame',
+      icon: ScanText,
       disabled: file.untracked,
       // A deleted file has no working copy to blame: use the last commit.
       onClick: () => ctx.openFile(file.path, 'blame', file.x === 'D' || file.y === 'D' ? 'HEAD' : null),
     },
     { separator: true },
-    { label: 'Copy path', onClick: () => ctx.copy(file.path, 'Path') },
+    { label: 'Copy path', icon: Copy, onClick: () => ctx.copy(file.path, 'Path') },
   ];
 }
 
@@ -145,19 +147,19 @@ function filesMenu(ctx: Ctx, files: FileStatus[], staged: boolean): MenuItem[] {
   const usable = files.filter((f) => !f.conflicted);
   return [
     staged
-      ? { label: `Unstage ${n} files`, onClick: () => ctx.op('unstage', { paths: filePaths(files, true) }) }
-      : { label: `Stage ${n} files`, onClick: () => ctx.op('stage', { paths: filePaths(files) }) },
+      ? { label: `Unstage ${n} files`, icon: Minus, onClick: () => ctx.op('unstage', { paths: filePaths(files, true) }) }
+      : { label: `Stage ${n} files`, icon: Plus, onClick: () => ctx.op('stage', { paths: filePaths(files) }) },
     ...(staged
       ? []
-      : [{ label: `Discard changes to ${n} files…`, danger: true, disabled: !usable.length, onClick: () => discardFiles(ctx, usable) }]),
-    { label: `Stash ${n} files…`, disabled: !usable.length, onClick: () => stashChanges(ctx, usable) },
+      : [{ label: `Discard changes to ${n} files…`, icon: Undo2, danger: true, disabled: !usable.length, onClick: () => discardFiles(ctx, usable) }]),
+    { label: `Stash ${n} files…`, icon: Archive, disabled: !usable.length, onClick: () => stashChanges(ctx, usable) },
     ...(files.every((f) => f.untracked)
-      ? [{ label: `Ignore ${n} files…`, onClick: () => ignoreFiles(ctx, files) }]
+      ? [{ label: `Ignore ${n} files…`, icon: Ban, onClick: () => ignoreFiles(ctx, files) }]
       : files.every(untrackable)
-        ? [{ label: `Stop tracking ${n} files…`, onClick: () => untrackFiles(ctx, files) }]
+        ? [{ label: `Stop tracking ${n} files…`, icon: FileMinus, onClick: () => untrackFiles(ctx, files) }]
         : []),
     { separator: true },
-    { label: 'Copy paths', onClick: () => ctx.copy(files.map((f) => f.path).join('\n'), 'Paths') },
+    { label: 'Copy paths', icon: Copy, onClick: () => ctx.copy(files.map((f) => f.path).join('\n'), 'Paths') },
   ];
 }
 

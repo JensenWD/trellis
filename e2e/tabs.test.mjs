@@ -20,7 +20,7 @@ export default async function ({ page, port, work, check }) {
     await page.waitForSelector('.app:not([hidden]) .row');
     await idle(page);
   };
-  const item = (label) => page.locator(`.menu-item:text-is("${label}")`);
+  const item = (label) => page.locator(`.menu-item:text-is("${label}"), .menu-item:has(.menu-label:text-is("${label}"))`);
 
   // A saved session of three tabs (no ?repo=, so nothing else opens).
   await page.goto(home);

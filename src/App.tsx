@@ -1,7 +1,7 @@
 // The window shell: repository tabs, the welcome screen and app-wide overlays.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { FolderDown, FolderGit2, FolderOpen, LoaderCircle, Plus, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Copy, FolderDown, FolderGit2, FolderOpen, ListX, LoaderCircle, Pencil, Plus, RotateCcw, X } from 'lucide-react';
 import { attentionRoots, core, inTauri, initialRepo, onAttention, onFolderDrop, pickDirectory } from './api.ts';
 import { RepoView } from './RepoView.tsx';
 import type { Shell } from './RepoView.tsx';
@@ -636,21 +636,24 @@ export function App() {
                 onAuxClick={(e) => e.button === 1 && closeTab(tab.id)}
                 onContextMenu={(e) =>
                   showMenu(e, [
-                    { label: 'Close tab', onClick: () => closeTab(tab.id) },
+                    { label: 'Close tab', icon: X, onClick: () => closeTab(tab.id) },
                     {
                       label: 'Close other tabs',
+                      icon: ListX,
                       disabled: tabs.length < 2,
                       onClick: () => tabs.filter((t) => t.id !== tab.id).forEach((t) => closeTab(t.id)),
                     },
                     { separator: true },
-                    { label: 'Rename tab…', onClick: () => setEditing({ id: tab.id, keyboard: false }) },
-                    ...(alias ? [{ label: 'Reset name', onClick: () => renamed(tab.id, '') }] : []),
+                    // F2 renames the tab that has the focus.
+                    { label: 'Rename tab…', icon: Pencil, hint: 'F2', onClick: () => setEditing({ id: tab.id, keyboard: false }) },
+                    ...(alias ? [{ label: 'Reset name', icon: RotateCcw, onClick: () => renamed(tab.id, '') }] : []),
                     { separator: true },
-                    { label: 'Move tab left', disabled: index === 0, onClick: () => moveBy(tab.id, -1) },
-                    { label: 'Move tab right', disabled: index === tabs.length - 1, onClick: () => moveBy(tab.id, 1) },
+                    { label: 'Move tab left', icon: ArrowLeft, disabled: index === 0, onClick: () => moveBy(tab.id, -1) },
+                    { label: 'Move tab right', icon: ArrowRight, disabled: index === tabs.length - 1, onClick: () => moveBy(tab.id, 1) },
                     { separator: true },
                     {
                       label: 'Copy path',
+                      icon: Copy,
                       onClick: () =>
                         void navigator.clipboard.writeText(tab.path).then(
                           () => toast({ title: 'Copied the repository path to the clipboard', detail: tab.path }),
