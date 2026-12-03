@@ -159,7 +159,10 @@ export function App() {
 
   const showMenu = useCallback((e: MouseEvent, items: MenuItem[]) => {
     e.preventDefault();
-    if (items.length) setMenu({ x: e.clientX, y: e.clientY, items });
+    if (!items.length) return;
+    // A click made by the keyboard has no place of its own: under its button.
+    const box = e.type === 'click' && e.detail === 0 ? e.currentTarget?.getBoundingClientRect?.() : null;
+    setMenu(box ? { x: box.left, y: box.bottom + 2, items } : { x: e.clientX, y: e.clientY, items });
   }, []);
 
   const openRepo = useCallback(async (path: string) => {

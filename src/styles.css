@@ -290,6 +290,10 @@ h2 {
 .tab-drag {
   flex: 1 0 48px;
   align-self: stretch;
+  /* Kept in view when the tabs overflow and scroll. */
+  position: sticky;
+  right: 0;
+  background: var(--bg);
 }
 
 /* On a Mac the strip is the title bar: room for the window buttons at its

@@ -7,11 +7,11 @@ import type { LucideIcon } from 'lucide-react';
 import type { GraphFilter } from './filter.ts';
 import type { DiffSpec, FileTab, PullRequests, Queued, Snapshot, Workspaces } from './types.ts';
 
-/** `1 file`, `3 files`. */
 /** Shortcuts are said with ⌘ on a Mac, Ctrl elsewhere. */
 export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 export const keys = (mac: string, other: string) => (IS_MAC ? mac : other);
 
+/** `1 file`, `3 files`. */
 export const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 
 /** A remembered value from local storage, or `fallback`. */
@@ -266,7 +266,11 @@ export function Dialog({
           submit();
         }}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') onClose(null);
+          if (e.key === 'Escape') {
+            // Used here: nothing behind the dialog (the drawer) closes on it too.
+            e.preventDefault();
+            onClose(null);
+          }
           // In a multi-line field Enter is a new line; ⌘/Ctrl+Enter submits.
           else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -449,8 +453,13 @@ function MenuPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [anchorKey]);
 
-  const open = (index: number, el: HTMLElement, keyboard: boolean) =>
-    setSub({ index, item: el.getBoundingClientRect(), focus: keyboard });
+  const open = (index: number, el: HTMLElement, keyboard: boolean) => {
+    // Already open (by the pointer): the same panel stays, so the keyboard's
+    // way in focuses its first item here.
+    const shown = keyboard && sub?.index === index ? ref.current?.nextElementSibling : null;
+    if (shown instanceof HTMLElement && shown.classList.contains('submenu')) menuItems(shown)[0]?.focus();
+    else setSub({ index, item: el.getBoundingClientRect(), focus: keyboard });
+  };
   /** Closes the open submenu; focus inside it comes back to this menu. */
   const closeSub = () => {
     if (document.activeElement?.closest('.submenu')) ref.current?.focus({ preventScroll: true });
@@ -472,11 +481,7 @@ function MenuPanel({
       const index = Number(list[at].dataset.index);
       if (items[index]?.items) {
         e.preventDefault();
-        // Already open (by the pointer): the same panel stays, so its first
-        // item is focused here.
-        const shown = sub?.index === index ? menu.nextElementSibling : null;
-        if (shown instanceof HTMLElement && shown.classList.contains('submenu')) menuItems(shown)[0]?.focus();
-        else open(index, list[at], true);
+        open(index, list[at], true);
       }
     } else if (e.key === 'ArrowLeft' && onBack) {
       e.preventDefault();
