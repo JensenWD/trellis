@@ -873,17 +873,14 @@ export function RepoView({
               <FileView key={`${overlay.path}@${overlay.rev}`} path={overlay.path} rev={overlay.rev} tab={overlay.tab} />
             )}
           </div>
-          {narrow ? (
-            // Under a diff it stays mounted, as in a wide window (an open diff
-            // follows its list through the panel), but hidden.
-            drawer &&
-            overlay?.kind !== 'pr' && (
-              <div className="detail-drawer" hidden={!drawerShown}>
-                <Detail />
-              </div>
-            )
-          ) : (
-            overlay?.kind !== 'pr' && <Detail />
+          {/* One element either way, so the panel keeps its state when the
+              window crosses the drawer's width. As a drawer it stays mounted
+              under a diff, as in a wide window (an open diff follows its list
+              through the panel), but hidden. */}
+          {overlay?.kind !== 'pr' && (!narrow || drawer) && (
+            <div className={narrow ? 'detail-drawer' : 'detail-slot'} hidden={narrow && !drawerShown}>
+              <Detail />
+            </div>
           )}
         </div>
       </div>

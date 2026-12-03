@@ -406,6 +406,9 @@ type MenuAnchor = { x: number; y: number } | { item: DOMRect };
 /** The enabled items of a menu, in order, for the arrow keys. */
 const menuItems = (menu: HTMLElement) => [...menu.querySelectorAll<HTMLButtonElement>(':scope > .menu-item:not(:disabled)')];
 
+/** How long an item crossed on the way to a submenu waits before it takes over. */
+const SUBMENU_AIM_MS = 300;
+
 /** One menu (the context menu, or a submenu of it). A submenu is a menu of
  *  its own beside its item, not inside the menu that scrolls. */
 function MenuPanel({
@@ -414,6 +417,7 @@ function MenuPanel({
   focus,
   onClose,
   onBack,
+  onReached,
 }: {
   items: MenuItem[];
   anchor: MenuAnchor;
@@ -422,6 +426,8 @@ function MenuPanel({
   onClose: () => void;
   /** Closes this submenu (left arrow), back to its item. */
   onBack?: () => void;
+  /** The pointer reached this submenu. */
+  onReached?: () => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const start = 'item' in anchor ? { left: anchor.item.right, top: anchor.item.top } : { left: anchor.x, top: anchor.y };
@@ -466,6 +472,35 @@ function MenuPanel({
     setSub(null);
   };
 
+  // On its way to an open submenu the pointer crosses the items between:
+  // while it moves towards the submenu, they wait before taking over.
+  const aim = useRef<{ x: number; y: number; timer: number | null }>({ x: 0, y: 0, timer: null });
+  const settle = () => {
+    if (aim.current.timer !== null) window.clearTimeout(aim.current.timer);
+    aim.current.timer = null;
+  };
+  useEffect(() => settle, []);
+  const towardsSub = (x: number, y: number) => {
+    const menu = ref.current;
+    const shown = menu?.nextElementSibling;
+    if (!menu || !(shown instanceof HTMLElement) || !shown.classList.contains('submenu')) return false;
+    const right = shown.getBoundingClientRect().left >= menu.getBoundingClientRect().left;
+    // Sideways as much as down or up: straight down the menu is not on its way there.
+    const across = right ? x - aim.current.x : aim.current.x - x;
+    return across > Math.abs(y - aim.current.y) / 2;
+  };
+  const enter = (i: number, el: HTMLElement, x: number, y: number) => {
+    const nested = !!items[i].items;
+    const act = () => {
+      aim.current.timer = null;
+      if (nested) open(i, el, false);
+      else closeSub();
+    };
+    settle();
+    if (sub && sub.index !== i && towardsSub(x, y)) aim.current.timer = window.setTimeout(act, SUBMENU_AIM_MS);
+    else if (nested || sub) act();
+  };
+
   const key = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const menu = ref.current;
     if (!menu || e.target instanceof Element && !menu.contains(e.target)) return;
@@ -500,6 +535,11 @@ function MenuPanel({
         tabIndex={-1}
         style={pos}
         onMouseDown={(e) => e.stopPropagation()}
+        onMouseEnter={onReached}
+        onMouseMove={(e) => {
+          aim.current.x = e.clientX;
+          aim.current.y = e.clientY;
+        }}
         onKeyDown={key}
       >
         {items.map((item, i) => {
@@ -517,11 +557,9 @@ function MenuPanel({
               aria-expanded={nested ? opened : undefined}
               className={`menu-item ${item.danger ? 'danger' : ''} ${item.hint || item.detail ? 'rich' : ''} ${nested ? 'nested' : ''} ${opened ? 'open' : ''}`}
               disabled={item.disabled || (nested && !item.items!.some((s) => !s.separator && !s.disabled))}
-              onMouseEnter={(e) => {
-                if (nested) open(i, e.currentTarget, false);
-                else if (sub) closeSub();
-              }}
+              onMouseEnter={(e) => enter(i, e.currentTarget, e.clientX, e.clientY)}
               onClick={(e) => {
+                settle();
                 if (nested) {
                   open(i, e.currentTarget, e.detail === 0);
                   return;
@@ -559,6 +597,7 @@ function MenuPanel({
           anchor={{ item: sub.item }}
           focus={sub.focus}
           onClose={onClose}
+          onReached={settle}
           onBack={() => {
             const index = sub.index;
             setSub(null);

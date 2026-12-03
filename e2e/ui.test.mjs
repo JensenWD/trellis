@@ -227,7 +227,7 @@ export default async function ({ page, port, work, check, ghState }) {
   check((await pr.locator('details.md-details summary').textContent()) === 'Screenshot', 'details in a description fold');
   check(!(await page.evaluate(() => window.__prXss)), 'and never run');
   // The pull request takes the detail panel's room.
-  check((await page.locator(`.app:not([hidden]) .main.wide`).count()) === 1 && (await page.locator('.app:not([hidden]) .main > .detail').count()) === 0, 'no detail panel while a pull request is shown');
+  check((await page.locator(`.app:not([hidden]) .main.wide`).count()) === 1 && (await page.locator('.app:not([hidden]) .main > .detail-slot > .detail').count()) === 0, 'no detail panel while a pull request is shown');
   // Its conversation: comments, reviews and threads on the diff, oldest first.
   await page.waitForSelector('.pr-conversation h3:has-text("6 comments")');
   const kinds = await page.locator('.pr-conversation > .pr-comment, .pr-conversation > .pr-thread').evaluateAll((els) => els.map((e) => e.className.split(' ')[0]));
@@ -276,7 +276,7 @@ export default async function ({ page, port, work, check, ghState }) {
   check((await edges.textContent()).includes('&constructor;'), 'a reference named like a JavaScript built-in is text');
   check((await edges.locator('strong').textContent()) === 'use </b> to close' && (await edges.locator('strong code').textContent()) === '</b>', 'a closing tag in code closes nothing');
   await page.click('button[aria-label="Close pull request"]');
-  check((await page.locator('.app:not([hidden]) .main > .detail').count()) === 1, 'the detail panel comes back');
+  check((await page.locator('.app:not([hidden]) .main > .detail-slot > .detail').count()) === 1, 'the detail panel comes back');
 
   // ---- panes, resized by dragging ---------------------------------------------------------
   const width = (sel) => page.locator(sel).first().evaluate((el) => Math.round(el.getBoundingClientRect().width));
@@ -291,11 +291,11 @@ export default async function ({ page, port, work, check, ghState }) {
     await page.mouse.up();
   };
   const app = '.app:not([hidden])';
-  check((await width(`${app} .sidebar`)) === 264 && (await width(`${app} .main > :last-child`)) === 384, 'default widths');
+  check((await width(`${app} .sidebar`)) === 264 && (await width(`${app} .main > .detail-slot > .detail`)) === 384, 'default widths');
   await drag(`${app} .pane-split[data-pane="side"]`, 100);
   check((await width(`${app} .sidebar`)) === 364, 'the sidebar follows the drag', await width(`${app} .sidebar`));
   await drag(`${app} .pane-split[data-pane="detail"]`, -120);
-  check((await width(`${app} .main > :last-child`)) === 504, 'so does the detail panel', await width(`${app} .main > :last-child`));
+  check((await width(`${app} .main > .detail-slot > .detail`)) === 504, 'so does the detail panel', await width(`${app} .main > .detail-slot > .detail`));
   await drag(`${app} .pane-split[data-pane="side"]`, 5000);
   const graph = await width(`${app} .center`);
   check(graph >= 360, 'the graph always keeps its room', graph);
@@ -306,7 +306,7 @@ export default async function ({ page, port, work, check, ghState }) {
   check((await width(`${app} .sidebar`)) === 280, 'arrow keys move it too');
   await page.reload();
   await page.waitForSelector('.row');
-  check((await width(`${app} .sidebar`)) === 280 && (await width(`${app} .main > :last-child`)) === 504, 'sizes are remembered');
+  check((await width(`${app} .sidebar`)) === 280 && (await width(`${app} .main > .detail-slot > .detail`)) === 504, 'sizes are remembered');
   // A narrower window shrinks the side panels before the graph.
   await page.setViewportSize({ width: 1000, height: 950 });
   check((await width(`${app} .center`)) >= 360, 'a narrow window leaves the graph its room', await width(`${app} .center`));

@@ -14,7 +14,7 @@ export default async function ({ page, port, work, check }) {
   const pick = (subject) => row(subject).locator('.cell.subject').click({ position: { x: 8, y: 10 } });
 
   // 1100px: three columns still, the refs folded into the message.
-  check((await page.locator('.main.narrow').count()) === 0 && (await page.locator('.main > .detail').count()) === 1, 'the detail panel is a column');
+  check((await page.locator('.main.narrow').count()) === 0 && (await page.locator('.main > .detail-slot > .detail').count()) === 1, 'the detail panel is a column');
   check((await width(page.locator('.app:not([hidden]) .center'))) >= 519, 'the graph keeps 520px', await width(page.locator('.center')));
   check((await page.locator('.row .cell.refs').count()) === 0, 'no Branch / Tag column');
   const badges = row('Validate login input').locator('.cell.subject .inline-refs');

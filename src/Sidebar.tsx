@@ -98,6 +98,7 @@ const INDENT = 14;
 
 function Section({
   id,
+  was,
   title,
   count,
   onAdd,
@@ -107,6 +108,8 @@ function Section({
 }: {
   /** Key for remembering whether it is open. */
   id: string;
+  /** A section now part of this one: open if that one was left open. */
+  was?: string;
   title: string;
   count: number;
   onAdd?: () => void;
@@ -118,7 +121,7 @@ function Section({
   const state = useOpen();
   const key = `section:${id}`;
   // Sections start collapsed; a filter opens the ones with matches.
-  const open = (state.forced && count > 0) || state.isOpen(key, false);
+  const open = (state.forced && count > 0) || state.isOpen(key, was ? state.isOpen(`section:${was}`, false) : false);
   return (
     <section className="side-section">
       <header>
@@ -461,6 +464,7 @@ export function Sidebar() {
           {/* Kept for later rather than worked on: one quiet section. */}
           <Section
             id="tags"
+            was="stashes"
             title="Tags and stashes"
             count={tags.length + stashes.length}
             onAdd={() => void stashChanges(ctx)}
@@ -471,9 +475,10 @@ export function Sidebar() {
             {stashes.map((s) => (
               <button
                 key={s.sha}
-                className={`side-item ${selectionClass(ctx, s.sha, s.name)}`}
+                // By its commit: its name (stash@{1}) shifts when another is dropped.
+                className={`side-item ${selectionClass(ctx, s.sha, s.sha)}`}
                 data-tip={`${s.name}: ${s.message}`}
-                onClick={() => ctx.select(s.sha, true, s.name)}
+                onClick={() => ctx.select(s.sha, true, s.sha)}
                 onContextMenu={(e) => ctx.menu(e, stashMenu(ctx, s))}
               >
                 <Archive size={13} />

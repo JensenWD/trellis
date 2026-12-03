@@ -306,6 +306,11 @@ h2 {
   padding-left: 78px;
 }
 
+/* Full screen has no window buttons. */
+.titlebar-overlay.fullscreen .tabs {
+  padding-left: 8px;
+}
+
 .titlebar-drag {
   display: none;
 }
@@ -475,6 +480,11 @@ h2 {
   width: min(var(--pane-detail, 384px), calc(100% - var(--pane-side, 264px) - 120px));
   border-left: 1px solid var(--border);
   box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35);
+}
+
+/* A wide window: the panel is a column of the grid itself. */
+.detail-slot {
+  display: contents;
 }
 
 .detail-drawer[hidden] {
