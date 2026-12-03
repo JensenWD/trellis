@@ -452,6 +452,100 @@ h2 {
   color: var(--text);
 }
 
+/* ---- tab groups ---- */
+
+/* A group's header and, open, its tabs: kept together in the strip, each
+   sized as any tab is (the gap is read by a closing tab's motion). */
+.tab-group {
+  display: contents;
+  column-gap: 2px;
+}
+
+/* A pill naming the group: click to collapse or open it. */
+.group-head {
+  position: relative;
+  align-self: center;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  max-width: 200px;
+  height: 24px;
+  margin: 0 2px 0 4px;
+  padding: 0 9px 0 6px;
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
+  font-size: var(--fs-2);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.group-head:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.group-chevron {
+  flex: none;
+  color: var(--accent);
+  transform: rotate(90deg);
+}
+
+.group-head.collapsed .group-chevron {
+  transform: none;
+}
+
+.group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Collapsed with the tab in front inside: the header stands for it. */
+.group-head.holds-active.collapsed {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.group-head.holds-active.collapsed .group-chevron {
+  color: var(--accent-ink);
+}
+
+.group-head .tab-rename {
+  margin-left: 0;
+  height: 20px;
+  min-width: 90px;
+  font-weight: 400;
+}
+
+/* An open group's tabs carry its colour along their top edge. */
+.tab.grouped {
+  box-shadow: inset 0 2px 0 color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+/* A tab dropped at a group's edge lands outside it: the bar marks that,
+   before the header or after a collapsed one. */
+.group-head.drop-before::before,
+.group-head.drop-after::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.group-head.drop-before::before {
+  left: -6px;
+}
+
+.group-head.drop-after::after {
+  right: -6px;
+}
+
 .main {
   flex: 1;
   display: grid;
@@ -4259,9 +4353,14 @@ button.blame-tag:hover {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .group-chevron {
+    transition: transform var(--dur-2) var(--ease);
+  }
+
   .btn,
   .icon-btn,
   .tab,
+  .group-head,
   .tool-btn,
   .tool-more,
   .repo-btn,
