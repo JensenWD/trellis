@@ -57,7 +57,7 @@ export default async function ({ page, port, work, check }) {
   let list = await moves();
   check(has(list, 'travel'), 'a staged file travels to the other list as a copy', list);
   check(
-    list.some((m) => m.id === 'flip' && m.on === 'staged:a.txt' && m.frames.includes('hidden')),
+    list.some((m) => m.id === 'wait' && m.on === 'staged:a.txt' && m.frames.includes('hidden')),
     'the row itself waits unseen for its copy',
     list,
   );
@@ -80,6 +80,24 @@ export default async function ({ page, port, work, check }) {
   await page.keyboard.press('Escape');
   await settled();
   check((await moves()).length === 0, 'selecting a file moves nothing', await moves());
+
+  // A tab in the background keeps its layout, but nothing there moves: a
+  // copy would fly across the tab in front.
+  await clear();
+  await page.locator('.file-row[data-path="a.txt"]').hover();
+  await page.locator('.app:not([hidden])').evaluate((el) => {
+    el.setAttribute('data-test-app', '');
+    el.querySelector('button[aria-label="Unstage a.txt"]').click();
+    el.hidden = true;
+  });
+  await page.waitForSelector('.file-row[data-flip="unstaged:a.txt"]', { state: 'attached' });
+  await page.waitForTimeout(100);
+  check((await moves()).length === 0, 'nothing moves in a tab that is not shown', await moves());
+  await page.locator('[data-test-app]').evaluate((el) => (el.hidden = false));
+  await stage('a.txt');
+  await idle(page);
+  await settled();
+  await clear();
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await stage('a.txt', 'Unstage');
@@ -190,8 +208,8 @@ export default async function ({ page, port, work, check }) {
     'with reduced motion there is no tint',
   );
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  // Once played it is taken away, so a tab coming back into view (its page
-  // was display: none) cannot play it again.
+  // Once played it is taken away, and a tab coming back into view starts
+  // nothing.
   await page.waitForSelector('.ws-call', { state: 'detached' });
   check((await page.locator('.ws-call, .ws-ring').count()) === 0, 'the call is taken away once played');
   await clear();

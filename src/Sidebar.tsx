@@ -788,8 +788,7 @@ function AgentItem({ wt, bucket }: { wt: Worktree; bucket: AttentionBucket }) {
     if (was.current !== bucket && bucket === 'needs-you') setCalled((n) => n + 1);
     was.current = bucket;
   }, [bucket]);
-  // Taken away once played: left in, it would play again whenever its tab
-  // comes back into view.
+  // Taken away once played.
   useEffect(() => {
     if (!called) return;
     const timer = window.setTimeout(() => setCalled(0), CALL_MS);

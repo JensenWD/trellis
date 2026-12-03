@@ -31,6 +31,10 @@ export function stop(el: Element, id: string) {
   for (const a of el.getAnimations()) if (a.id === id) a.cancel();
 }
 
+/** Laid out and in the tab being shown: a tab in the background keeps its
+ *  layout (visibility: hidden under `.app[hidden]`), so it still has a box. */
+export const onScreen = (el: Element) => el.getClientRects().length > 0 && !el.closest('[hidden]');
+
 /** Runs `take` just before React changes the page and hands what it
  *  returned to `apply` just after: the one place in React where the old
  *  layout can still be measured. Rendered beside what it measures; draws
@@ -74,9 +78,9 @@ function seenIn(rect: DOMRect, box: Element | null): boolean {
 }
 
 /** Where each marked row (`data-flip`) under `scope` is now. Nothing for a
- *  scope that is not on screen (a tab in the background) or too long. */
+ *  scope in a tab that is not shown, or too long. */
 export function places(scope: Element | null): Places | null {
-  if (!scope || motionOff() || scope.getClientRects().length === 0) return null;
+  if (!scope || motionOff() || !onScreen(scope)) return null;
   const rows = marked(scope);
   if (rows.length === 0 || rows.length > MAX_ROWS) return null;
   const map: Places = new Map();
@@ -92,10 +96,13 @@ export function places(scope: Element | null): Places | null {
  *  source is gone, travels from there: across list boundaries, so as a
  *  copy above the page while the row itself waits. */
 export function settle(scope: Element | null, before: Places | null) {
-  if (!scope || !before || motionOff()) return;
+  if (!scope || !before || motionOff() || !onScreen(scope)) return;
   const rows = marked(scope);
   if (rows.length > MAX_ROWS) return;
-  for (const el of rows) stop(el, 'flip');
+  for (const el of rows) {
+    stop(el, 'flip');
+    lower(el);
+  }
   const now = new Set(rows.map((el) => el.dataset.flip!));
   const travellers: { el: HTMLElement; from: DOMRect; to: DOMRect }[] = [];
   const up: { el: HTMLElement; moving: Animation }[] = [];
@@ -130,8 +137,22 @@ function raise(el: HTMLElement, moving: Animation) {
     if (colour && colour !== 'transparent' && !/,\s*0\)$/.test(colour)) behind = colour;
   }
   const { position, zIndex, backgroundColor } = el.style;
+  raised.set(el, { moving, restore: { position, zIndex, backgroundColor } });
   Object.assign(el.style, { position: 'relative', zIndex: '1', backgroundColor: behind });
-  moving.onfinish = moving.oncancel = () => Object.assign(el.style, { position, zIndex, backgroundColor });
+  // A cancelled animation says so later, perhaps after the row was raised
+  // again: only the animation that raised it puts it back.
+  moving.onfinish = moving.oncancel = () => {
+    if (raised.get(el)?.moving === moving) lower(el);
+  };
+}
+
+const raised = new WeakMap<HTMLElement, { moving: Animation; restore: Partial<CSSStyleDeclaration> }>();
+
+function lower(el: HTMLElement) {
+  const was = raised.get(el);
+  if (!was) return;
+  Object.assign(el.style, was.restore);
+  raised.delete(el);
 }
 
 function travel(el: HTMLElement, from: DOMRect, to: DOMRect) {
@@ -157,7 +178,8 @@ function travel(el: HTMLElement, from: DOMRect, to: DOMRect) {
     return;
   }
   // The row holds its place, unseen, until its copy lands on it.
-  const waiting = play(el, 'flip', [{ visibility: 'hidden' }, { visibility: 'hidden' }]);
+  // Under its own name: a later change to the lists must not show it early.
+  const waiting = play(el, 'wait', [{ visibility: 'hidden' }, { visibility: 'hidden' }]);
   const done = () => {
     copy.remove();
     waiting?.cancel();

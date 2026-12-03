@@ -12,7 +12,7 @@ import { branchMenu, checkoutRef, commitMenu, remoteBranch, syncedBranchMenu } f
 import { Avatar, addGithubAvatars, avatarsEnabled, setAvatarsEnabled } from './Avatar.tsx';
 import { core } from './api.ts';
 import { NO_FILTER, isEmpty, isHidden, same as sameFilter } from './filter.ts';
-import { Before, SPRING, motionOff, play, stop } from './motion.tsx';
+import { Before, SPRING, motionOff, onScreen, play, stop } from './motion.tsx';
 import type { RefInfo, Row, Snapshot } from './types.ts';
 import { formatDate, formatShortDate, keys, laneColor, shortSha, useApp, useMinute } from './ui.tsx';
 
@@ -430,12 +430,12 @@ const CURRENT_BADGE = '.row > .cell.refs > .ref-badge.current, .inline-refs > .r
 const HEAD_RING = '.node-head';
 
 function graphBefore(content: HTMLElement | null, snap: Snapshot): GraphBefore | null {
-  if (!content || motionOff() || content.getClientRects().length === 0) return null;
+  if (!content || motionOff() || !onScreen(content)) return null;
   return { snap, badge: boxIn(content, CURRENT_BADGE)?.box ?? null, ring: boxIn(content, HEAD_RING)?.box ?? null };
 }
 
 function graphAfter(content: HTMLElement | null, before: GraphBefore, snap: Snapshot) {
-  if (!content || motionOff()) return;
+  if (!content || motionOff() || !onScreen(content)) return;
   const old = before.snap;
   // Only what git did: not the first full load, a filter, or another page.
   if (old.partial || snap.partial || old.repo.root !== snap.repo.root || !sameFilter(old.filter, snap.filter)) return;
