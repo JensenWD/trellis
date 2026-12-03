@@ -10,12 +10,18 @@ export default async function ({ page, port, work, check }) {
   await open(page, port, work);
   await expandSidebar(page);
 
-  const remoteSection = page.locator('.side-section:has(button.side-toggle span:text-is("Remote"))');
+  const remoteSection = page.locator('.side-section:has(button.side-toggle span:text-is("Remotes"))');
   const group = (name) => remoteSection.locator(`[data-remote="${name}"]`);
   const remoteItem = (remote, label) => remoteSection.locator(`[data-ref="refs/remotes/${remote}/${label}"]`);
   const menu = async (locator, item) => {
     await locator.click({ button: 'right' });
     await page.click(`.menu-item:text-is("${item}")`);
+  };
+  // An item in one of the menu's submenus (`group`).
+  const subMenu = async (locator, group, item) => {
+    await locator.click({ button: 'right' });
+    await page.hover(`.menu-item:text-is("${group}")`);
+    await page.click(`.submenu .menu-item:text-is("${item}")`);
   };
   const dialog = async (fill = {}, confirm) => {
     await page.waitForSelector('.dialog');
@@ -75,10 +81,10 @@ export default async function ({ page, port, work, check }) {
 
   // Upstream of a local branch.
   const local = page.locator('.sidebar [data-ref="refs/heads/feature/search"]');
-  await menu(local, 'Set upstream…');
+  await subMenu(local, 'Upstream', 'Set upstream…');
   await dialog({ 'Upstream branch': 'refs/remotes/origin/main' });
   check(git(work, 'rev-parse', '--abbrev-ref', 'feature/search@{upstream}').trim() === 'origin/main', 'upstream set');
-  await menu(local, 'Unset upstream');
+  await subMenu(local, 'Upstream', 'Unset upstream');
   await idle(page);
   let unset = false;
   try {

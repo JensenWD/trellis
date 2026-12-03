@@ -7,7 +7,7 @@ import { RepoView } from './RepoView.tsx';
 import type { Shell } from './RepoView.tsx';
 import type { Queued, RepoInfo } from './types.ts';
 import { AttentionBadge, arrivalMessage, attentionWords } from './workspaces.ts';
-import { ContextMenu, Dialog, Toasts, Tooltips, baseName, readJson, writeJson } from './ui.tsx';
+import { ContextMenu, Dialog, IS_MAC, Toasts, Tooltips, baseName, keys, readJson, writeJson } from './ui.tsx';
 import type { Answers, AskConfig, MenuItem, Toast, ToastMessage } from './ui.tsx';
 
 const RECENT_KEY = 'trellis.recent';
@@ -23,8 +23,7 @@ const NO_QUEUE: Queued[] = [];
 const RECENT_WATCHED = 8;
 /** And how often: slower than the queue, as nothing is announced from it. */
 const RECENT_EVERY = 30_000;
-const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
-const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl+';
+const OPEN_KEYS = keys('⌘O', 'Ctrl+O');
 
 /** A reading of the attention queue. The core decides what arrived and how
  *  many count on the badge, for the app shell and this page alike. */
@@ -160,7 +159,10 @@ export function App() {
 
   const showMenu = useCallback((e: MouseEvent, items: MenuItem[]) => {
     e.preventDefault();
-    if (items.length) setMenu({ x: e.clientX, y: e.clientY, items });
+    if (!items.length) return;
+    // A click made by the keyboard has no place of its own: under its button.
+    const box = e.type === 'click' && e.detail === 0 ? e.currentTarget?.getBoundingClientRect?.() : null;
+    setMenu(box ? { x: box.left, y: box.bottom + 2, items } : { x: e.clientX, y: e.clientY, items });
   }, []);
 
   const openRepo = useCallback(async (path: string) => {
@@ -651,8 +653,11 @@ export function App() {
           >
             <Plus size={16} />
           </button>
+          {/* The rest of the strip moves the window (it is the title bar). */}
+          <div className="tab-drag" data-tauri-drag-region />
         </div>
       )}
+      {tabs.length === 0 && <div className="titlebar-drag" data-tauri-drag-region />}
       <div className="views">
         {/* In the order the tabs were opened, not the tab order: reordering tabs
             must not move these (large) views around in the document. */}
@@ -678,7 +683,7 @@ export function App() {
                 <h1>Trellis</h1>
                 <p>See your history, and what your agents are waiting on.</p>
                 <button className="btn primary" onClick={() => void chooseRepo()}>
-                  <FolderOpen size={15} /> Open repository… <kbd>{MOD_KEY}O</kbd>
+                  <FolderOpen size={15} /> Open repository… <kbd>{OPEN_KEYS}</kbd>
                 </button>
                 {inTauri && <p className="welcome-drop">Or drop a folder anywhere in this window.</p>}
               </div>

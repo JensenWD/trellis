@@ -1,4 +1,29 @@
 // User-facing actions: prompts and confirmations in front of core operations.
+import {
+  Archive,
+  ArchiveRestore,
+  Cherry,
+  Cloud,
+  Copy,
+  Crosshair,
+  Eye,
+  EyeOff,
+  GitBranchPlus,
+  GitCompareArrows,
+  GitMerge,
+  GitPullRequest,
+  Hash,
+  Link,
+  LogIn,
+  MessageSquareText,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Tag,
+  Trash2,
+  Undo2,
+} from 'lucide-react';
 import { pickDirectory, core } from './api.ts';
 import { isHidden, isSoloed, toggleHidden, toggleSolo } from './filter.ts';
 import { createPullRequest, prForRef } from './pulls.ts';
@@ -455,17 +480,18 @@ export async function setUpstream(ctx: Ctx, ref: RefInfo) {
 
 export function remoteMenu(ctx: Ctx, remote: string): MenuItem[] {
   return [
-    { label: `Fetch ${remote}`, onClick: () => ctx.op('fetchRemote', { remote }) },
+    { label: `Fetch ${remote}`, icon: RefreshCw, onClick: () => ctx.op('fetchRemote', { remote }) },
     sep,
-    { label: 'Edit URL…', onClick: () => editRemoteUrl(ctx, remote) },
-    { label: 'Rename…', onClick: () => renameRemote(ctx, remote) },
-    { label: 'Remove…', danger: true, onClick: () => removeRemote(ctx, remote) },
+    { label: 'Edit URL…', icon: Link, onClick: () => editRemoteUrl(ctx, remote) },
+    { label: 'Rename…', icon: Pencil, onClick: () => renameRemote(ctx, remote) },
+    { label: 'Remove…', icon: Trash2, danger: true, onClick: () => removeRemote(ctx, remote) },
     sep,
     {
       label: isHidden(ctx.filter, `refs/remotes/${remote}/`) ? `Show ${remote} in graph` : `Hide ${remote} in graph`,
+      icon: isHidden(ctx.filter, `refs/remotes/${remote}/`) ? Eye : EyeOff,
       onClick: () => ctx.setFilter(toggleHidden(ctx.filter, `refs/remotes/${remote}/`)),
     },
-    { label: 'Copy name', onClick: () => ctx.copy(remote, 'Name') },
+    { label: 'Copy name', icon: Copy, onClick: () => ctx.copy(remote, 'Name') },
   ];
 }
 
@@ -478,35 +504,39 @@ export function reveal(ctx: Ctx, path: string) {
 export function branchMenu(ctx: Ctx, ref: RefInfo): MenuItem[] {
   const current = ctx.snap.branch;
   const items: MenuItem[] = [
-    { label: `Checkout ${ref.short}`, disabled: ref.current, onClick: () => checkoutRef(ctx, ref) },
+    { label: `Check out ${ref.short}`, icon: LogIn, disabled: ref.current, onClick: () => checkoutRef(ctx, ref) },
   ];
   if (!ref.current && current) {
     items.push(
       // Full ref names, so a tag with the branch's name can never be taken instead.
-      { label: `Merge ${ref.short} into ${current}`, onClick: () => ctx.op('merge', { ref: ref.name }) },
-      { label: `Rebase ${current} onto ${ref.short}`, onClick: () => ctx.op('rebase', { onto: ref.name }) },
+      { label: `Merge ${ref.short} into ${current}`, icon: GitMerge, onClick: () => ctx.op('merge', { ref: ref.name }) },
+      { label: `Rebase ${current} onto ${ref.short}`, icon: GitCompareArrows, onClick: () => ctx.op('rebase', { onto: ref.name }) },
     );
   }
-  items.push(sep, { label: 'Create branch here…', onClick: () => createBranch(ctx, ref.sha) });
+  items.push(sep, { label: 'Create branch here…', icon: GitBranchPlus, onClick: () => createBranch(ctx, ref.sha) });
   if (ref.kind === 'head') {
     items.push(
-      { label: 'Rename…', onClick: () => renameBranch(ctx, ref) },
-      { label: 'Delete…', danger: true, disabled: ref.current, onClick: () => deleteBranch(ctx, ref) },
-      sep,
-      { label: ref.upstream ? `Change upstream (${ref.upstream})…` : 'Set upstream…', onClick: () => setUpstream(ctx, ref) },
+      { label: 'Rename…', icon: Pencil, onClick: () => renameBranch(ctx, ref) },
+      {
+        label: 'Upstream',
+        icon: Cloud,
+        items: [
+          { label: ref.upstream ? `Change upstream (${ref.upstream})…` : 'Set upstream…', onClick: () => setUpstream(ctx, ref) },
+          { label: 'Unset upstream', disabled: !ref.upstream, onClick: () => ctx.op('unsetUpstream', { branch: ref.short }) },
+        ],
+      },
+      { label: 'Delete…', icon: Trash2, danger: true, disabled: ref.current, onClick: () => deleteBranch(ctx, ref) },
     );
-    if (ref.upstream) {
-      items.push({ label: 'Unset upstream', onClick: () => ctx.op('unsetUpstream', { branch: ref.short }) });
-    }
   }
   items.push(...remoteBranchItems(ctx, ref));
   if (ref.kind === 'tag') {
     const one = ctx.snap.remotes.length === 1 ? ctx.snap.remotes[0] : null;
     items.push(
-      { label: one ? `Push tag to ${one}` : 'Push tag…', disabled: !ctx.snap.remotes.length, onClick: () => pushTag(ctx, ref) },
-      { label: 'Delete tag', danger: true, onClick: () => ctx.op('deleteTag', { name: ref.short }) },
+      { label: one ? `Push tag to ${one}` : 'Push tag…', icon: Tag, disabled: !ctx.snap.remotes.length, onClick: () => pushTag(ctx, ref) },
+      { label: 'Delete tag', icon: Trash2, danger: true, onClick: () => ctx.op('deleteTag', { name: ref.short }) },
       {
         label: one ? `Delete tag from ${one}…` : 'Delete tag from a remote…',
+        icon: Trash2,
         danger: true,
         disabled: !ctx.snap.remotes.length,
         onClick: () => deleteRemoteTag(ctx, ref),
@@ -518,11 +548,11 @@ export function branchMenu(ctx: Ctx, ref: RefInfo): MenuItem[] {
     items.push(
       sep,
       pr
-        ? { label: `Show pull request #${pr.number}`, onClick: () => ctx.openPr(pr.number) }
-        : { label: 'Create pull request…', onClick: () => createPullRequest(ctx, ref) },
+        ? { label: `Show pull request #${pr.number}`, icon: GitPullRequest, onClick: () => ctx.openPr(pr.number) }
+        : { label: 'Create pull request…', icon: GitPullRequest, onClick: () => createPullRequest(ctx, ref) },
     );
   }
-  items.push(sep, ...graphFilterItems(ctx, ref), sep, { label: 'Copy name', onClick: () => ctx.copy(ref.short, 'Name') });
+  items.push(sep, ...graphFilterItems(ctx, ref), sep, { label: 'Copy name', icon: Copy, onClick: () => ctx.copy(ref.short, 'Name') });
   return items;
 }
 
@@ -534,10 +564,10 @@ export function syncedBranchMenu(ctx: Ctx, local: RefInfo, synced: RefInfo[]): M
   for (const r of synced) {
     items.push(
       sep,
-      { label: r.short, disabled: true },
+      { label: r.short, icon: Cloud, disabled: true },
       ...remoteBranchItems(ctx, r),
       ...graphFilterItems(ctx, r, true),
-      { label: `Copy name ${r.short}`, onClick: () => ctx.copy(r.short, 'Branch name') },
+      { label: `Copy name ${r.short}`, icon: Copy, onClick: () => ctx.copy(r.short, 'Branch name') },
     );
   }
   return items;
@@ -552,10 +582,11 @@ function remoteBranchItems(ctx: Ctx, ref: RefInfo): MenuItem[] {
   if (branch && branch.upstream !== ref.short) {
     items.push({
       label: `Set as upstream of ${branch.short}`,
+      icon: Cloud,
       onClick: () => ctx.op('setUpstream', { branch: branch.short, upstream: ref.name }),
     });
   }
-  items.push({ label: `Delete ${target.branch} from ${target.remote}…`, danger: true, onClick: () => deleteRemoteBranch(ctx, ref) });
+  items.push({ label: `Delete ${target.branch} from ${target.remote}…`, icon: Trash2, danger: true, onClick: () => deleteRemoteBranch(ctx, ref) });
   return items;
 }
 
@@ -568,10 +599,15 @@ export function graphFilterItems(ctx: Ctx, ref: RefInfo, named = false): MenuIte
   const it = named ? ` ${ref.short}` : '';
   return [
     ref.current
-      ? { label: 'Hide in graph (checked out: always shown)', disabled: true }
-      : { label: hidden ? `Show${it} in graph` : `Hide${it} in graph`, onClick: () => ctx.setFilter(toggleHidden(filter, ref.name)) },
+      ? { label: 'Hide in graph (checked out: always shown)', icon: EyeOff, disabled: true }
+      : {
+          label: hidden ? `Show${it} in graph` : `Hide${it} in graph`,
+          icon: hidden ? Eye : EyeOff,
+          onClick: () => ctx.setFilter(toggleHidden(filter, ref.name)),
+        },
     {
       label: soloed ? `Stop soloing${it}` : filter.solo.length ? `Add${it} to solo` : `Solo${it} (show only this)`,
+      icon: Crosshair,
       onClick: () => ctx.setFilter(toggleSolo(filter, ref.name)),
     },
   ];
@@ -579,20 +615,20 @@ export function graphFilterItems(ctx: Ctx, ref: RefInfo, named = false): MenuIte
 
 export function stashMenu(ctx: Ctx, stash: Stash): MenuItem[] {
   return [
-    { label: 'Apply stash', onClick: () => ctx.op('stashApply', { sha: stash.sha }) },
-    { label: 'Pop stash', onClick: () => ctx.op('stashPop', { sha: stash.sha }) },
+    { label: 'Apply stash', icon: ArchiveRestore, onClick: () => ctx.op('stashApply', { sha: stash.sha }) },
+    { label: 'Pop stash', icon: Archive, onClick: () => ctx.op('stashPop', { sha: stash.sha }) },
     sep,
-    { label: 'Drop stash…', danger: true, onClick: () => dropStash(ctx, stash) },
+    { label: 'Drop stash…', icon: Trash2, danger: true, onClick: () => dropStash(ctx, stash) },
   ];
 }
 
 export function commitMenu(ctx: Ctx, row: Row): MenuItem[] {
   if (row.kind === 'wip') {
     return [
-      { label: 'Stage all changes', onClick: () => ctx.op('stage') },
-      { label: 'Stash changes…', onClick: () => stashChanges(ctx) },
+      { label: 'Stage all changes', icon: Plus, onClick: () => ctx.op('stage') },
+      { label: 'Stash changes…', icon: Archive, onClick: () => stashChanges(ctx) },
       sep,
-      { label: 'Discard all changes…', danger: true, onClick: () => discardAll(ctx) },
+      { label: 'Discard all changes…', icon: Trash2, danger: true, onClick: () => discardAll(ctx) },
     ];
   }
   if (row.kind === 'stash') {
@@ -602,20 +638,34 @@ export function commitMenu(ctx: Ctx, row: Row): MenuItem[] {
   const sha = row.id;
   const branch = ctx.snap.branch ?? 'HEAD';
   const isHead = sha === ctx.snap.head;
+  const repo = ctx.prs?.repo;
   return [
-    { label: 'Checkout this commit', disabled: isHead, onClick: () => ctx.op('checkoutCommit', { sha }) },
-    { label: 'Create branch here…', onClick: () => createBranch(ctx, sha) },
-    { label: 'Create tag here…', onClick: () => createTag(ctx, sha) },
+    { label: 'Check out this commit', icon: LogIn, disabled: isHead, onClick: () => ctx.op('checkoutCommit', { sha }) },
+    { label: 'Create branch here…', icon: GitBranchPlus, onClick: () => createBranch(ctx, sha) },
+    { label: 'Create tag here…', icon: Tag, onClick: () => createTag(ctx, sha) },
     sep,
-    { label: 'Cherry-pick commit', disabled: isHead, onClick: () => ctx.op('cherryPick', { sha }) },
-    { label: 'Revert commit', onClick: () => ctx.op('revert', { sha }) },
+    { label: 'Cherry-pick commit', icon: Cherry, disabled: isHead, onClick: () => ctx.op('cherryPick', { sha }) },
+    { label: 'Revert commit', icon: Undo2, onClick: () => ctx.op('revert', { sha }) },
+    {
+      label: `Reset ${branch} to here`,
+      icon: RotateCcw,
+      items: [
+        { label: 'Soft', detail: 'Keep the changes, staged', disabled: isHead, onClick: () => resetTo(ctx, sha, 'soft') },
+        { label: 'Mixed', detail: 'Keep the changes, unstaged', disabled: isHead, onClick: () => resetTo(ctx, sha, 'mixed') },
+        { label: 'Hard…', detail: 'Discard the changes', danger: true, onClick: () => resetTo(ctx, sha, 'hard') },
+      ],
+    },
     sep,
-    { label: `Reset ${branch} to here (soft: keep changes staged)`, disabled: isHead, onClick: () => resetTo(ctx, sha, 'soft') },
-    { label: `Reset ${branch} to here (mixed: keep changes unstaged)`, disabled: isHead, onClick: () => resetTo(ctx, sha, 'mixed') },
-    { label: `Reset ${branch} to here (hard: discard changes)…`, danger: true, onClick: () => resetTo(ctx, sha, 'hard') },
-    sep,
-    { label: 'Copy commit hash', onClick: () => ctx.copy(sha, 'Commit hash') },
-    { label: 'Copy commit message', onClick: () => ctx.copy(row.subject, 'Message') },
+    {
+      label: 'Copy',
+      icon: Copy,
+      items: [
+        { label: 'Commit hash', icon: Hash, onClick: () => ctx.copy(sha, 'Commit hash') },
+        { label: 'Commit message', icon: MessageSquareText, onClick: () => ctx.copy(row.subject, 'Message') },
+        // Only where the commit has a page: a GitHub repository.
+        ...(repo ? [{ label: 'Link on GitHub', icon: Link, onClick: () => ctx.copy(`https://github.com/${repo}/commit/${sha}`, 'Link') }] : []),
+      ],
+    },
   ];
 }
 

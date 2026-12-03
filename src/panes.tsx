@@ -28,7 +28,7 @@ export type PaneId = keyof typeof PANES;
 
 const KEY = 'trellis.panes';
 /** The graph always keeps at least this much width. */
-const MIN_CENTER = 360;
+const MIN_CENTER = 520;
 
 function saved(): Partial<Record<PaneId, number>> {
   const raw = readJson<unknown>(KEY, {});
@@ -78,7 +78,7 @@ export function applySavedPanes() {
 /** The width of the sidebar or the detail panel of the window `el` is in
  *  (0 when it isn't shown). */
 export function paneWidth(el: HTMLElement, pane: 'side' | 'detail'): number {
-  const found = el.closest('.main')?.querySelector(pane === 'side' ? ':scope > .sidebar' : ':scope > .detail');
+  const found = el.closest('.main')?.querySelector(pane === 'side' ? ':scope > .sidebar' : ':scope > .detail-slot > .detail');
   return found?.getBoundingClientRect().width ?? 0;
 }
 

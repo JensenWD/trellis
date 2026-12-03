@@ -21,11 +21,13 @@ export default async function ({ page, port, work, check, ghState }) {
   await page.click('.sidebar [data-section="worktrees"]');
   const item = page.locator(`.sidebar .ws-item[data-worktree="${agent}"]`);
   await item.click();
-  await page.waitForSelector('.ws-panel button:has-text("Create pull request")');
+  await page.waitForSelector('.ws-panel .ws-status');
   check((await item.locator('.ws-pr').count()) === 0, 'no pull request yet');
 
   // Not pushed yet: pushed from the workspace (its branch is not checked out here).
-  await page.click('.ws-panel button:has-text("Create pull request")');
+  // Creating one is behind the panel's ••• button.
+  await page.click('.ws-panel button[aria-label="More workspace actions"]');
+  await page.click('.menu-item:text-is("Create pull request…")');
   check((await page.locator('.dialog h2').textContent()) === 'Pull request for agent/pr-me', 'create dialog for the workspace branch');
   check((await page.locator('.dialog button[type=submit]').textContent()) === 'Push and open pull request', 'says it pushes first');
   await page.click('.dialog button[type=submit]');
@@ -46,9 +48,9 @@ export default async function ({ page, port, work, check, ghState }) {
   await page.waitForSelector(`.sidebar .ws-item[data-worktree="${agent}"] .ws-pr .ci-fail`);
   check((await item.locator('.ws-pr').textContent()) === '#100', 'list shows the pull request and its failing checks');
   await item.click();
-  await page.waitForSelector('.ws-panel button:has-text("Pull request #100")');
-  check((await page.locator('.ws-panel .meta .pr-chip.ci-fail').count()) === 1, 'panel shows it with its checks');
-  await page.click('.ws-panel button:has-text("Pull request #100")');
+  await page.waitForSelector('.ws-panel .ws-status .pr-chip:has-text("#100")');
+  check((await page.locator('.ws-panel .ws-status .pr-chip.ci-fail').count()) === 1, 'panel shows it with its checks, on its status line');
+  await page.click('.ws-panel .ws-status .pr-chip');
   await page.waitForSelector('.pr-view .pr-title:text-is("Add the pull-me file")');
   check(true, 'and opens it');
 }

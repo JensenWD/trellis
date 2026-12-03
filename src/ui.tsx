@@ -1,10 +1,15 @@
 // Shared UI plumbing: app context, dialogs, context menus, toasts, formatting.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { MouseEvent, ReactNode } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, CircleCheck, X } from 'lucide-react';
+import { AlertCircle, ChevronRight, CircleCheck, X } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import type { GraphFilter } from './filter.ts';
 import type { DiffSpec, FileTab, PullRequests, Queued, Snapshot, Workspaces } from './types.ts';
+
+/** Shortcuts are said with ⌘ on a Mac, Ctrl elsewhere. */
+export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+export const keys = (mac: string, other: string) => (IS_MAC ? mac : other);
 
 /** `1 file`, `3 files`. */
 export const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
@@ -71,6 +76,12 @@ export interface MenuItem {
   checked?: boolean;
   /** A keyboard shortcut, shown dimmed on the right. */
   hint?: string;
+  /** A glyph before the label. */
+  icon?: LucideIcon;
+  /** A line under the label saying what it does. */
+  detail?: string;
+  /** A submenu, opened by hovering, clicking or the right arrow key. */
+  items?: MenuItem[];
 }
 
 export interface OpResult {
@@ -114,7 +125,11 @@ export interface Ctx {
   op(op: string, params?: Record<string, unknown>, opts?: { quiet?: boolean; root?: string; refresh?: boolean }): Promise<OpResult>;
   ask(config: AskConfig): Promise<Answers | null>;
   menu(e: MouseEvent, items: MenuItem[]): void;
-  select(id: string | null, reveal?: boolean): void;
+  /** `from`: the sidebar item it was picked in (a ref name), which then
+   *  shows as the selection; other refs at the commit are only marked. */
+  select(id: string | null, reveal?: boolean, from?: string): void;
+  /** Where the selection was picked in the sidebar; null: anywhere else. */
+  selectedFrom: string | null;
   /** Shows a diff over the graph; `null` closes whatever covers it. */
   /** `siblings`: the list the file was opened from, to step through. */
   openDiff(spec: DiffSpec | null, siblings?: DiffSpec[]): void;
@@ -251,7 +266,11 @@ export function Dialog({
           submit();
         }}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') onClose(null);
+          if (e.key === 'Escape') {
+            // Used here: nothing behind the dialog (the drawer) closes on it too.
+            e.preventDefault();
+            onClose(null);
+          }
           // In a multi-line field Enter is a new line; ⌘/Ctrl+Enter submits.
           else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -381,6 +400,215 @@ function Checklist({ field, picked, onChange }: { field: Field; picked: string[]
   );
 }
 
+/** Where a menu opens: at the pointer, or beside the item that opened it. */
+type MenuAnchor = { x: number; y: number } | { item: DOMRect };
+
+/** The enabled items of a menu, in order, for the arrow keys. */
+const menuItems = (menu: HTMLElement) => [...menu.querySelectorAll<HTMLButtonElement>(':scope > .menu-item:not(:disabled)')];
+
+/** How long an item crossed on the way to a submenu waits before it takes over. */
+const SUBMENU_AIM_MS = 300;
+
+/** One menu (the context menu, or a submenu of it). A submenu is a menu of
+ *  its own beside its item, not inside the menu that scrolls. */
+function MenuPanel({
+  items,
+  anchor,
+  focus,
+  onClose,
+  onBack,
+  onReached,
+}: {
+  items: MenuItem[];
+  anchor: MenuAnchor;
+  /** Opened from the keyboard: its first item takes the focus. */
+  focus: boolean;
+  onClose: () => void;
+  /** Closes this submenu (left arrow), back to its item. */
+  onBack?: () => void;
+  /** The pointer reached this submenu. */
+  onReached?: () => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const start = 'item' in anchor ? { left: anchor.item.right, top: anchor.item.top } : { left: anchor.x, top: anchor.y };
+  const [pos, setPos] = useState(start);
+  const [sub, setSub] = useState<{ index: number; item: DOMRect; focus: boolean } | null>(null);
+  const anchorKey = 'item' in anchor ? `${anchor.item.left},${anchor.item.top}` : `${anchor.x},${anchor.y}`;
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    // The laid-out size: a menu scales in, so its drawn box starts smaller.
+    const width = el.offsetWidth;
+    const height = el.offsetHeight;
+    if ('item' in anchor) {
+      // Beside its item, over the parent's padding; on the left when there
+      // is no room on the right.
+      const right = anchor.item.right + 2;
+      const left = right + width > window.innerWidth - 4 ? anchor.item.left - width - 2 : right;
+      setPos({ left: Math.max(4, left), top: Math.max(4, Math.min(anchor.item.top - 6, window.innerHeight - height - 4)) });
+    } else {
+      setPos({
+        left: Math.max(4, Math.min(anchor.x, window.innerWidth - width - 4)),
+        top: Math.max(4, Math.min(anchor.y, window.innerHeight - height - 4)),
+      });
+    }
+    // The context menu takes the focus for its arrow keys; a submenu only
+    // when the keyboard opened it.
+    if (focus) menuItems(el)[0]?.focus();
+    else if (!onBack) el.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anchorKey]);
+
+  const open = (index: number, el: HTMLElement, keyboard: boolean) => {
+    // Already open (by the pointer): the same panel stays, so the keyboard's
+    // way in focuses its first item here.
+    const shown = keyboard && sub?.index === index ? ref.current?.nextElementSibling : null;
+    if (shown instanceof HTMLElement && shown.classList.contains('submenu')) menuItems(shown)[0]?.focus();
+    else setSub({ index, item: el.getBoundingClientRect(), focus: keyboard });
+  };
+  /** Closes the open submenu; focus inside it comes back to this menu. */
+  const closeSub = () => {
+    if (document.activeElement?.closest('.submenu')) ref.current?.focus({ preventScroll: true });
+    setSub(null);
+  };
+
+  // On its way to an open submenu the pointer crosses the items between:
+  // while it moves towards the submenu, they wait before taking over.
+  const aim = useRef<{ x: number; y: number; timer: number | null }>({ x: 0, y: 0, timer: null });
+  const settle = () => {
+    if (aim.current.timer !== null) window.clearTimeout(aim.current.timer);
+    aim.current.timer = null;
+  };
+  useEffect(() => settle, []);
+  const towardsSub = (x: number, y: number) => {
+    const menu = ref.current;
+    const shown = menu?.nextElementSibling;
+    if (!menu || !(shown instanceof HTMLElement) || !shown.classList.contains('submenu')) return false;
+    const right = shown.getBoundingClientRect().left >= menu.getBoundingClientRect().left;
+    // Sideways as much as down or up: straight down the menu is not on its way there.
+    const across = right ? x - aim.current.x : aim.current.x - x;
+    return across > Math.abs(y - aim.current.y) / 2;
+  };
+  const enter = (i: number, el: HTMLElement, x: number, y: number) => {
+    const nested = !!items[i].items;
+    const act = () => {
+      aim.current.timer = null;
+      if (nested) open(i, el, false);
+      else closeSub();
+    };
+    settle();
+    if (sub && sub.index !== i && towardsSub(x, y)) aim.current.timer = window.setTimeout(act, SUBMENU_AIM_MS);
+    else if (nested || sub) act();
+  };
+
+  const key = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const menu = ref.current;
+    if (!menu || e.target instanceof Element && !menu.contains(e.target)) return;
+    const list = menuItems(menu);
+    const at = list.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      // From the menu itself (nothing focused yet), up goes to the last item.
+      const next = at < 0 ? (step > 0 ? 0 : list.length - 1) : (at + step + list.length) % list.length;
+      list[next]?.focus();
+    } else if (e.key === 'ArrowRight' && at >= 0) {
+      const index = Number(list[at].dataset.index);
+      if (items[index]?.items) {
+        e.preventDefault();
+        open(index, list[at], true);
+      }
+    } else if (e.key === 'ArrowLeft' && onBack) {
+      e.preventDefault();
+      onBack();
+    }
+  };
+
+  // A menu with toggles or icons lines their labels up in one column.
+  const lead = items.some((i) => i.checked !== undefined || i.icon);
+  return (
+    <>
+      <div
+        ref={ref}
+        className={`menu ${lead ? 'with-lead' : ''} ${onBack ? 'submenu' : ''}`}
+        role="menu"
+        tabIndex={-1}
+        style={pos}
+        onMouseDown={(e) => e.stopPropagation()}
+        onMouseEnter={onReached}
+        onMouseMove={(e) => {
+          aim.current.x = e.clientX;
+          aim.current.y = e.clientY;
+        }}
+        onKeyDown={key}
+      >
+        {items.map((item, i) => {
+          if (item.separator) return <div key={i} className="menu-sep" />;
+          const Icon = item.icon;
+          const nested = !!item.items;
+          const opened = sub?.index === i;
+          return (
+            <button
+              key={i}
+              data-index={i}
+              role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+              aria-checked={item.checked}
+              aria-haspopup={nested ? 'menu' : undefined}
+              aria-expanded={nested ? opened : undefined}
+              className={`menu-item ${item.danger ? 'danger' : ''} ${item.hint || item.detail ? 'rich' : ''} ${nested ? 'nested' : ''} ${opened ? 'open' : ''}`}
+              disabled={item.disabled || (nested && !item.items!.some((s) => !s.separator && !s.disabled))}
+              onMouseEnter={(e) => enter(i, e.currentTarget, e.clientX, e.clientY)}
+              onClick={(e) => {
+                settle();
+                if (nested) {
+                  open(i, e.currentTarget, e.detail === 0);
+                  return;
+                }
+                onClose();
+                item.onClick?.();
+              }}
+            >
+              {lead && (
+                <span className="menu-lead" aria-hidden="true">
+                  {item.checked !== undefined ? (item.checked ? '✓' : '') : Icon ? <Icon size={14} /> : null}
+                </span>
+              )}
+              {/* A plain label is the item's own text, so it can be found by it. */}
+              {item.hint || item.detail ? (
+                <>
+                  <span className="menu-label">
+                    {item.label}
+                    {item.detail && <span className="menu-detail">{item.detail}</span>}
+                  </span>
+                  {item.hint && <span className="menu-hint">{item.hint}</span>}
+                </>
+              ) : (
+                item.label
+              )}
+              {nested && <ChevronRight size={13} className="menu-chevron" aria-hidden="true" />}
+            </button>
+          );
+        })}
+      </div>
+      {sub && items[sub.index]?.items && (
+        <MenuPanel
+          key={sub.index}
+          items={items[sub.index].items!}
+          anchor={{ item: sub.item }}
+          focus={sub.focus}
+          onClose={onClose}
+          onReached={settle}
+          onBack={() => {
+            const index = sub.index;
+            setSub(null);
+            ref.current?.querySelector<HTMLElement>(`:scope > [data-index="${index}"]`)?.focus();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
 export function ContextMenu({
   x,
   y,
@@ -392,17 +620,15 @@ export function ContextMenu({
   items: MenuItem[];
   onClose: () => void;
 }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState({ left: x, top: y });
+  // The menu takes the focus for its arrow keys; closing gives it back.
+  const [before] = useState(() => document.activeElement);
   useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    // The laid-out size: the menu scales in, so its drawn box starts smaller.
-    setPos({
-      left: Math.max(4, Math.min(x, window.innerWidth - el.offsetWidth - 4)),
-      top: Math.max(4, Math.min(y, window.innerHeight - el.offsetHeight - 4)),
-    });
-  }, [x, y]);
+    return () => {
+      const now = document.activeElement;
+      if (before instanceof HTMLElement && before.isConnected && (!now || now === document.body || now.closest('.menu')))
+        before.focus({ preventScroll: true });
+    };
+  }, []);
   useEffect(() => {
     const close = () => onClose();
     const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -417,44 +643,7 @@ export function ContextMenu({
       window.removeEventListener('keydown', key);
     };
   }, [onClose]);
-  return (
-    <div
-      ref={ref}
-      // A menu with toggles leaves room for their check marks on every item.
-      className={`menu ${items.some((i) => i.checked !== undefined) ? 'with-checks' : ''}`}
-      role="menu"
-      style={pos}
-      onMouseDown={(e) => e.stopPropagation()}
-    >
-      {items.map((item, i) =>
-        item.separator ? (
-          <div key={i} className="menu-sep" />
-        ) : (
-          <button
-            key={i}
-            role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
-            aria-checked={item.checked}
-            className={`menu-item ${item.danger ? 'danger' : ''} ${item.checked !== undefined || item.hint ? 'rich' : ''}`}
-            disabled={item.disabled}
-            onClick={() => {
-              onClose();
-              item.onClick?.();
-            }}
-          >
-            {item.checked === undefined && !item.hint ? (
-              item.label
-            ) : (
-              <>
-                {item.checked !== undefined && <span className="menu-check">{item.checked ? '✓' : ''}</span>}
-                <span className="menu-label">{item.label}</span>
-                {item.hint && <span className="menu-hint">{item.hint}</span>}
-              </>
-            )}
-          </button>
-        ),
-      )}
-    </div>
-  );
+  return <MenuPanel items={items} anchor={{ x, y }} focus={false} onClose={onClose} />;
 }
 
 export type ToastMessage = string | { title: string; detail?: string | null };

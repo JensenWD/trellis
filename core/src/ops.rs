@@ -637,24 +637,24 @@ pub fn run(path: &Path, op: &str, p: &Value) -> Result<Value, String> {
         "checkout" => {
             let name = safe(text(p, "ref")?)?;
             git::write(root, &["checkout", name])?;
-            checkout_entry(root, before, format!("Checkout {name}"), None)
+            checkout_entry(root, before, format!("Check out {name}"), None)
         }
         "checkoutCommit" => {
             let sha = safe(text(p, "sha")?)?;
             git::write(root, &["checkout", "--detach", sha])?;
-            checkout_entry(root, before, format!("Checkout {}", short(sha)), None)
+            checkout_entry(root, before, format!("Check out {}", short(sha)), None)
         }
         "checkoutRemote" => {
             let remote_ref = safe(text(p, "ref")?)?;
             let local = safe(text(p, "local")?)?;
             if rev(root, &format!("refs/heads/{local}")).is_some() {
                 git::write(root, &["checkout", local])?;
-                checkout_entry(root, before, format!("Checkout {local}"), None)
+                checkout_entry(root, before, format!("Check out {local}"), None)
             } else {
                 git::write(root, &["checkout", "-b", local, "--track", remote_ref])?;
                 let created =
                     Created { name: local.into(), start: remote_ref.into(), track: true };
-                checkout_entry(root, before, format!("Checkout {local}"), Some(created))
+                checkout_entry(root, before, format!("Check out {local}"), Some(created))
             }
         }
         "createBranch" => {

@@ -11,7 +11,16 @@
   },
   "app": {
     "windows": [
-      { "title": "Trellis", "width": 1440, "height": 900, "minWidth": 940, "minHeight": 560 }
+      {
+        "title": "Trellis",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 940,
+        "minHeight": 560,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 14, "y": 17 }
+      }
     ],
     "security": { "csp": null }
   },

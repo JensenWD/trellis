@@ -1,97 +1,67 @@
-// Right panel for one workspace: its agent and Trellis's verdict on it, its
-// state, everything it changed since its base (committed and uncommitted;
-// click a file for its diff over the graph), and the actions to land or
-// throw away its work. Everything from the agent's record is shown as text.
+// Right panel for one workspace, led by its state: one status line, the task,
+// one sentence on what happened, the one thing to do next (the rest behind
+// •••), then everything it changed since its base, committed and uncommitted
+// (click a file for its diff over the graph). The session's record and
+// process are folded away under "Session details". Everything from the
+// agent's record is shown as text.
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { CheckCheck, Clock, Copy, ExternalLink, GitMerge, GitPullRequest, MessageCircleQuestion, SquareTerminal, Trash2, Undo2 } from 'lucide-react';
+import { CheckCheck, Clock, Copy, Eye, MoreHorizontal, SquareTerminal, ExternalLink, Undo2 } from 'lucide-react';
 import { core } from './api.ts';
 import { CiIcon } from './CiIcon.tsx';
 import { Splitter } from './panes.tsx';
 import { ciLabel } from './pulls.ts';
-import type { AttentionBucket, DiffSpec, WorkspaceReview, Worktree } from './types.ts';
+import type { Agent, AttentionBucket, DiffSpec, WorkspaceReview, WorkspaceState } from './types.ts';
 import { FilePath, StatusBadge, baseName, formatDate, plural, shortSha, useApp } from './ui.tsx';
 import {
-  LIVENESS_LABEL,
   STATUS_LABEL,
   ago,
   attentionOf,
   canMarkReviewed,
   branchRef,
-  discardWorkspace,
   markReviewed,
-  mergeWorkspace,
   openTerminal,
   staleTip,
   stateOf,
+  stateWords,
+  workspaceItems,
   workspacePr,
-  workspacePullRequest,
   workspaceStale,
 } from './workspaces.ts';
 
 const OP_LABEL: Record<string, string> = { merge: 'A merge', rebase: 'A rebase', 'cherry-pick': 'A cherry-pick', revert: 'A revert' };
 
-/** What the workspace needs from you, in words, with the one thing to do
- *  about it here (answering an agent happens where it runs). */
-function AttentionBanner({ wt, attention }: { wt: Worktree; attention: AttentionBucket }) {
-  const ctx = useApp();
-  const agent = stateOf(ctx, wt.path)?.agent ?? null;
-  const mark = (reviewed: boolean, label: ReactNode) => (
-    <button className="btn small" disabled={ctx.busy} onClick={() => void markReviewed(ctx, wt, reviewed)}>
-      {label}
-    </button>
-  );
-  const banner = (kind: string, icon: ReactNode, text: ReactNode, action?: ReactNode) => (
-    <div className={`ws-attention ${kind}`} role="status">
-      {icon}
-      <span>{text}</span>
-      {action}
-    </div>
-  );
-  if (attention === 'needs-you')
-    return banner(
-      'needs-you',
-      <MessageCircleQuestion size={15} />,
-      <>
-        <strong>{agent?.name ?? 'The agent'} is waiting for you.</strong> Answer it where it runs (its terminal or app); Trellis can't
-        reply for you.
-      </>,
-      <button className="btn small" onClick={() => void openTerminal(ctx, wt)}>
-        <SquareTerminal size={13} /> Go to its tab
-      </button>,
-    );
-  if (attention === 'review')
-    return banner(
-      'review',
-      <CheckCheck size={15} />,
-      <>
-        <strong>Finished, ready to review.</strong> Look through the changes below, then merge, open a pull request or discard.
-      </>,
-      mark(true, 'Mark reviewed'),
-    );
-  if (attention === 'trouble' && canMarkReviewed(agent))
-    return banner(
-      'trouble',
-      null,
-      <>
-        <strong>{agent?.liveness === 'failed' ? 'The agent failed.' : 'The agent stopped without finishing.'}</strong> Check what it
-        left below.
-      </>,
-      mark(true, 'Mark reviewed'),
-    );
-  if (agent?.reviewed)
-    return banner(
-      'quiet',
-      null,
-      <>Reviewed {ago(agent.reviewed)}.</>,
-      mark(
-        false,
-        <>
-          <Undo2 size={13} /> Put back in review
-        </>,
-      ),
-    );
-  return null;
+/** What happened, in one plain sentence, and what it asks of you. */
+function summary(agent: Agent | null, attention: AttentionBucket, ws: WorkspaceState | undefined): string {
+  const who = agent?.name ?? 'The agent';
+  const last = ws?.lastActivity ?? agent?.written ?? null;
+  // The queue can know of an agent before this repository's reading has it.
+  if (!agent)
+    return attention === 'none'
+      ? 'No agent works here: a worktree of this repository.'
+      : attention === 'needs-you'
+        ? "The agent is waiting for your answer. Reply where it runs: Trellis can't answer for you."
+        : 'Reading what the agent last did…';
+  if (agent.unreadable) return agent.reason;
+  switch (attention) {
+    case 'needs-you':
+      return `${who} is waiting for your answer. Reply where it runs: Trellis can't answer for you.`;
+    case 'review':
+      return `${who} finished${agent.ended ? ` ${ago(agent.ended)}` : ''}. Look through what it changed, then merge it, open a pull request or discard it.`;
+    case 'trouble':
+      if (agent.liveness === 'failed') return `${who} says it failed. Check what it left below.`;
+      if (agent.liveness === 'stale')
+        return `${who} went quiet${last ? ` ${ago(last)}` : ''} without saying it was done. Its process is no longer running.`;
+      return agent.reason;
+    case 'quiet':
+      return agent.reviewed
+        ? `${who} finished, and its work was reviewed ${ago(agent.reviewed)}.`
+        : `${who} finished, with nothing left to review.`;
+    default:
+      return agent.liveness === 'idle'
+        ? `${who} is there, but nothing has changed for a while.`
+        : `${who} is at work${last ? `; the last change was ${ago(last)}` : ''}.`;
+  }
 }
 
 /** The diffs of a workspace's changed files, in the order they are listed. */
@@ -148,185 +118,118 @@ export function WorkspacePanel({ path }: { path: string }) {
   const pr = workspacePr(ctx, wt);
   const ref = branchRef(ctx, wt);
   const unpushed = ref?.upstream && ref.ahead > 0 ? ref.ahead : 0;
-  const current = snap.branch;
   const files = review?.files ?? [];
   const base = review?.base ?? ws?.base ?? null;
   const attention = attentionOf(ctx, path);
   const stale = workspaceStale(wt, ws);
+  const words = wt.prunable ? 'Missing' : stateWords(agent, attention).long;
+  const where = wt.branch ?? (wt.head ? `detached at ${shortSha(wt.head)}` : 'bare');
+  const counts = ws?.ahead !== null && ws?.ahead !== undefined ? `${ws.ahead} ahead, ${ws.behind ?? 0} behind` : null;
+
+  // The diff of one changed file, since the base (or as it is, untracked),
+  // with the others to step through.
+  const openFile = (i: number) => specs[i] && ctx.openDiff(specs[i], specs);
+
+  // The one thing to do next, chosen by the state; the rest is behind •••.
+  const terminal = (primary: boolean) => (
+    <button
+      className={`btn small ${primary ? 'primary' : ''}`}
+      disabled={missing}
+      data-tip={agent ? 'Bring forward the Ghostty tab its agent runs in' : 'Open a Ghostty tab in its folder'}
+      onClick={() => void openTerminal(ctx, wt)}
+    >
+      <SquareTerminal size={13} /> Open in Ghostty
+    </button>
+  );
+  const mark = (reviewed: boolean) => (
+    <button className="btn small" disabled={ctx.busy} onClick={() => void markReviewed(ctx, wt, reviewed)}>
+      {reviewed ? (
+        <>
+          <CheckCheck size={13} /> Mark reviewed
+        </>
+      ) : (
+        <>
+          <Undo2 size={13} /> Put back in review
+        </>
+      )}
+    </button>
+  );
+  let actions: ReactNode = null;
+  if (missing) actions = null;
+  else if (attention === 'review')
+    actions = (
+      <>
+        <button className="btn small primary" disabled={!files.length} data-tip="Open the first changed file's diff" onClick={() => openFile(0)}>
+          <Eye size={13} /> Review changes
+        </button>
+        {canMarkReviewed(agent) && mark(true)}
+      </>
+    );
+  else if (!agent && attention === 'none')
+    actions = (
+      <>
+        <button className="btn small primary" disabled={wt.current} data-tip={wt.current ? 'Open in this tab' : undefined} onClick={() => void ctx.openRepo(path)}>
+          <ExternalLink size={13} /> Open in tab
+        </button>
+        {terminal(false)}
+      </>
+    );
+  else
+    actions = (
+      <>
+        {terminal(true)}
+        {attention === 'trouble' && canMarkReviewed(agent) && mark(true)}
+        {agent?.reviewed ? mark(false) : null}
+      </>
+    );
 
   return (
-    <div className="detail ws-panel" data-workspace={path}>
-      <div className="detail-title">
-        <h2>Workspace</h2>
-        {agent && (
-          <span className={`chip ws-pill`} data-liveness={agent.liveness} data-tip={agent.reason}>
-            <span className={`ws-dot ws-${agent.liveness}`} />
-            {LIVENESS_LABEL[agent.liveness]}
-          </span>
-        )}
+    <div className="detail ws-panel" data-workspace={path} data-attention={attention}>
+      <div className="ws-status">
+        <span className="ws-pill" data-attention={attention} data-tip={agent?.reason}>
+          <span className={`ws-dot ws-${wt.prunable ? 'unknown' : agent?.liveness ?? 'none'}`} />
+          {words}
+        </span>
         {stale !== null && (
           <span className="chip inactive">
             <Clock size={11} />
             {staleTip(stale, 'No changes')}
           </span>
         )}
-      </div>
-      <div className="ws-heading">
-        <div className="commit-subject">{agent?.task ?? baseName(path)}</div>
-        <button className="ws-path" data-tip="Copy path" onClick={() => ctx.copy(path, 'Path')}>
-          <span>{path}</span> <Copy size={11} />
-        </button>
-      </div>
-      <div className="stash-actions ws-actions">
-        <button className="btn small" disabled={wt.current || missing} onClick={() => void ctx.openRepo(path)}>
-          <ExternalLink size={13} /> Open in tab
-        </button>
-        <button
-          className="btn small"
-          disabled={missing}
-          data-tip={agent ? 'Bring forward the Ghostty tab its agent runs in' : 'Open a Ghostty tab in its folder'}
-          onClick={() => void openTerminal(ctx, wt)}
-        >
-          <SquareTerminal size={13} /> Ghostty
-        </button>
-        <button
-          className="btn small"
-          disabled={!wt.head || !snap.rows.some((r) => r.id === wt.head)}
-          data-tip="Select its latest commit in the graph"
-          onClick={() => wt.head && ctx.showCommit(wt.head)}
-        >
-          Show in graph
-        </button>
-        <button
-          className="btn small"
-          disabled={ctx.busy || wt.current || !current || !wt.head}
-          data-tip={current ? `Merge its commits into ${current} (undoable)` : 'Check out a branch to merge into'}
-          onClick={() => void mergeWorkspace(ctx, wt)}
-        >
-          <GitMerge size={13} /> Merge into {current ?? 'current branch'}
-        </button>
-        {ctx.prs?.repo && wt.branch && !wt.current && (
-          <button className="btn small" disabled={ctx.busy} onClick={() => void workspacePullRequest(ctx, wt)}>
-            <GitPullRequest size={13} /> {pr ? `Pull request #${pr.number}` : 'Create pull request'}
+        <span className="spacer" />
+        <span className="ws-where" data-tip={base && counts ? `${where}: ${counts} ${base}` : where}>
+          {where}
+          {counts && <span className="dim"> · {counts}</span>}
+        </span>
+        {pr && (
+          <button className={`chip pr-chip ci-${pr.ci}`} data-tip={`#${pr.number} ${pr.title}\n${ciLabel[pr.ci]}`} onClick={() => ctx.openPr(pr.number)}>
+            <CiIcon state={pr.ci} size={12} />#{pr.number}
           </button>
         )}
+      </div>
+      <div className="ws-heading">
+        <h2 className="commit-subject">{agent?.task ?? baseName(path)}</h2>
+        <p className="ws-summary">{wt.prunable ? "The workspace's folder is missing. Prune it, or discard it." : summary(agent, attention, ws)}</p>
+        {ws?.opState && (
+          <p className="ws-op">
+            {OP_LABEL[ws.opState] ?? ws.opState} is in progress there{ws.conflicted ? ` (${plural(ws.conflicted, 'conflicted file')})` : ''}.
+          </p>
+        )}
+        {agent && agent.problems.length > 0 && !agent.unreadable && (
+          <p className="ws-problems">Left out of the agent record: {agent.problems.join('; ')}.</p>
+        )}
+      </div>
+      <div className="ws-actions">
+        {actions}
         <button
-          className="btn small danger"
-          disabled={ctx.busy || wt.main || wt.current}
-          data-tip={wt.main ? 'The main worktree cannot be discarded' : wt.current ? 'Open in this tab' : 'Remove the worktree (and optionally its branch)'}
-          onClick={() => void discardWorkspace(ctx, wt)}
+          className="btn small ws-more"
+          aria-label="More workspace actions"
+          data-tip="Merge, pull request, discard and more"
+          onClick={(e) => ctx.menu(e, workspaceItems(ctx, wt, true))}
         >
-          <Trash2 size={13} /> Discard…
+          <MoreHorizontal size={14} />
         </button>
       </div>
-
-      <AttentionBanner wt={wt} attention={attention} />
-
-      {agent && (
-        <div className="ws-agent">
-          <p className={`ws-reason ws-reason-${agent.liveness}`}>{agent.reason}</p>
-          {!agent.unreadable && (
-            <dl className="meta">
-              <dt>Agent</dt>
-              <dd>{agent.name ?? <span className="dim">not named</span>}</dd>
-              <dt>Its record says</dt>
-              <dd>
-                {agent.status ? STATUS_LABEL[agent.status] : <span className="dim">no status</span>}
-                {agent.written ? <span className="dim"> · written {ago(agent.written)}</span> : null}
-              </dd>
-              {agent.started ? (
-                <>
-                  <dt>Started</dt>
-                  <dd>{formatDate(agent.started)}</dd>
-                </>
-              ) : null}
-              {agent.ended ? (
-                <>
-                  <dt>Ended</dt>
-                  <dd>
-                    {formatDate(agent.ended)} <span className="dim">({ago(agent.ended)})</span>
-                  </dd>
-                </>
-              ) : null}
-              {agent.session && (
-                <>
-                  <dt>Session</dt>
-                  <dd>
-                    <button className="link mono ws-session" data-tip="Copy session id" onClick={() => ctx.copy(agent.session!, 'Session id')}>
-                      {agent.session}
-                    </button>
-                  </dd>
-                </>
-              )}
-              {agent.pid ? (
-                <>
-                  <dt>Process</dt>
-                  <dd className="mono">{agent.pid}</dd>
-                </>
-              ) : null}
-            </dl>
-          )}
-          {agent.problems.length > 0 && (
-            <div className="ws-problems">
-              {agent.unreadable ? 'The agent record ' : 'Left out of the agent record: '}
-              {agent.problems.join('; ')}.
-            </div>
-          )}
-        </div>
-      )}
-
-      <dl className="meta">
-        <dt>Branch</dt>
-        <dd>{wt.branch ?? <span className="dim">detached at {wt.head ? shortSha(wt.head) : '—'}</span>}</dd>
-        <dt>Base</dt>
-        <dd>
-          {base ?? <span className="dim">none</span>}
-          {ws?.ahead !== null && ws?.ahead !== undefined && (
-            <span className="dim">
-              {' '}
-              · {ws.ahead} ahead, {ws.behind ?? 0} behind
-            </span>
-          )}
-        </dd>
-        {unpushed > 0 && (
-          <>
-            <dt>Unpushed</dt>
-            <dd>
-              {plural(unpushed, 'commit')} not on {ref!.upstream}
-            </dd>
-          </>
-        )}
-        <dt>Changes</dt>
-        <dd>
-          {ws?.pending ? (
-            <span className="dim">reading…</span>
-          ) : ws?.changed === null || ws?.changed === undefined ? (
-            <span className="dim">unknown{ws?.error ? `: ${ws.error}` : ''}</span>
-          ) : ws.changed ? (
-            plural(ws.changed, 'uncommitted file')
-          ) : (
-            'none uncommitted'
-          )}
-          {ws?.opState && (
-            <div className="ws-op">
-              {OP_LABEL[ws.opState] ?? ws.opState} is in progress there{ws.conflicted ? ` (${plural(ws.conflicted, 'conflicted file')})` : ''}.
-            </div>
-          )}
-        </dd>
-        <dt>Last activity</dt>
-        <dd>{ws?.lastActivity ? `${ago(ws.lastActivity)} (${formatDate(ws.lastActivity)})` : <span className="dim">unknown</span>}</dd>
-        {pr && (
-          <>
-            <dt>Pull request</dt>
-            <dd>
-              <button className={`chip pr-chip ci-${pr.ci}`} data-tip={ciLabel[pr.ci]} onClick={() => ctx.openPr(pr.number)}>
-                <CiIcon state={pr.ci} size={12} />#{pr.number}
-              </button>{' '}
-              {pr.title}
-            </dd>
-          </>
-        )}
-      </dl>
 
       {review && review.commits.length > 0 && (
         <div className="file-group ws-commits">
@@ -372,10 +275,9 @@ export function WorkspacePanel({ path }: { path: string }) {
         </header>
         <div className="file-list" aria-label="Workspace changes">
           {error && <div className="side-empty side-error">{error}</div>}
-          {missing && <div className="side-empty">The workspace's folder is missing.</div>}
           {review &&
             files.map((f, i) => {
-              const open = () => ctx.openDiff(specs[i], specs);
+              const open = () => openFile(i);
               return (
                 <div
                   key={f.path}
@@ -398,6 +300,95 @@ export function WorkspacePanel({ path }: { path: string }) {
           {review && files.length === 0 && <div className="side-empty">No changes{base ? ` since ${base}` : ''}</div>}
         </div>
       </div>
+
+      <details className="ws-details">
+        <summary>{agent ? 'Session details' : 'Details'}</summary>
+        <dl className="meta">
+          <dt>Path</dt>
+          <dd>
+            <button className="link mono ws-path" data-tip="Copy path" onClick={() => ctx.copy(path, 'Path')}>
+              {path} <Copy size={11} />
+            </button>
+          </dd>
+          <dt>Base</dt>
+          <dd>{base ?? <span className="dim">none</span>}</dd>
+          {unpushed > 0 && (
+            <>
+              <dt>Unpushed</dt>
+              <dd>
+                {plural(unpushed, 'commit')} not on {ref!.upstream}
+              </dd>
+            </>
+          )}
+          <dt>Uncommitted</dt>
+          <dd>
+            {ws?.pending ? (
+              <span className="dim">reading…</span>
+            ) : ws?.changed === null || ws?.changed === undefined ? (
+              <span className="dim">unknown{ws?.error ? `: ${ws.error}` : ''}</span>
+            ) : ws.changed ? (
+              plural(ws.changed, 'file')
+            ) : (
+              'none'
+            )}
+          </dd>
+          <dt>Last activity</dt>
+          <dd>{ws?.lastActivity ? `${ago(ws.lastActivity)} (${formatDate(ws.lastActivity)})` : <span className="dim">unknown</span>}</dd>
+          {agent && (
+            <>
+              <dt>Agent</dt>
+              <dd>{agent.name ?? <span className="dim">not named</span>}</dd>
+              <dt>Trellis says</dt>
+              <dd>{agent.reason}</dd>
+            </>
+          )}
+          {agent && !agent.unreadable && (
+            <>
+              <dt>Its record says</dt>
+              <dd>
+                {agent.status ? STATUS_LABEL[agent.status] : <span className="dim">no status</span>}
+                {agent.written ? <span className="dim"> · written {ago(agent.written)}</span> : null}
+              </dd>
+              {agent.started ? (
+                <>
+                  <dt>Started</dt>
+                  <dd>{formatDate(agent.started)}</dd>
+                </>
+              ) : null}
+              {agent.ended ? (
+                <>
+                  <dt>Ended</dt>
+                  <dd>
+                    {formatDate(agent.ended)} <span className="dim">({ago(agent.ended)})</span>
+                  </dd>
+                </>
+              ) : null}
+              {agent.session && (
+                <>
+                  <dt>Session</dt>
+                  <dd>
+                    <button className="link mono ws-session" data-tip="Copy session id" onClick={() => ctx.copy(agent.session!, 'Session id')}>
+                      {agent.session}
+                    </button>
+                  </dd>
+                </>
+              )}
+              {agent.pid ? (
+                <>
+                  <dt>Process</dt>
+                  <dd className="mono">{agent.pid}</dd>
+                </>
+              ) : null}
+            </>
+          )}
+          {agent?.unreadable && agent.problems.length > 0 && (
+            <>
+              <dt>Problems</dt>
+              <dd>{agent.problems.join('; ')}</dd>
+            </>
+          )}
+        </dl>
+      </details>
     </div>
   );
 }

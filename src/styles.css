@@ -286,6 +286,41 @@ h2 {
   display: none;
 }
 
+/* What is left of the strip after the tabs: it drags the window. */
+.tab-drag {
+  flex: 1 0 48px;
+  align-self: stretch;
+}
+
+/* As the title bar it stays in view when the tabs overflow and scroll:
+   otherwise nothing is left to move the window by. */
+.titlebar-overlay .tab-drag {
+  position: sticky;
+  right: 0;
+  background: var(--bg);
+}
+
+/* On a Mac the strip is the title bar: room for the window buttons at its
+   left, and a strip to drag the window by while no tab is open. */
+.titlebar-overlay .tabs {
+  padding-left: 78px;
+}
+
+/* Full screen has no window buttons. */
+.titlebar-overlay.fullscreen .tabs {
+  padding-left: 8px;
+}
+
+.titlebar-drag {
+  display: none;
+}
+
+.titlebar-overlay .titlebar-drag {
+  display: block;
+  height: 38px;
+  flex: none;
+}
+
 .tab {
   position: relative;
   display: flex;
@@ -408,17 +443,56 @@ h2 {
   display: grid;
   /* The side panels take the widths they were dragged to while there is
      room; a narrower window shrinks them (not below 180 / 280 px) before the
-     graph goes under 360 px. */
+     graph goes under 520 px (MIN_CENTER in panes.tsx). Narrower still, the
+     detail panel is a drawer (.narrow). */
   grid-template-columns:
     minmax(180px, var(--pane-side, 264px))
-    minmax(360px, 1fr)
+    minmax(520px, 1fr)
     minmax(280px, var(--pane-detail, 384px));
   min-height: 0;
 }
 
 /* A pull request is shown without the detail panel, over its room too. */
-.main.wide {
-  grid-template-columns: minmax(180px, var(--pane-side, 264px)) minmax(360px, 1fr);
+.main.wide,
+.main.narrow {
+  grid-template-columns: minmax(180px, var(--pane-side, 264px)) minmax(520px, 1fr);
+}
+
+.main.narrow {
+  position: relative;
+}
+
+.main.narrow .center {
+  border-right: 0;
+}
+
+/* Narrow windows: the detail panel over the graph's right side, while
+   something is selected. */
+.detail-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  /* Never over the sidebar, and some of the graph always shows. */
+  width: min(var(--pane-detail, 384px), calc(100% - var(--pane-side, 264px) - 120px));
+  border-left: 1px solid var(--border);
+  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35);
+}
+
+/* A wide window: the panel is a column of the grid itself. */
+.detail-slot {
+  display: contents;
+}
+
+.detail-drawer[hidden] {
+  display: none;
+}
+
+.detail-drawer > .detail {
+  flex: 1;
 }
 
 .main.wide .center {
@@ -519,32 +593,44 @@ body.pane-dragging-y * {
   min-width: 0;
   min-height: 0;
   display: flex;
-  border-left: 1px solid var(--border);
+  /* The sidebar is set apart from the graph by its tone alone. */
   border-right: 1px solid var(--border);
 }
 
 /* ---- toolbar ---- */
 
+/* One 44px row: where you are as a breadcrumb, then the actions with their
+   labels beside them, and the commit search at the right edge. */
 .toolbar {
   position: relative;
   display: flex;
-  align-items: stretch;
-  gap: 4px;
-  height: 62px;
+  align-items: center;
+  gap: 2px;
+  height: 44px;
   padding: 0 8px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
   flex: none;
 }
 
+.crumbs {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.crumb-sep {
+  flex: none;
+  color: var(--dim);
+  padding: 0 1px;
+}
+
 .repo-btn {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: flex-start;
-  gap: 1px;
-  padding: 0 12px;
-  margin: 6px 0;
+  align-items: center;
+  height: 30px;
+  padding: 0 8px;
   border-radius: var(--r-2);
   max-width: 260px;
   min-width: 0;
@@ -552,11 +638,6 @@ body.pane-dragging-y * {
 
 .repo-btn:not(.static):hover {
   background: var(--hover);
-}
-
-.repo-label {
-  font-size: var(--fs-1);
-  color: var(--dim);
 }
 
 .repo-name {
@@ -568,6 +649,10 @@ body.pane-dragging-y * {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
+}
+
+.repo-btn:not(.static) .repo-name > svg {
+  color: var(--dim);
 }
 
 /* The branch name gives way before its ahead / behind and pull request chips. */
@@ -582,28 +667,44 @@ body.pane-dragging-y * {
   text-overflow: ellipsis;
 }
 
-.tool-group {
-  display: flex;
-  align-items: center;
-  padding: 0 6px;
-  border-left: 1px solid var(--border);
+.tool-rule {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin: 0 6px;
+  background: var(--border);
 }
 
 .tool {
   display: flex;
-  align-items: stretch;
+  align-items: center;
+  flex: none;
 }
 
 .tool-btn {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 2px;
-  min-width: 58px;
-  padding: 8px 10px 5px;
+  gap: 6px;
+  height: 30px;
+  padding: 0 9px;
   border-radius: var(--r-2);
-  font-size: var(--fs-2);
+  font-size: var(--fs-3);
   color: var(--text);
+  white-space: nowrap;
+}
+
+.tool-btn > svg {
+  flex: none;
+  color: var(--dim);
+}
+
+.tool-btn:hover:not(:disabled) > svg {
+  color: var(--text);
+}
+
+.tool-btn.split {
+  padding-right: 5px;
+  border-radius: var(--r-2) 0 0 var(--r-2);
 }
 
 .tool-btn:hover:not(:disabled),
@@ -611,31 +712,87 @@ body.pane-dragging-y * {
   background: var(--hover);
 }
 
-.tool-icon {
-  position: relative;
-  display: flex;
-}
-
 .tool-badge {
-  position: absolute;
-  top: -5px;
-  left: 12px;
-  min-width: 15px;
-  padding: 0 4px;
+  min-width: 17px;
+  padding: 0 5px;
   border-radius: var(--r-full);
   background: var(--accent);
   color: var(--accent-ink);
   font-size: var(--fs-1);
   font-weight: 700;
-  line-height: 14px;
+  line-height: 16px;
   text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-chevron {
+  margin-left: -2px;
 }
 
 .tool-more {
-  width: 16px;
-  margin-left: -4px;
-  border-radius: var(--r-2);
+  display: flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 3px;
+  border-radius: 0 var(--r-2) var(--r-2) 0;
   color: var(--dim);
+}
+
+.icon-btn.tool-icon {
+  width: 30px;
+  height: 30px;
+}
+
+/* Narrow windows: the actions keep their icons and lose their labels (the
+   tooltips still name them). */
+@media (max-width: 1180px) {
+  .tool-label {
+    display: none;
+  }
+}
+
+/* The commit search, put here by the graph. */
+.tool-search {
+  flex: 0 1 300px;
+  min-width: 160px;
+  margin-left: 8px;
+}
+
+.tool-search .search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 4px 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg);
+  color: var(--dim);
+}
+
+.tool-search .search:focus-within {
+  border-color: var(--accent);
+}
+
+.tool-search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  font-size: var(--fs-3);
+  color: var(--text);
+}
+
+.search-keys {
+  flex: none;
+  font-family: inherit;
+  font-size: var(--fs-1);
+  color: var(--dim);
+}
+
+.search:focus-within .search-keys {
+  display: none;
 }
 
 .progress {
@@ -775,6 +932,23 @@ button.side-group:hover {
   background: var(--select);
 }
 
+/* At the selected commit, but picked elsewhere (the graph, another ref):
+   a tick at the edge, no fill, so only what was clicked is lit. */
+.side-item.related {
+  position: relative;
+}
+
+.side-item.related::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+}
+
 .side-item.current {
   font-weight: 600;
 }
@@ -856,6 +1030,13 @@ button.side-group:hover {
   font-size: var(--fs-3);
 }
 
+/* Stashes, then tags, in their one quiet section. */
+.side-heading {
+  padding: 6px 12px 2px 28px;
+  font-size: var(--fs-1);
+  color: var(--dim);
+}
+
 /* ---- graph ---- */
 
 .graph {
@@ -872,37 +1053,28 @@ button.side-group:hover {
   align-items: center;
 }
 
+/* No header to read: a strip above the rows to grab, its column borders
+   shown while hovered. The names stay in the markup for assistive tech. */
 .graph-head {
-  height: 34px;
+  position: relative;
+  z-index: 2;
+  height: 6px;
   flex: none;
-  background: var(--panel);
-  border-bottom: 1px solid var(--border);
-  font-size: var(--fs-2);
-  color: var(--dim);
   padding-right: 12px;
 }
 
 .graph-head .cell {
   position: relative;
-  padding: 0 8px;
-  color: var(--dim);
-  font-size: var(--fs-2);
+  height: 100%;
 }
 
 .head-label {
-  cursor: grab;
-}
-
-.graph-head .cell.dragging {
-  opacity: 0.4;
-}
-
-.graph-head .cell.drop-before {
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
-.graph-head .cell.drop-after {
-  box-shadow: inset -2px 0 0 var(--accent);
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .col-resize {
@@ -918,11 +1090,16 @@ button.side-group:hover {
 .col-resize::after {
   content: '';
   position: absolute;
-  top: 9px;
-  bottom: 9px;
-  right: 0;
+  top: 0;
+  bottom: 0;
+  right: 3px;
   width: 1px;
   background: var(--border);
+  opacity: 0;
+}
+
+.graph-head:hover .col-resize::after {
+  opacity: 1;
 }
 
 .col-resize:hover::after {
@@ -963,23 +1140,6 @@ button.side-group:hover {
   color: var(--accent);
 }
 
-.graph-head .search {
-  height: 100%;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.graph-head input {
-  flex: 1;
-  min-width: 0;
-  background: transparent;
-  border: 0;
-  outline: 0;
-  font-size: var(--fs-3);
-  color: var(--text);
-}
-
 .match-count {
   font-size: var(--fs-2);
   white-space: nowrap;
@@ -1003,6 +1163,8 @@ button.side-group:hover {
 
 .row.selected {
   background: var(--select);
+  /* An edge that holds up against the lane colours. */
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .row.dim > * {
@@ -1023,6 +1185,22 @@ button.side-group:hover {
   justify-content: flex-end;
   gap: 4px;
   padding-right: 0;
+}
+
+/* The Branch / Tag column folded (narrow panels): its first badge, and a
+   count of the rest, ahead of the message. */
+.inline-refs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 60%;
+  margin-right: 8px;
+  vertical-align: middle;
+}
+
+.inline-refs .ref-badge {
+  max-width: 150px;
+  line-height: 18px;
 }
 
 .cell.author,
@@ -1215,12 +1393,65 @@ button.side-group:hover {
   color: var(--text);
 }
 
-.stash-actions,
-.detail-refs {
+.stash-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 0 14px 10px;
+  padding: 0 16px 12px;
+}
+
+/* A commit's panel: its subject is the one heading; the hash and refs make
+   one line, and who, when and its parents follow without a label column. */
+.commit-panel .commit-message {
+  padding-top: 14px;
+}
+
+.commit-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 16px 10px;
+}
+
+.commit-kind {
+  font-size: var(--fs-2);
+  font-weight: 600;
+  color: var(--dim);
+}
+
+.commit-line .chip.current {
+  color: var(--accent);
+}
+
+.commit-people {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 16px 12px;
+}
+
+.author-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.commit-author {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.author-line > .dim {
+  flex: none;
+}
+
+.commit-parents .link {
+  margin-right: 0;
 }
 
 .commit-message {
@@ -2195,7 +2426,14 @@ td.del .wd {
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
 }
 
+.menu:focus {
+  outline: none;
+}
+
+/* Items: an optional leading glyph (or check mark), the label with an
+   optional line of explanation, a shortcut, and a chevron for a submenu. */
 .menu-item {
+  position: relative;
   display: block;
   width: 100%;
   padding: 6px 12px;
@@ -2212,6 +2450,33 @@ td.del .wd {
   gap: 8px;
 }
 
+.menu.with-lead .menu-item {
+  padding-left: 32px;
+}
+
+.menu-item.nested {
+  padding-right: 28px;
+}
+
+.menu-lead {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  display: inline-flex;
+  justify-content: center;
+  width: 14px;
+  transform: translateY(-50%);
+  color: var(--dim);
+}
+
+.menu-item[aria-checked='true'] .menu-lead {
+  color: var(--accent);
+}
+
+.menu-item.danger .menu-lead {
+  color: inherit;
+}
+
 .menu-label {
   flex: 1;
   min-width: 0;
@@ -2219,15 +2484,11 @@ td.del .wd {
   text-overflow: ellipsis;
 }
 
-.menu.with-checks .menu-item {
-  position: relative;
-  padding-left: 28px;
-}
-
-.menu-check {
-  position: absolute;
-  left: 11px;
-  color: var(--accent);
+.menu-detail {
+  display: block;
+  color: var(--dim);
+  font-size: var(--fs-2);
+  white-space: normal;
 }
 
 .menu-hint {
@@ -2237,12 +2498,33 @@ td.del .wd {
   font-size: var(--fs-2);
 }
 
-.menu-item:hover:not(:disabled) {
+.menu-chevron {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--dim);
+}
+
+.menu-item:hover:not(:disabled),
+.menu-item:focus-visible,
+.menu-item.open {
   background: var(--select);
+  outline: none;
+}
+
+.menu-item:disabled .menu-lead,
+.menu-item:disabled .menu-chevron {
+  opacity: 0.5;
 }
 
 .menu-item.danger {
   color: var(--danger);
+}
+
+/* A submenu with explanations stays readable rather than one long line. */
+.menu.submenu {
+  max-width: 340px;
 }
 
 .menu-sep {
@@ -2884,12 +3166,6 @@ button.blame-tag:hover {
   fill: var(--select);
 }
 
-.meta dd.author-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 /* ---- pull requests ---- */
 
 .ci-icon {
@@ -2923,14 +3199,13 @@ button.blame-tag:hover {
   background: var(--select);
 }
 
-.side-pr {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: var(--r-1);
-}
-
-.side-pr:hover {
-  background: var(--select);
+.chip.side-pr {
+  flex: none;
+  gap: 3px;
+  padding: 0 5px;
+  font-size: var(--fs-1);
+  font-weight: 400;
+  line-height: 16px;
 }
 
 .side-pr-item .pr-number {
@@ -3211,16 +3486,71 @@ button.blame-tag:hover {
 
 /* ---- agent workspaces ---- */
 
-.ws-item {
+/* The agents queue, pinned above the filter: never scrolled away. A long
+   queue scrolls on its own, below its header. */
+.agent-queue {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: 45%;
+  border-bottom: 1px solid var(--border);
+}
+
+.agent-queue > header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 6px 4px 12px;
+}
+
+.queue-title {
+  margin: 0;
+  font-size: var(--fs-2);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.queue-tools {
+  display: flex;
+  margin-left: auto;
+}
+
+.queue-items {
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 6px;
+}
+
+.agent-queue .side-item {
+  padding-left: 12px;
+}
+
+.agent-queue .side-empty {
+  padding-left: 12px;
+}
+
+.agent-item {
   align-items: flex-start;
   padding-top: 5px;
   padding-bottom: 5px;
   contain-intrinsic-size: auto 46px;
 }
 
-.ws-item > svg:first-child,
-.ws-item > .ws-dot {
+.agent-item > .ws-dot {
   margin-top: 4px;
+}
+
+/* The state, in a word. Only what waits for you is coloured; the dot
+   carries the rest. */
+.ws-state {
+  flex: none;
+  font-size: var(--fs-1);
+  font-weight: 600;
+  color: var(--dim);
+}
+
+.ws-state[data-attention='needs-you'] {
+  color: var(--warn);
 }
 
 .ws-text {
@@ -3252,15 +3582,14 @@ button.blame-tag:hover {
   white-space: nowrap;
 }
 
-.ws-meta .chip {
+.ws-changed {
   flex: none;
-  padding: 0 5px;
-  font-size: var(--fs-1);
-  line-height: 16px;
-}
-
-.chip.ws-changed {
+  display: inline-flex;
+  align-items: center;
   gap: 3px;
+  font-size: var(--fs-1);
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
 }
 
 .ws-age {
@@ -3293,13 +3622,25 @@ button.blame-tag:hover {
   color: var(--text);
 }
 
-.side-pr.ws-pr {
-  flex: none;
-  align-items: center;
-  gap: 3px;
-  font-size: var(--fs-1);
-  font-weight: 400;
-  color: var(--dim);
+/* In the queue it costs its row's sentence no room: it sits over the end of
+   the line while shown, except where the agent waits for you. */
+.agent-item {
+  position: relative;
+}
+
+.agent-item:not([data-attention='needs-you']) .ws-term {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  background: var(--hover);
+}
+
+.agent-item.active:not([data-attention='needs-you']) .ws-term {
+  background: var(--select);
+}
+
+.agent-item .ws-term:hover {
+  background: var(--hover-2);
 }
 
 .ws-dot {
@@ -3327,45 +3668,9 @@ button.blame-tag:hover {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 30%, transparent);
 }
 
-/* ---- the attention queue ---- */
+/* ---- the attention queue's badges ---- */
 
-.ws-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 12px 3px 14px;
-  font-size: var(--fs-1);
-  font-weight: 600;
-  color: var(--dim);
-}
-
-.ws-group .count {
-  font-weight: 400;
-}
-
-.ws-group-needs-you {
-  color: var(--warn);
-}
-
-.ws-group-review {
-  color: var(--accent);
-}
-
-.ws-group-trouble {
-  color: var(--danger);
-}
-
-.chip.ws-state.needs-you {
-  flex: none;
-  padding: 0 5px;
-  font-size: var(--fs-1);
-  line-height: 16px;
-  background: color-mix(in srgb, var(--warn) 20%, transparent);
-  color: var(--warn);
-}
-
-/* Counts of workspaces that need you or are ready to review: on the
-   Workspaces section's header (open or not) and on each tab. */
+/* Counts of workspaces that need you or are ready to review, on each tab. */
 .attn-badge {
   flex: none;
   min-width: 17px;
@@ -3391,62 +3696,6 @@ button.blame-tag:hover {
 
 .attn-badge + .attn-badge {
   margin-left: 3px;
-}
-
-.side-toggle .attn-badge {
-  margin-left: 2px;
-}
-
-.ws-attention {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 12px 12px;
-  padding: 8px 10px;
-  border-radius: var(--r-2);
-  border: 1px solid var(--border);
-  background: var(--panel-2);
-  font-size: var(--fs-2);
-  line-height: 1.45;
-}
-
-.ws-attention > svg {
-  flex: none;
-}
-
-.ws-attention > span {
-  flex: 1;
-  min-width: 0;
-}
-
-.ws-attention .btn {
-  flex: none;
-}
-
-.ws-attention.needs-you {
-  border-color: color-mix(in srgb, var(--warn) 55%, transparent);
-  background: color-mix(in srgb, var(--warn) 10%, var(--panel));
-}
-
-.ws-attention.needs-you > svg {
-  color: var(--warn);
-}
-
-.ws-attention.review {
-  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
-}
-
-.ws-attention.review > svg {
-  color: var(--accent);
-}
-
-.ws-attention.trouble {
-  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
-}
-
-.ws-attention.quiet {
-  color: var(--dim);
 }
 
 .ws-dot.ws-stale {
@@ -3484,82 +3733,134 @@ button.blame-tag:hover {
   }
 }
 
-.chip.ws-pill {
-  gap: 6px;
+/* A workspace's panel, led by its state: a status line, the task, one
+   sentence, the next action; session details folded at the end. */
+.ws-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 16px 6px;
+  font-size: var(--fs-2);
+  min-width: 0;
+}
+
+.ws-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  font-weight: 600;
   color: var(--text);
 }
 
-.chip.ws-pill .ws-dot {
+.ws-pill .ws-dot {
   width: 8px;
   height: 8px;
   margin: 0;
 }
 
+.ws-pill[data-attention='needs-you'] {
+  color: var(--warn);
+}
+
+.ws-pill[data-attention='review'] {
+  color: var(--accent);
+}
+
+.ws-pill[data-attention='trouble'] {
+  color: var(--danger);
+}
+
+.ws-where {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.ws-status .pr-chip {
+  flex: none;
+}
+
 .ws-heading {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
+  gap: 4px;
   padding: 0 16px 12px;
 }
 
-.ws-path {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
+.ws-heading p {
+  margin: 0;
+}
+
+.ws-summary {
   color: var(--dim);
-  font-family: var(--mono);
-  font-size: var(--fs-2);
-  text-align: left;
 }
 
-.ws-path span {
-  overflow-wrap: anywhere;
+.ws-op,
+.ws-problems {
+  color: var(--warn);
 }
 
-.ws-path:hover {
-  color: var(--text);
+.ws-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 16px 14px;
 }
 
 .ws-actions .btn svg {
   flex: none;
 }
 
-.ws-reason {
-  margin: 0;
-  padding: 10px 16px;
+.ws-more {
+  padding-left: 7px;
+  padding-right: 7px;
+}
+
+.ws-details {
+  flex: none;
   border-top: 1px solid var(--border);
 }
 
-.ws-reason-stale,
-.ws-reason-failed {
-  color: var(--danger);
+.ws-details > summary {
+  padding: 10px 16px;
+  font-size: var(--fs-2);
+  font-weight: 600;
+  color: var(--dim);
+  cursor: pointer;
 }
 
-.ws-reason-idle {
-  color: var(--warn);
+.ws-details > summary:hover {
+  color: var(--text);
 }
 
-.ws-agent .meta {
-  border-top: none;
+.ws-details .meta {
+  border-top: 0;
   padding-top: 0;
+}
+
+/* Plain text that copies on click: teal is kept for what is current. */
+.ws-path,
+.ws-session {
+  color: var(--text);
+}
+
+.ws-path {
+  display: inline;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.ws-path svg {
+  vertical-align: -1px;
 }
 
 .ws-session {
   margin: 0;
   text-align: left;
   overflow-wrap: anywhere;
-}
-
-.ws-problems {
-  padding: 0 16px 10px;
-  color: var(--warn);
-  font-size: var(--fs-2);
-}
-
-.ws-op {
-  color: var(--warn);
 }
 
 .ws-commits .file-list {
@@ -3669,6 +3970,13 @@ button.blame-tag:hover {
   }
 }
 
+@keyframes drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
 @keyframes rise-in {
   from {
     opacity: 0;
@@ -3733,6 +4041,10 @@ button.blame-tag:hover {
   .detail > *,
   .side-items {
     animation: settle-in var(--dur-2) var(--ease) backwards;
+  }
+
+  .detail-drawer {
+    animation: drawer-in var(--dur-3) var(--ease) backwards;
   }
 
   .diff,

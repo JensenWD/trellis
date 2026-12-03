@@ -84,6 +84,8 @@ export default async function ({ page, port, work, check, ghState }) {
   check((await page.locator('.sidebar [data-ref="refs/heads/feature/login"] .side-pr .ci-fail').count()) === 1, 'branch shows its pull request');
   // A local branch of the same name, not pushed yet, is taken to be the head.
   check((await page.locator('.sidebar [data-ref="refs/heads/feature/search"] .side-pr .ci-pending').count()) === 1, 'same-named local branch');
+  check((await page.locator('.sidebar [data-ref="refs/heads/feature/search"] .side-pr').textContent()) === '#8 draft', 'a draft says so on the chip');
+  check((await page.locator('.sidebar [data-ref="refs/heads/feature/login"] .side-pr').textContent()) === '#7', 'its number on the branch');
   check((await page.locator('.sidebar [data-ref="refs/heads/main"] .side-pr').count()) === 0, "a fork's branch named main is not ours");
   check((await page.locator('.sidebar [data-ref="refs/heads/fix"] .side-pr .ci-pass').count()) === 1, 'my branch on my fork shows its pull request');
 

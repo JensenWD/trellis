@@ -1,17 +1,19 @@
 // The commit graph: a virtualised list of rows, each with ref badges, the
-// lane drawing computed by the Rust core, and commit metadata. Columns can be
-// resized, reordered and hidden; rows can be searched and filtered by author
-// (non-matching rows are dimmed, never removed: lanes are laid out over the
-// full list).
+// lane drawing computed by the Rust core, and commit metadata. Columns have
+// no header to read, only a thin strip above the rows: drag a border there to
+// resize one, right-click it to move, show or hide one. Rows can be searched
+// and filtered by author from the toolbar (non-matching rows are dimmed,
+// never removed: lanes are laid out over the full list).
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { PointerEvent as ReactPointerEvent } from 'react';
-import { Archive, Check, ChevronDown, ChevronUp, Cloud, GitBranch, Search, Tag, User, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Archive, Check, ChevronDown, ChevronUp, Cloud, GitBranch, Search, Tag, User, X } from 'lucide-react';
 import { branchMenu, checkoutRef, commitMenu, remoteBranch, syncedBranchMenu } from './actions.ts';
 import { Avatar, addGithubAvatars, avatarsEnabled, setAvatarsEnabled } from './Avatar.tsx';
 import { core } from './api.ts';
 import { NO_FILTER, isEmpty, isHidden } from './filter.ts';
 import type { RefInfo, Row, Snapshot } from './types.ts';
-import { formatDate, formatShortDate, laneColor, shortSha, useApp, useMinute } from './ui.tsx';
+import { formatDate, formatShortDate, keys, laneColor, shortSha, useApp, useMinute } from './ui.tsx';
 
 export const ROW_H = 34;
 const PAD = 14;
@@ -22,6 +24,7 @@ const MAX_AVATAR_LANES = 10;
 /** How long an author GitHub gave no answer for waits before being asked again. */
 const AVATAR_RETRY_MS = 60_000;
 const AVATAR = 22;
+const SEARCH_KEYS = keys('⌘F', 'Ctrl+F');
 
 /** Lanes get narrower when a history has many parallel branches, and wider
  *  when commits are drawn as pictures. */
@@ -46,6 +49,11 @@ const DEFAULT_HIDDEN: ColumnId[] = ['sha'];
 const PREFS_VERSION = 2;
 /** Dropped first, in this order, when the panel is too narrow for the message. */
 const AUTO_HIDE: ColumnId[] = ['date', 'author'];
+/** Below this panel width (a window under about 1150px with both side
+ *  panels open) the Branch / Tag column folds into the message, as badges
+ *  ahead of it: the message is what shrinks last. It folds sooner when the
+ *  shown columns leave the message no room: before any of them is dropped. */
+const FOLD_REFS_BELOW = 560;
 const COLUMNS_KEY = 'trellis.columns';
 
 interface ColumnPrefs {
@@ -254,6 +262,8 @@ interface RowProps {
   isHead: boolean;
   dim: boolean;
   fileCount: number;
+  /** The Branch / Tag column is folded: its badges lead the message. */
+  inlineRefs: boolean;
   /** The date column's text: an age for recent commits, so it changes with time. */
   when: string;
 }
@@ -271,6 +281,7 @@ const GraphRow = memo(function GraphRow({
   dim,
   fileCount,
   when,
+  inlineRefs,
 }: RowProps) {
   const ctx = useApp();
   const color = laneColor(row.color);
@@ -321,7 +332,13 @@ const GraphRow = memo(function GraphRow({
         );
       case 'subject':
         return (
-          <div key={c} className="cell subject">
+          <div key={c} className={`cell subject ${inlineRefs && refs?.length ? 'with-refs' : ''}`}>
+            {inlineRefs && !!refs?.length && (
+              <span className="inline-refs" data-tip={refs.length > 1 ? refs.map((p) => p.ref.short).join('\n') : undefined}>
+                <RefBadge pill={refs[0]} color={color} />
+                {refs.length > 1 && <span className="ref-more">+{refs.length - 1}</span>}
+              </span>
+            )}
             {row.kind === 'wip' ? (
               <span className="wip-label">
                 Uncommitted changes <span className="count">{fileCount}</span>
@@ -376,10 +393,13 @@ const GraphRow = memo(function GraphRow({
 
 export function Graph({
   snap,
+  searchSlot,
   revealRequest,
   onLoadMore,
 }: {
   snap: Snapshot;
+  /** Where the commit search goes: the toolbar's right edge. */
+  searchSlot: HTMLElement | null;
   revealRequest: { id: string; n: number } | null;
   onLoadMore: () => void;
 }) {
@@ -394,8 +414,6 @@ export function Graph({
   const [matchAt, setMatchAt] = useState(-1);
   const [prefs, setPrefs] = useState<ColumnPrefs>(loadColumns);
   const [avatars, setAvatars] = useState(avatarsEnabled);
-  const [dragging, setDragging] = useState<ColumnId | null>(null);
-  const [dropAt, setDropAt] = useState<{ column: ColumnId; after: boolean } | null>(null);
   const { rows } = snap;
   const filter = ctx.filter ?? NO_FILTER;
 
@@ -529,13 +547,18 @@ export function Graph({
   const width = (c: ColumnId) => prefs.widths[c] ?? (c === 'graph' ? autoGraph : COLUMNS[c].width);
   const graphWidth = width('graph');
 
-  // Columns the user shows, then the automatic hiding for narrow panels:
-  // date first, then author, until the message has room. A column the user
-  // hid stays hidden however wide the panel is. Memoized so rows only
-  // re-render when the columns really change.
+  // Columns the user shows, then the automatic folding and hiding for
+  // narrow panels: the refs fold into the message, then date, then author
+  // go, until the message has room. A column the user hid stays hidden
+  // however wide the panel is. Memoized so rows only re-render when the
+  // columns really change.
+  const shown = prefs.order.filter((c) => !prefs.hidden.includes(c));
+  const fixed = (l: ColumnId[]) => l.filter((c) => c !== 'subject').reduce((sum, c) => sum + width(c), 0);
+  // The refs fold before anything is dropped: also above the fixed width,
+  // when the message would otherwise lose the date first.
+  const inlineRefs = shown.includes('refs') && (size.w < FOLD_REFS_BELOW || size.w - fixed(shown) < COLUMNS.subject.min);
   const columnKey = (() => {
-    let list = prefs.order.filter((c) => !prefs.hidden.includes(c));
-    const fixed = (l: ColumnId[]) => l.filter((c) => c !== 'subject').reduce((sum, c) => sum + width(c), 0);
+    let list = inlineRefs ? shown.filter((c) => c !== 'refs') : shown;
     for (const c of AUTO_HIDE) {
       if (size.w - fixed(list) >= COLUMNS.subject.min) break;
       list = list.filter((x) => x !== c);
@@ -575,15 +598,35 @@ export function Graph({
     target.addEventListener('pointercancel', up);
   };
 
-  const drop = (target: ColumnId, after: boolean) => {
-    if (!dragging || dragging === target) return;
-    const order = prefs.order.filter((c) => c !== dragging);
-    order.splice(order.indexOf(target) + (after ? 1 : 0), 0, dragging);
+  /** Swaps a column with its neighbour on screen (hidden ones are skipped). */
+  const move = (c: ColumnId, by: -1 | 1) => {
+    const other = columns[columns.indexOf(c) + by];
+    if (!other) return;
+    const order = [...prefs.order];
+    const [i, j] = [order.indexOf(c), order.indexOf(other)];
+    [order[i], order[j]] = [order[j], order[i]];
     updatePrefs({ ...prefs, order });
   };
 
-  const columnMenu = (e: React.MouseEvent) =>
+  const columnMenu = (e: React.MouseEvent, at?: ColumnId) =>
     ctx.menu(e, [
+      ...(at
+        ? [
+            {
+              label: `Move ${COLUMNS[at].label} column left`,
+              icon: ArrowLeft,
+              disabled: columns.indexOf(at) <= 0,
+              onClick: () => move(at, -1),
+            },
+            {
+              label: `Move ${COLUMNS[at].label} column right`,
+              icon: ArrowRight,
+              disabled: columns.indexOf(at) >= columns.length - 1,
+              onClick: () => move(at, 1),
+            },
+            { separator: true },
+          ]
+        : []),
       ...DEFAULT_ORDER.filter((c) => c !== 'subject').map((c) => {
         const hidden = prefs.hidden.includes(c);
         return {
@@ -639,91 +682,20 @@ export function Graph({
           </button>
         </div>
       )}
-      <div className="graph-head" role="row" onContextMenu={columnMenu}>
+      {/* Column names for assistive technology; on screen, a strip to grab. */}
+      <div className="graph-head" role="row" onContextMenu={(e) => columnMenu(e)}>
         {columns.map((c) => (
           <div
             key={c}
-            className={`cell head-${c} ${dragging === c ? 'dragging' : ''} ${dropAt?.column === c ? (dropAt.after ? 'drop-after' : 'drop-before') : ''}`}
-            onDragOver={(e) => {
-              if (!dragging || dragging === c) return;
-              e.preventDefault();
-              const box = e.currentTarget.getBoundingClientRect();
-              setDropAt({ column: c, after: e.clientX > box.left + box.width / 2 });
-            }}
-            onDragLeave={() => setDropAt(null)}
-            onDrop={(e) => {
-              e.preventDefault();
-              if (dropAt) drop(dropAt.column, dropAt.after);
-              setDropAt(null);
-              setDragging(null);
+            className={`cell head-${c}`}
+            role="columnheader"
+            data-tip="Drag a border to resize; right-click to move, show or hide columns"
+            onContextMenu={(e) => {
+              e.stopPropagation();
+              columnMenu(e, c);
             }}
           >
-            {c === 'subject' ? (
-              <div className="search">
-                <Search size={13} />
-                <input
-                  type="search"
-                  aria-label="Search commits"
-                  placeholder="Search commits, authors, hashes…"
-                  value={query}
-                  spellCheck={false}
-                  onChange={(e) => {
-                    setQuery(e.target.value);
-                    setMatchAt(-1);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') jump(e.shiftKey ? -1 : 1);
-                    if (e.key === 'Escape') setQuery('');
-                  }}
-                />
-                {author !== null && (
-                  <span className="chip author-chip" data-tip={`Only commits by ${author} are highlighted`}>
-                    by {author}
-                    <button aria-label="Clear author filter" onClick={() => setAuthor(null)}>
-                      <X size={11} />
-                    </button>
-                  </span>
-                )}
-                {matches && (
-                  <>
-                    <span className="match-count">
-                      {matchAt >= 0 && matches.length ? `${matchAt + 1} of ${matches.length}` : `${matches.length} found`}
-                    </span>
-                    <button className="icon-btn" aria-label="Previous match" disabled={!matches.length} onClick={() => jump(-1)}>
-                      <ChevronUp size={14} />
-                    </button>
-                    <button className="icon-btn" aria-label="Next match" disabled={!matches.length} onClick={() => jump(1)}>
-                      <ChevronDown size={14} />
-                    </button>
-                  </>
-                )}
-                <button
-                  className={`icon-btn ${author !== null ? 'on' : ''}`}
-                  aria-label="Filter by author"
-                  data-tip="Filter by author"
-                  onClick={authorMenu}
-                >
-                  <User size={14} />
-                </button>
-              </div>
-            ) : (
-              <span
-                className="head-label"
-                draggable
-                data-tip="Drag to reorder; right-click to show or hide columns"
-                onDragStart={(e) => {
-                  e.dataTransfer.effectAllowed = 'move';
-                  e.dataTransfer.setData('text/plain', c);
-                  setDragging(c);
-                }}
-                onDragEnd={() => {
-                  setDragging(null);
-                  setDropAt(null);
-                }}
-              >
-                {COLUMNS[c].label}
-              </span>
-            )}
+            <span className="head-label">{COLUMNS[c].label}</span>
             {c !== 'subject' && (
               <span
                 className="col-resize"
@@ -741,6 +713,63 @@ export function Graph({
           </div>
         ))}
       </div>
+      {searchSlot &&
+        createPortal(
+          <div className="search">
+            <Search size={13} />
+            <input
+              type="search"
+              aria-label="Search commits"
+              placeholder="Search commits"
+              value={query}
+              spellCheck={false}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setMatchAt(-1);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') jump(e.shiftKey ? -1 : 1);
+                if (e.key === 'Escape') {
+                  // The search's own: a diff or file open over the graph stays.
+                  e.stopPropagation();
+                  if (query) setQuery('');
+                  else e.currentTarget.blur();
+                }
+              }}
+            />
+            {!query && author === null && <kbd className="search-keys">{SEARCH_KEYS}</kbd>}
+            {author !== null && (
+              <span className="chip author-chip" data-tip={`Only commits by ${author} are highlighted`}>
+                by {author}
+                <button aria-label="Clear author filter" onClick={() => setAuthor(null)}>
+                  <X size={11} />
+                </button>
+              </span>
+            )}
+            {matches && (
+              <>
+                <span className="match-count">
+                  {matchAt >= 0 && matches.length ? `${matchAt + 1} of ${matches.length}` : `${matches.length} found`}
+                </span>
+                <button className="icon-btn" aria-label="Previous match" disabled={!matches.length} onClick={() => jump(-1)}>
+                  <ChevronUp size={14} />
+                </button>
+                <button className="icon-btn" aria-label="Next match" disabled={!matches.length} onClick={() => jump(1)}>
+                  <ChevronDown size={14} />
+                </button>
+              </>
+            )}
+            <button
+              className={`icon-btn ${author !== null ? 'on' : ''}`}
+              aria-label="Filter by author"
+              data-tip="Filter by author"
+              onClick={authorMenu}
+            >
+              <User size={14} />
+            </button>
+          </div>,
+          searchSlot,
+        )}
       <div
         className="graph-scroll"
         ref={scroller}
@@ -764,6 +793,7 @@ export function Graph({
                 isHead={row.id === snap.head}
                 dim={matchSet !== null && !matchSet.has(first + i)}
                 fileCount={snap.files.length}
+                inlineRefs={inlineRefs}
                 when={formatShortDate(row.date, now)}
               />
             ))}

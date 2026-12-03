@@ -17,7 +17,10 @@ export default async function ({ page, port, work, check }) {
   await open(page, port, work);
   const toggles = page.locator('.sidebar .side-toggle');
   const states = await toggles.evaluateAll((els) => els.map((e) => e.getAttribute('aria-expanded')));
-  check(states.length === 5 && states.every((s) => s === 'false'), 'every section starts collapsed', states);
+  const titles = await toggles.locator('span:not(.count)').allTextContents();
+  check(JSON.stringify(titles) === JSON.stringify(['Branches', 'Worktrees', 'Remotes', 'Tags and stashes']), 'branches first, then worktrees, remotes, tags and stashes', titles);
+  check(states.every((s) => s === 'false'), 'every section starts collapsed', states);
+  check((await page.locator('.sidebar > .agent-queue + .side-filter').count()) === 1, 'the agents queue pinned above them');
   check((await page.locator('.sidebar [data-ref]').count()) === 0, 'no refs shown while collapsed');
 
   await page.click('.sidebar [data-section="local"]');

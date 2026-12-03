@@ -51,3 +51,30 @@ export async function expandSidebar(page) {
   }
   throw new Error('sidebar did not finish expanding');
 }
+
+/** The toolbar's ••• menu holds undo and redo (besides ⌘Z and ⇧⌘Z). */
+const moreActions = (page) => page.click('.app:not([hidden]) .toolbar button[aria-label="More actions"]');
+
+export async function undo(page) {
+  await moreActions(page);
+  await page.click('.menu-item:has(.menu-label:text-matches("^Undo: "))');
+}
+
+export async function redo(page) {
+  await moreActions(page);
+  await page.click('.menu-item:has(.menu-label:text-matches("^Redo: "))');
+}
+
+/** What undo would undo, as the menu names it: `Undo: Merge feature/x`. */
+export async function undoLabel(page) {
+  await moreActions(page);
+  const label = await page.locator('.menu-item .menu-label').first().textContent();
+  await page.keyboard.press('Escape');
+  return label;
+}
+
+/** An item of the toolbar's Stash ▾ menu. */
+export async function stashMenu(page, label) {
+  await page.click('.app:not([hidden]) .tool-btn:has-text("Stash")');
+  await page.click(`.menu-item:has-text("${label}")`);
+}

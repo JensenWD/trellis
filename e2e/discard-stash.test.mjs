@@ -1,10 +1,9 @@
 // Discards can be undone; several working-tree files can be selected and
 // stashed together; one file can be applied from a stash.
 import fs from 'node:fs';
-import { expandSidebar, git, idle, open } from './lib.mjs';
+import { expandSidebar, git, idle, open, undo, undoLabel } from './lib.mjs';
 
 export default async function ({ page, port, work, check }) {
-  const tool = (label) => page.locator(`.app:not([hidden]) .tool-btn:has-text("${label}")`);
   const unstaged = page.locator('.file-group:has(header:has-text("Unstaged")), .file-group:has([aria-label="Unstaged files"])').first();
   const row = (path) => unstaged.locator(`.file-row[data-path="${path}"]`);
   const readme = fs.readFileSync(`${work}/README.md`, 'utf8');
@@ -19,8 +18,8 @@ export default async function ({ page, port, work, check }) {
   await idle(page);
   check(fs.readFileSync(`${work}/README.md`, 'utf8') === '# Fixture\n', 'file discarded');
   check(await page.locator('.toast:has-text("Undo with")').count() === 1, 'toast points at undo');
-  check((await tool('Undo').getAttribute('data-tip')) === 'Undo: Discard changes to README.md', 'undo names the discard');
-  await tool('Undo').click();
+  check((await undoLabel(page)) === 'Undo: Discard changes to README.md', 'undo names the discard');
+  await undo(page);
   await idle(page);
   check(fs.readFileSync(`${work}/README.md`, 'utf8') === readme, 'undo brings the discarded change back');
 
@@ -56,7 +55,7 @@ export default async function ({ page, port, work, check }) {
   // Apply a single file from the new stash.
   await expandSidebar(page);
   await page.click('.sidebar .side-item:has-text("Two of them")');
-  await page.waitForSelector('.detail h2:text-is("Stash")');
+  await page.waitForSelector('.detail .commit-kind:text-is("Stash")');
   const stashRow = (path) => page.locator(`.detail .file-row:has(.file-name:text-is("${path}"))`);
   check(await stashRow('notes.txt').locator('.status-new').count() === 1, 'the stash lists its untracked file');
   await stashRow('notes.txt').hover();
