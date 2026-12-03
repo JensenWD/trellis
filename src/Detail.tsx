@@ -22,6 +22,8 @@ import {
 import { core } from './api.ts';
 import { Avatar, avatarsEnabled } from './Avatar.tsx';
 import { Markdown } from './markdown.tsx';
+import { Before, places, settle } from './motion.tsx';
+import type { Places } from './motion.tsx';
 import { Splitter } from './panes.tsx';
 import type { CommitDetail, CommitInfo, DiffSpec, FileStatus } from './types.ts';
 import { FilePath, StatusBadge, formatDate, shortSha, useApp } from './ui.tsx';
@@ -59,6 +61,8 @@ function WipFile({
       aria-selected={selected}
       tabIndex={0}
       data-path={file.path}
+      data-flip={`${staged ? 'staged' : 'unstaged'}:${file.path}`}
+      data-flip-from={`${staged ? 'unstaged' : 'staged'}:${file.path}`}
       data-tip={file.conflicted ? 'Conflicted: click to resolve' : undefined}
       onClick={(e) => onPick(e, open)}
       onKeyDown={(e) => e.key === 'Enter' && onPick(e, open)}
@@ -172,6 +176,12 @@ function WipPanel() {
   const unstaged = snap.files.filter((f) => f.y !== '.' || f.conflicted);
   const staged = snap.files.filter((f) => f.x !== '.' && !f.conflicted);
   const conflicts = snap.files.filter((f) => f.conflicted).length;
+
+  // A file staged or unstaged travels to the other list, and the rows it
+  // leaves close the gap.
+  const panel = useRef<HTMLDivElement | null>(null);
+  const lists = `${filePaths(unstaged).join('\n')}\n\n${filePaths(staged).join('\n')}`;
+  const shownLists = useRef(lists);
 
   // Several files can be selected in one list at a time (⌘/Ctrl-click,
   // Shift-click); the list's header buttons then act on the selection.
@@ -343,7 +353,14 @@ function WipPanel() {
   };
 
   return (
-    <div className="detail wip-panel">
+    <div className="detail wip-panel" ref={panel}>
+      <Before<Places>
+        take={() => (shownLists.current === lists ? null : places(panel.current))}
+        apply={(before) => {
+          shownLists.current = lists;
+          settle(panel.current, before);
+        }}
+      />
       <div className="detail-title">
         <h2>Uncommitted changes</h2>
         <span className="dim">on {snap.branch ?? 'detached HEAD'}</span>
