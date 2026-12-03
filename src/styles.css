@@ -519,6 +519,24 @@ h2 {
   font-weight: 400;
 }
 
+/* The header's count of its tabs' agents, folding in and out with them. */
+.group-badges {
+  display: flex;
+  flex: none;
+  overflow: hidden;
+}
+
+/* A tab dragged over the header goes into the group. */
+.group-head.drop-into {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* A collapsing group's tabs on their way out of sight (src/motion.tsx). */
+.tab.folding {
+  pointer-events: none;
+}
+
 /* An open group's tabs carry its colour along their top edge. */
 .tab.grouped {
   box-shadow: inset 0 2px 0 color-mix(in srgb, var(--accent) 55%, transparent);

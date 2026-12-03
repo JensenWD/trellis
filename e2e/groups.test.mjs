@@ -299,4 +299,107 @@ export default async function ({ page, port, work, check }) {
   check((await page.locator('.tabs .tab:not([role="tab"])').count()) === 0, 'opened again, nothing folds away');
   check(same(await names(), ['work', 'work-extra', 'other']), 'the closed tab is gone', await names());
   await page.emulateMedia({ reducedMotion: 'reduce' });
+
+  // ---- dropping a tab into a group ----
+  const headOf = (name) => page.locator(`.group-head:has(.group-name:text-is("${name}"))`);
+  const groupsNow = async () => Object.fromEntries(((await saved()).groups ?? []).map((g) => [g.name, [g.collapsed, [...g.paths].sort()]]));
+  const middle = async (loc) => {
+    const b = await loc.boundingBox();
+    return b.x + b.width / 2;
+  };
+  await session([{ name: 'Solo', collapsed: true, paths: [extra] }]);
+  await page.reload();
+  await shown();
+  const solo = headOf('Solo');
+  await page.waitForSelector('.group-head .attn-badge.working');
+  check((await working(solo).textContent()) === '1', 'a collapsed group of one counts its agent');
+
+  // Onto a collapsed group's header: in, and it stays collapsed.
+  await drag(tabNamed('other'), await middle(solo), async () => {
+    check(await solo.evaluate((el) => el.classList.contains('drop-into')), 'over the header, the header lights up');
+    check((await page.locator('.drop-before, .drop-after').count()) === 0, 'and no bar shows: it goes in at the end');
+  });
+  check(same(await groupsNow(), { Solo: [true, [extra, other].sort()] }), 'dropped on the header, it joins the group', await groupsNow());
+  check(same(await names(), ['work', 'work-hotfix']), 'which stays collapsed', await names());
+  await page.waitForFunction(() => document.querySelector('.group-head .attn-badge.working')?.textContent === '2');
+  check(true, 'its header counts the agent it brought');
+  check((await page.locator('.drop-into').count()) === 0, 'the header is lit no longer');
+
+  // The tab in front dropped into a collapsed group: the next one in sight comes forward.
+  check((await active()) === 'work', 'work in front');
+  await drag(tabNamed('work'), await middle(solo));
+  check(same(await groupsNow(), { Solo: [true, [extra, other, work].sort()] }), 'the tab in front goes in too', await groupsNow());
+  check((await active()) === 'work-hotfix', 'and the tab in sight comes forward');
+
+  // The ends of the header still mean before and after the group.
+  const soloBox = await solo.boundingBox();
+  await drag(tabNamed('work-hotfix'), soloBox.x + 2, async () => {
+    check((await page.locator('.drop-into').count()) === 0 && (await solo.evaluate((el) => el.classList.contains('drop-before'))), 'at its very start, the bar before the group');
+  });
+  check(same(await groupsNow(), { Solo: [true, [extra, other, work].sort()] }) && (await saved()).paths[0] === hotfix, 'dropped before it, not in it', (await saved()).paths);
+
+  // Onto an open group's header: in, at its end.
+  await solo.click();
+  await drag(tabNamed('work-hotfix'), await middle(solo));
+  check(same((await saved()).groups[0].paths.slice(-1), [hotfix]), 'onto an open group’s header: in, at its end', (await saved()).groups);
+  check((await solo.getAttribute('aria-expanded')) === 'true', 'it stays open');
+  await tabNamed('work-hotfix').click({ button: 'right' });
+  await item(top, 'Remove from group').click();
+
+  // Onto a tab of a group of one: it joins that group, where it drops.
+  await tabNamed('work-hotfix').click({ button: 'right' });
+  await item(top, 'Add tab to new group').click();
+  await page.keyboard.press('Enter');
+  await drag(tabNamed('work'), await middle(tabNamed('work-hotfix')), async () => {
+    check(await headOf('Group 1').evaluate((el) => el.classList.contains('drop-into')), "over a group's tab, its header lights up too");
+  });
+  check(same(await groupsNow(), { Solo: [false, [extra, other].sort()], 'Group 1': [false, [hotfix, work].sort()] }), 'dropped on a tab of a group of one, it joins it', await groupsNow());
+  check(same(await names(), ['work-extra', 'other', 'work', 'work-hotfix']), 'before the tab it was dropped on', await names());
+
+  // ---- folding ----
+  // With reduced motion (as all these tests run), a group collapses at once.
+  await solo.click();
+  check((await page.locator('.tab.folding').count()) === 0 && same(await names(), ['work', 'work-hotfix']), 'reduced motion: collapsed at once');
+  await solo.click();
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const folding = page.locator('.tab.folding');
+  const folds = () => page.locator('.tab').evaluateAll((els) => els.filter((e) => e.getAnimations().some((a) => a.id === 'fold' && a.playState === 'running')).length);
+  const settled = async () => {
+    await page.waitForTimeout(600);
+    const tabsNow = await page.locator('.tab').evaluateAll((els) => els.map((e) => ({ w: e.getBoundingClientRect().width, overflow: e.style.overflow, inert: e.inert })));
+    return tabsNow.every((t) => t.w >= 100 && t.overflow === '' && !t.inert);
+  };
+  await solo.click();
+  check((await folding.count()) === 2, 'collapsing, its tabs stay drawn while they fold', await folding.count());
+  check((await folds()) === 2, 'each folding shut');
+  check(await folding.first().evaluate((el) => el.inert && el.getAttribute('aria-hidden') === 'true'), 'out of reach meanwhile');
+  check((await solo.locator('.group-badges').count()) === 1, 'the header’s count folds in');
+  await page.waitForTimeout(600);
+  check((await folding.count()) === 0 && same(await names(), ['work', 'work-hotfix']), 'then they are gone', await names());
+  await solo.click();
+  check((await folds()) === 2, 'opening, its tabs fold open');
+  check((await solo.locator('.group-badges[aria-hidden="true"]').count()) === 1, 'and the header’s count folds away');
+  check(await settled(), 'and end at their own widths');
+  check((await solo.locator('.group-badges').count()) === 0, 'the header’s count gone');
+
+  // Twice quickly (the second part way through the fold, without waiting
+  // for the header to hold still): it ends open, nothing left half folded.
+  await solo.evaluate((el) => new Promise((done) => { el.click(); setTimeout(() => { el.click(); done(); }, 60); }));
+  check((await folds()) === 2, 'the second click turns the fold around');
+  check(await settled(), 'collapsed and opened again at once: every tab at its width, none inert');
+  check(same(await names(), ['work-extra', 'other', 'work', 'work-hotfix']) && (await folding.count()) === 0, 'all there', await names());
+
+  // Ungrouped while folding shut: its tabs stand at their widths again.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Animation.enable');
+  await cdp.send('Animation.setPlaybackRate', { playbackRate: 0.1 });
+  await solo.click({ force: true });
+  await solo.click({ button: 'right', force: true });
+  check((await folding.count()) === 2, 'still folding when the menu opens');
+  await item(top, 'Ungroup').click();
+  await page.waitForTimeout(100);
+  const after = await page.locator('.tab').evaluateAll((els) => els.map((e) => ({ w: e.getBoundingClientRect().width, inert: e.inert })));
+  check(after.length === 4 && after.every((t) => t.w >= 100 && !t.inert), 'ungrouped while folding: its tabs at their widths, in reach', after);
+  await cdp.send('Animation.setPlaybackRate', { playbackRate: 1 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
 }

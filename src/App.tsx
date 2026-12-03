@@ -1,5 +1,5 @@
 // The window shell: repository tabs, the welcome screen and app-wide overlays.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import {
   ArrowLeft,
@@ -28,7 +28,7 @@ import type { Shell } from './RepoView.tsx';
 import type { Queued, Recents, RepoInfo } from './types.ts';
 import { AttentionBadge, arrivalMessage, attentionWords } from './workspaces.ts';
 import { ContextMenu, Dialog, IS_MAC, Toasts, Tooltips, baseName, keys, readJson, writeJson } from './ui.tsx';
-import { Leaving, useLeaving } from './motion.tsx';
+import { DUR, FoldIn, Leaving, foldAcross, motionOff, play, useLeaving } from './motion.tsx';
 import type { Answers, AskConfig, MenuItem, Toast, ToastMessage } from './ui.tsx';
 
 const RECENT_KEY = 'trellis.recent';
@@ -37,6 +37,9 @@ const TABS_KEY = 'trellis.tabs';
 const ALIASES_KEY = 'trellis.aliases';
 /** How far (px) a press must move before it drags a tab rather than clicks it. */
 const DRAG_THRESHOLD = 4;
+/** The ends of a group's header (px) that stand for the gaps before and
+ *  after the group when a tab is dragged; the rest of it takes the tab in. */
+const HEAD_EDGE = 6;
 /** How often the attention queue is read where the app shell can't (a browser). */
 const ATTENTION_EVERY = 10_000;
 const NO_QUEUE: Queued[] = [];
@@ -201,7 +204,11 @@ export function App() {
   /** The same for a group's name. */
   const [editingGroup, setEditingGroup] = useState<{ id: number; keyboard: boolean } | null>(null);
   /** A tab being dragged, and the gap (0…tabs.length) it would drop into; null: where it is. */
-  const [drag, setDrag] = useState<{ id: number; slot: number | null } | null>(null);
+  /** `into`: the group it would join (another than its own), and `header`:
+   *  over that group's header, so at the group's end rather than at `slot`. */
+  const [drag, setDrag] = useState<{ id: number; slot: number | null; into: number | null; header: boolean } | null>(null);
+  /** Groups whose tabs are folding shut or opening out (not with reduced motion). */
+  const [folding, setFolding] = useState<Map<number, 'closing' | 'opening'>>(new Map());
   const barRef = useRef<HTMLDivElement | null>(null);
   /** Set for the click that ends a drag, so dropping a tab doesn't also select it. */
   const swallowClick = useRef(false);
@@ -219,14 +226,32 @@ export function App() {
    *  once rather than fold away, as they were never shown. Ids aren't reused. */
   const closedUnseen = useRef(new Set<number>());
 
-  /** Sets the tabs (and groups), tidied: see `tidy`. */
-  const apply = useCallback((list: Tab[], groupList: Group[] = groupsRef.current) => {
-    const [t, g] = tidy(list, groupList);
-    tabsRef.current = t;
-    groupsRef.current = g;
-    setTabs(t);
-    setGroups(g);
+  /** Sets the groups. One that collapses or opens folds its tabs shut or
+   *  open (see the layout effect below). */
+  const setGroupList = useCallback((next: Group[]) => {
+    const before = new Map(groupsRef.current.map((g) => [g.id, g.collapsed]));
+    groupsRef.current = next;
+    setGroups(next);
+    if (motionOff()) return;
+    const turned = next.filter((g) => before.has(g.id) && before.get(g.id) !== g.collapsed);
+    if (turned.length)
+      setFolding((m) => {
+        const n = new Map(m);
+        for (const g of turned) n.set(g.id, g.collapsed ? 'closing' : 'opening');
+        return n;
+      });
   }, []);
+
+  /** Sets the tabs (and groups), tidied: see `tidy`. */
+  const apply = useCallback(
+    (list: Tab[], groupList: Group[] = groupsRef.current) => {
+      const [t, g] = tidy(list, groupList);
+      tabsRef.current = t;
+      setTabs(t);
+      setGroupList(g);
+    },
+    [setGroupList],
+  );
 
   /** Whether a tab is out of sight, in a collapsed group. */
   const hidden = useCallback(
@@ -235,10 +260,21 @@ export function App() {
   );
 
   /** Sets a group's fields. */
-  const changeGroup = useCallback((id: number, change: Partial<Omit<Group, 'id'>>) => {
-    groupsRef.current = groupsRef.current.map((g) => (g.id === id ? { ...g, ...change } : g));
-    setGroups(groupsRef.current);
-  }, []);
+  const changeGroup = useCallback(
+    (id: number, change: Partial<Omit<Group, 'id'>>) => setGroupList(groupsRef.current.map((g) => (g.id === id ? { ...g, ...change } : g))),
+    [setGroupList],
+  );
+
+  /** If the tab in front is out of sight (in a collapsed group), the nearest
+   *  tab in sight comes forward, after it or else before it. */
+  const surface = useCallback(() => {
+    const list = tabsRef.current;
+    const at = list.findIndex((t) => t.id === activeRef.current);
+    if (at < 0 || !hidden(list[at])) return;
+    const seen = (l: Tab[]) => l.filter((t) => !hidden(t));
+    const next = seen(list.slice(at + 1))[0] ?? seen(list.slice(0, at)).pop();
+    if (next) setActiveId(next.id);
+  }, [hidden]);
 
   /** Brings a tab to the front, opening the group it is in. */
   const select = useCallback(
@@ -286,9 +322,9 @@ export function App() {
   }, []);
 
   /** Puts a tab into group `group` (null: out of any), after the group's
-   *  other tabs, and opens the group. */
+   *  other tabs, and opens the group (unless `open` is false). */
   const intoGroup = useCallback(
-    (id: number, group: number | null) => {
+    (id: number, group: number | null, open = true) => {
       const list = tabsRef.current;
       const tab = list.find((t) => t.id === id);
       if (!tab || tab.group === group) return;
@@ -301,7 +337,7 @@ export function App() {
       rest.splice(at, 0, { ...tab, group });
       apply(
         rest,
-        group === null ? groupsRef.current : groupsRef.current.map((g) => (g.id === group ? { ...g, collapsed: false } : g)),
+        group === null || !open ? groupsRef.current : groupsRef.current.map((g) => (g.id === group ? { ...g, collapsed: false } : g)),
       );
     },
     [apply],
@@ -353,9 +389,10 @@ export function App() {
    * also the saved order). Dropped between two tabs of a group, it joins
    * that group; next to the tabs of its own group (or anywhere, if it is
    * its group's only tab), it stays in it; anywhere else it leaves its group.
+   * `into`: dropped over a group's tabs, it joins that group whatever the gap.
    */
   const dropTab = useCallback(
-    (id: number, gap: number) => {
+    (id: number, gap: number, into: number | null = null) => {
       const list = tabsRef.current;
       const from = list.findIndex((t) => t.id === id);
       if (from < 0) return;
@@ -365,7 +402,9 @@ export function App() {
       const [before, after] = [rest[to - 1], rest[to]];
       const alone = tab.group !== null && !rest.some((t) => t.group === tab.group);
       const group =
-        before && after && before.group !== null && before.group === after.group
+        into !== null
+          ? into
+          : before && after && before.group !== null && before.group === after.group
           ? before.group
           : tab.group !== null && (alone || before?.group === tab.group || after?.group === tab.group)
             ? tab.group
@@ -399,16 +438,67 @@ export function App() {
       const group = groupsRef.current.find((g) => g.id === id);
       if (!group) return;
       changeGroup(id, { collapsed: !group.collapsed });
-      if (group.collapsed) return;
-      const list = tabsRef.current;
-      const at = list.findIndex((t) => t.id === activeRef.current);
-      if (at < 0 || list[at].group !== id) return;
-      const out = (l: Tab[]) => l.filter((t) => t.group !== id && !hidden(t));
-      const next = out(list.slice(at + 1))[0] ?? out(list.slice(0, at)).pop();
-      if (next) setActiveId(next.id);
+      surface();
     },
-    [changeGroup, hidden],
+    [changeGroup, surface],
   );
+
+  /** A tab dropped on a group's header: into the group, at its end. A
+   *  collapsed group stays so (its header gives a nod), and if the tab was
+   *  in front, the nearest tab in sight comes forward. */
+  const dropInto = useCallback(
+    (id: number, group: number) => {
+      intoGroup(id, group, false);
+      surface();
+      const head = barRef.current?.querySelector(`.group-head[data-group="${group}"]`);
+      if (head) play(head, 'took', [{ transform: 'scale(1)' }, { transform: 'scale(1.08)' }, { transform: 'scale(1)' }], { duration: 260 });
+    },
+    [intoGroup, surface],
+  );
+
+  // A group collapsing or opening folds its tabs shut or open: the tabs of
+  // a collapsing one are still drawn (inert) until they have folded away.
+  // However a fold ends (it finishes, is taken over by the opposite fold,
+  // or its group goes), the group leaves `folding`, once.
+  const lastCollapsed = useRef(new Map<number, boolean>());
+  const folds = useRef(new Map<number, Animation[]>());
+  const endFold = useCallback((id: number) => {
+    folds.current.delete(id);
+    setFolding((m) => {
+      if (!m.has(id)) return m;
+      const n = new Map(m);
+      n.delete(id);
+      return n;
+    });
+  }, []);
+  useLayoutEffect(() => {
+    // A group gone mid-fold (ungrouped, closed): its tabs, drawn anew outside
+    // it or gone, take their animations with them; only its state is left.
+    const known = new Set(groups.map((g) => g.id));
+    for (const id of folding.keys()) if (!known.has(id)) endFold(id);
+    for (const id of lastCollapsed.current.keys()) if (!known.has(id)) lastCollapsed.current.delete(id);
+    for (const g of groups) {
+      const was = lastCollapsed.current.get(g.id);
+      lastCollapsed.current.set(g.id, g.collapsed);
+      if (was === undefined || was === g.collapsed) continue;
+      const members = [...(barRef.current?.querySelectorAll<HTMLElement>(`.tab[data-member="${g.id}"]`) ?? [])];
+      const running = folds.current.get(g.id);
+      // Part way through the other fold: from where it got to.
+      const widths = running ? members.map((el) => el.getBoundingClientRect().width) : [];
+      for (const a of running ?? []) a.cancel();
+      const moving = members.flatMap((el, i) => foldAcross(el, !g.collapsed, running ? widths[i] : undefined) ?? []);
+      if (!moving.length) {
+        endFold(g.id);
+        continue;
+      }
+      folds.current.set(g.id, moving);
+      const done = () => folds.current.get(g.id) === moving && endFold(g.id);
+      void Promise.allSettled(moving.map((a) => a.finished)).then(done);
+      // Should one never settle (its tab taken out of the page), all the same.
+      window.setTimeout(done, DUR * 5);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groups, endFold]);
 
   /** Sets (or, with an empty name, removes) the custom name of a repository. */
   const setAlias = useCallback((path: string, name: string | null) => {
@@ -789,7 +879,9 @@ export function App() {
   // changes only on release, so nothing moves under the pointer mid-drag.
   // The gaps are counted in the whole tab order, the tabs of collapsed groups
   // included: each tab in sight, and each collapsed group's header, stands for
-  // the gap before it (`data-slot`: its first tab).
+  // the gap before it (`data-slot`: its first tab). Over another group's tabs
+  // the tab joins that group where it drops; over a group's header (short of
+  // its ends), at the group's end, the header lit to say so.
   const startDrag = (e: ReactPointerEvent<HTMLDivElement>, id: number) => {
     if (e.button !== 0 || tabsRef.current.length < 2) return;
     if (e.target instanceof Element && e.target.closest('button, input')) return;
@@ -799,20 +891,42 @@ export function App() {
     let started = false;
     let cancelled = false;
     let slot: number | null = null;
+    let into: number | null = null;
+    let header = false;
     const index = () => tabsRef.current.findIndex((t) => t.id === id);
-    // The gap (0…tabs.length) nearest the pointer, or null where the tab already is.
-    const slotAt = (x: number) => {
+    // The gap (0…tabs.length) nearest the pointer.
+    const gapAt = (x: number) => {
       const list = tabsRef.current;
-      let gap = list.length;
       for (const t of barRef.current?.querySelectorAll<HTMLElement>('[data-slot]') ?? []) {
         const r = t.getBoundingClientRect();
-        if (x <= r.left + r.width / 2) {
-          gap = list.findIndex((x) => x.id === Number(t.dataset.slot));
-          break;
-        }
+        if (x <= r.left + r.width / 2) return list.findIndex((x) => x.id === Number(t.dataset.slot));
       }
+      return list.length;
+    };
+    // The group the pointer is over: its header, or one of its tabs in sight.
+    const groupAt = (x: number): { group: number; header: boolean } | null => {
+      const bar = barRef.current;
+      for (const h of bar?.querySelectorAll<HTMLElement>('.group-head') ?? []) {
+        const r = h.getBoundingClientRect();
+        if (x >= r.left + HEAD_EDGE && x <= r.right - HEAD_EDGE) return { group: Number(h.dataset.group), header: true };
+      }
+      for (const t of bar?.querySelectorAll<HTMLElement>('.tab[data-member]:not(.folding)') ?? []) {
+        const r = t.getBoundingClientRect();
+        if (x >= r.left && x <= r.right) return { group: Number(t.dataset.member), header: false };
+      }
+      return null;
+    };
+    /** Where a release at `x` would put the tab. */
+    const target = (x: number) => {
       const at = index();
-      return gap < 0 || gap === at || gap === at + 1 ? null : gap;
+      const over = groupAt(x);
+      // Joining another group; over its own group, it moves as any tab would.
+      const joins = over && over.group !== tabsRef.current[at]?.group ? over : null;
+      if (joins?.header) return { slot: null, into: joins.group, header: true };
+      const gap = gapAt(x);
+      // Where it is already: nothing to do, unless that joins a group.
+      const still = gap < 0 || ((gap === at || gap === at + 1) && !joins);
+      return { slot: still ? null : gap, into: joins?.group ?? null, header: false };
     };
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId || cancelled) return;
@@ -836,10 +950,10 @@ export function App() {
         if (ev.clientX < box.left + 32) bar.scrollLeft -= 12;
         else if (ev.clientX > box.right - 32) bar.scrollLeft += 12;
       }
-      const next = slotAt(ev.clientX);
-      if (first || next !== slot) {
-        slot = next;
-        setDrag({ id, slot });
+      const next = target(ev.clientX);
+      if (first || next.slot !== slot || next.into !== into || next.header !== header) {
+        ({ slot, into, header } = next);
+        setDrag({ id, slot, into, header });
       }
     };
     const end = (ev: PointerEvent) => {
@@ -853,8 +967,9 @@ export function App() {
       setDrag(null);
       swallowClick.current = true;
       window.setTimeout(() => (swallowClick.current = false));
-      if (cancelled || ev.type !== 'pointerup' || slot === null) return;
-      dropTab(id, slot);
+      if (cancelled || ev.type !== 'pointerup') return;
+      if (header && into !== null) dropInto(id, into);
+      else if (slot !== null) dropTab(id, slot, into);
     };
     // Escape puts the tab back; the release that follows is then ignored.
     const key = (ev: KeyboardEvent) => {
@@ -883,7 +998,8 @@ export function App() {
     const end = drag.slot >= tabs.length;
     const side = end ? 'after' : 'before';
     const t = end ? tabs[tabs.length - 1] : tabs[drag.slot];
-    const edge = t.group !== null && t.group !== dragged.group && (end || tabs[drag.slot - 1]?.group !== t.group);
+    const edge =
+      t.group !== null && t.group !== dragged.group && t.group !== drag.into && (end || tabs[drag.slot - 1]?.group !== t.group);
     mark = edge && (side === 'before' || hidden(t)) ? { group: t.group!, side } : { tab: t.id, side };
   }
 
@@ -937,7 +1053,15 @@ export function App() {
   const groupHead = (g: Group) => {
     const members = tabs.filter((t) => t.group === g.id);
     const holdsActive = members.some((t) => t.id === activeId);
-    const classes = ['group-head', g.collapsed && 'collapsed', holdsActive && 'holds-active', mark?.group === g.id && `drop-${mark.side}`];
+    const classes = [
+      'group-head',
+      g.collapsed && 'collapsed',
+      holdsActive && 'holds-active',
+      mark?.group === g.id && `drop-${mark.side}`,
+      drag?.into === g.id && 'drop-into',
+    ];
+    const fold = folding.get(g.id) ?? null;
+    const agents = g.collapsed || fold === 'opening' ? merged(members.map((t) => queueByRoot.get(t.path) ?? NO_QUEUE)) : NO_QUEUE;
     return (
       <div
         className={classes.filter(Boolean).join(' ')}
@@ -976,13 +1100,20 @@ export function App() {
         ) : (
           <span className="group-name">{g.name}</span>
         )}
-        {/* Open, each tab shows its own. */}
-        {g.collapsed && <AttentionBadge items={merged(members.map((t) => queueByRoot.get(t.path) ?? NO_QUEUE))} />}
+        {/* Open, each tab shows its own: the header's fold in as the group
+            collapses, and out as it opens. */}
+        {agents.length > 0 && (
+          <FoldIn className="group-badges" state={fold === 'closing' ? 'in' : fold === 'opening' ? 'out' : null}>
+            <AttentionBadge items={agents} />
+          </FoldIn>
+        )}
       </div>
     );
   };
 
-  const renderTab = ({ item: tab, gone }: { item: Tab; gone: boolean }) => {
+  /** A tab in the strip. `shutting`: in a group folding shut, so on its way
+   *  out of sight, and out of reach meanwhile. */
+  const renderTab = ({ item: tab, gone }: { item: Tab; gone: boolean }, shutting = false) => {
     const alias = aliasOf(aliases, tab.path);
     const name = label(tab);
     // A closed tab folds away, and the ones after it close up.
@@ -999,6 +1130,7 @@ export function App() {
     const classes = [
       'tab',
       tab.group !== null && 'grouped',
+      shutting && 'folding',
       tab.id === activeId && 'active',
       drag?.id === tab.id && 'dragging',
       mark?.tab === tab.id && `drop-${mark.side}`,
@@ -1010,7 +1142,10 @@ export function App() {
         tabIndex={0}
         aria-selected={tab.id === activeId}
         className={classes.filter(Boolean).join(' ')}
-        data-slot={tab.id}
+        inert={shutting || undefined}
+        aria-hidden={shutting || undefined}
+        data-slot={shutting ? undefined : tab.id}
+        data-member={tab.group ?? undefined}
         data-tip={alias ? `${alias}\n${tab.path}` : tab.path}
         onPointerDown={(e) => startDrag(e, tab.id)}
         onClick={() => !swallowClick.current && select(tab.id)}
@@ -1101,7 +1236,7 @@ export function App() {
           aria-label="Open repositories"
         >
           {runs.map(({ group, items }) => {
-            if (!group) return items.map(renderTab);
+            if (!group) return items.map((e) => renderTab(e));
             const first = !headed.has(group.id);
             headed.add(group.id);
             return (
@@ -1112,8 +1247,11 @@ export function App() {
                 aria-label={group.name}
               >
                 {first && groupHead(group)}
-                {/* Collapsed, only a tab still folding away (closed just before) shows, to finish. */}
-                {(group.collapsed ? items.filter((e) => e.gone) : items).map(renderTab)}
+                {/* Collapsed, its tabs show only while they fold shut, and a
+                    tab closed just before while it folds away. */}
+                {group.collapsed && folding.get(group.id) !== 'closing'
+                  ? items.filter((e) => e.gone).map((e) => renderTab(e))
+                  : items.map((e) => renderTab(e, group.collapsed))}
               </div>
             );
           })}
