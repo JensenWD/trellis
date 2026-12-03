@@ -84,4 +84,17 @@ export default async function ({ page, port, work, check }) {
   // ---- the agents queue: row titles at weight 500 ----
   const title = page.locator('.agent-queue .ws-title').first();
   check((await style(title, 'fontWeight')) === '500', "a queue row's title is weight 500", await style(title, 'fontWeight'));
+
+  // ---- mono text is 1px smaller than the text beside it ----
+  await page.locator('.row:has(.cell.subject:text-is("Validate login input"))').click();
+  const hash = page.locator('.commit-parents button.mono');
+  await hash.waitFor();
+  const px = async (l) => parseFloat(await style(l, 'fontSize'));
+  check((await px(hash)) === (await px(page.locator('.commit-parents'))) - 1, 'a parent hash is 1px smaller than its line', [await px(hash), await px(page.locator('.commit-parents'))]);
+  await page.locator('.commit-panel .file-row:has(.file-name:text-is("login.txt"))').click({ button: 'right' });
+  await page.click('.menu-item:text-is("File history")');
+  const meta = page.locator('.history-item .history-meta').first();
+  await meta.waitFor();
+  check((await px(meta.locator('.mono'))) === (await px(meta)) - 1, "so is a hash in a file's history", [await px(meta.locator('.mono')), await px(meta)]);
+  await page.keyboard.press('Escape');
 }

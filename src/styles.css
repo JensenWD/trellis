@@ -121,8 +121,11 @@ h2 {
   color: var(--dim);
 }
 
+/* Hashes, paths and ids set among UI text: 1px smaller than the text
+   beside them, so the two read at one size. */
 .mono {
   font-family: var(--mono);
+  font-size: calc(1em - 1px);
 }
 
 .count {
