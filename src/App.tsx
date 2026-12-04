@@ -492,10 +492,13 @@ export function App() {
         continue;
       }
       folds.current.set(g.id, moving);
-      const done = () => folds.current.get(g.id) === moving && endFold(g.id);
-      void Promise.allSettled(moving.map((a) => a.finished)).then(done);
       // Should one never settle (its tab taken out of the page), all the same.
-      window.setTimeout(done, DUR * 5);
+      const late = window.setTimeout(() => done(), DUR * 5);
+      const done = () => {
+        window.clearTimeout(late);
+        if (folds.current.get(g.id) === moving) endFold(g.id);
+      };
+      void Promise.allSettled(moving.map((a) => a.finished)).then(done);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groups, endFold]);
