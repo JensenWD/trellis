@@ -313,3 +313,70 @@ export function Leaving({
     </div>
   );
 }
+
+// ---- folding along the tab strip ------------------------------------------------
+
+/**
+ * A tab folding shut along its row (`open` false: to nothing, and held
+ * there until it is taken away), or opening out to its own width. `from`:
+ * how wide it is now, if another fold had it part way; by default it starts
+ * shut when opening and at its width when shutting. Its contents are cut
+ * off meanwhile, not squeezed.
+ */
+export function foldAcross(el: HTMLElement, open: boolean, from?: number): Animation | null {
+  if (motionOff() || typeof el.animate !== 'function') return null;
+  const style = getComputedStyle(el);
+  const list = el.parentElement ? getComputedStyle(el.parentElement) : null;
+  const gap = parseFloat(list?.columnGap ?? '') || 0;
+  const width = el.getBoundingClientRect().width;
+  const full: Keyframe = { opacity: 1, minWidth: `${width}px`, maxWidth: `${width}px`, marginRight: style.marginRight };
+  const shut: Keyframe = { opacity: 0, minWidth: '0px', maxWidth: '0px', marginRight: `${-gap}px` };
+  for (const side of ['Left', 'Right']) {
+    full[`padding${side}`] = style.getPropertyValue(`padding-${side.toLowerCase()}`);
+    full[`border${side}Width`] = style.getPropertyValue(`border-${side.toLowerCase()}-width`);
+    shut[`padding${side}`] = '0px';
+    shut[`border${side}Width`] = '0px';
+  }
+  const start =
+    from === undefined
+      ? open
+        ? shut
+        : full
+      : from <= 0
+        ? shut
+        : { ...full, minWidth: `${from}px`, maxWidth: `${from}px`, opacity: width ? Math.min(1, from / width) : 1 };
+  el.style.overflow = 'hidden';
+  const folding = play(el, 'fold', [start, open ? full : shut], { fill: open ? 'none' : 'forwards' });
+  if (!folding) {
+    el.style.overflow = '';
+    return null;
+  }
+  // Another fold may have taken over by the time this one says it is done.
+  folding.onfinish = folding.oncancel = () => {
+    if (!el.getAnimations().some((a) => a.id === 'fold' && a !== folding && a.playState === 'running')) el.style.overflow = '';
+  };
+  return folding;
+}
+
+/**
+ * Something beside a tab-strip label that opens out to its width when it
+ * comes (`state` 'in') or folds away before it goes ('out'); with no state,
+ * it just shows (a group restored collapsed).
+ */
+export function FoldIn({ state, className, children }: { state: 'in' | 'out' | null; className: string; children: ReactNode }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !state) return;
+    const width = `${el.scrollWidth}px`;
+    const shown: Keyframe = { maxWidth: width, opacity: 1 };
+    const gone: Keyframe = { maxWidth: '0px', opacity: 0 };
+    const moving = play(el, 'fold-in', state === 'in' ? [gone, shown] : [shown, gone], { fill: state === 'out' ? 'forwards' : 'none' });
+    return () => moving?.cancel();
+  }, [state]);
+  return (
+    <span ref={ref} className={className} aria-hidden={state === 'out' || undefined}>
+      {children}
+    </span>
+  );
+}
