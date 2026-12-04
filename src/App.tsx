@@ -350,7 +350,9 @@ export function App() {
       const wanted = normalize(path);
       const existing = tabsRef.current.find((t) => t.path === wanted);
       if (existing) {
-        if (group !== null) intoGroup(existing.id, group);
+        // Not into a group that went while the folder was being picked: the
+        // tab would leave the group it is in for none.
+        if (group !== null && groupsRef.current.some((g) => g.id === group)) intoGroup(existing.id, group);
         select(existing.id);
         return;
       }
@@ -480,7 +482,13 @@ export function App() {
     for (const g of groups) {
       const was = lastCollapsed.current.get(g.id);
       lastCollapsed.current.set(g.id, g.collapsed);
-      if (was === undefined || was === g.collapsed) continue;
+      if (was === undefined) {
+        // Turned before it was first drawn (a restored group opened as the
+        // app starts): there was nothing to fold, so it is not folding.
+        if (folding.has(g.id)) endFold(g.id);
+        continue;
+      }
+      if (was === g.collapsed) continue;
       const members = [...(barRef.current?.querySelectorAll<HTMLElement>(`.tab[data-member="${g.id}"]`) ?? [])];
       const running = folds.current.get(g.id);
       // Part way through the other fold: from where it got to.
@@ -492,10 +500,13 @@ export function App() {
         continue;
       }
       folds.current.set(g.id, moving);
-      const done = () => folds.current.get(g.id) === moving && endFold(g.id);
-      void Promise.allSettled(moving.map((a) => a.finished)).then(done);
       // Should one never settle (its tab taken out of the page), all the same.
-      window.setTimeout(done, DUR * 5);
+      const late = window.setTimeout(() => done(), DUR * 5);
+      const done = () => {
+        window.clearTimeout(late);
+        if (folds.current.get(g.id) === moving) endFold(g.id);
+      };
+      void Promise.allSettled(moving.map((a) => a.finished)).then(done);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groups, endFold]);

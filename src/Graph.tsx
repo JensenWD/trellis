@@ -507,12 +507,17 @@ function slideHead(content: HTMLElement, before: GraphBefore, snap: Snapshot) {
       ghost.style.background = look.backgroundColor;
       ghost.style.borderRadius = look.borderRadius;
     }
-    const place = (b: Box) => ({ left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
+    // It sits where it will land and is carried there from where it was:
+    // a transform, so that crossing the rows lays nothing out again.
+    const at = to.box;
+    Object.assign(ghost.style, { left: `${at.x}px`, top: `${at.y}px`, width: `${at.w}px`, height: `${at.h}px` });
+    const sx = at.w ? from.w / at.w : 1;
+    const sy = at.h ? from.h / at.h : 1;
     content.append(ghost);
     const moving = play(ghost, 'head', [
-      { ...place(from), opacity: 1 },
-      { ...place(to.box), opacity: 1, offset: 0.7 },
-      { ...place(to.box), opacity: 0 },
+      { transform: `translate(${from.x - at.x}px, ${from.y - at.y}px) scale(${sx}, ${sy})`, opacity: 1 },
+      { transform: 'none', opacity: 1, offset: 0.7 },
+      { transform: 'none', opacity: 0 },
     ]);
     if (!moving) {
       ghost.remove();

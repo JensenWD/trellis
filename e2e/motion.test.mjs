@@ -28,6 +28,7 @@ export default async function ({ page, port, work, check }) {
         on: this.dataset?.flip ?? this.dataset?.id ?? this.dataset?.ref ?? cls,
         cls,
         frames: JSON.stringify(frames),
+        width: this.style?.width ?? '',
       });
       return animate.call(this, frames, options);
     };
@@ -131,8 +132,13 @@ export default async function ({ page, port, work, check }) {
   // new commit lands a row above the old one and the HEAD mark crosses to it.
   // (Without the stash it lands on the row HEAD was on, and nothing slides.)
   // The ring is measured at rest, not mid-pop: it ends as wide as HEAD's ring is.
-  const ring = list.filter((m) => m.id === 'head' && m.cls === 'head-ghost').map((m) => JSON.parse(m.frames))[1];
-  check(ring && parseFloat(ring[2].width) > 14, 'the HEAD ring slides up to it at its full size', ring);
+  const ring = list.filter((m) => m.id === 'head' && m.cls === 'head-ghost')[1];
+  check(ring && parseFloat(ring.width) > 14, 'the HEAD ring slides up to it at its full size', ring);
+  check(
+    ring && JSON.parse(ring.frames).every((f) => 'transform' in f && !('top' in f) && !('width' in f)),
+    'carried by a transform, laying nothing out on the way',
+    ring,
+  );
   await settled();
 
   await clear();
@@ -200,6 +206,19 @@ export default async function ({ page, port, work, check }) {
   const order = () => page.locator('.agent-queue .ws-item').evaluateAll((els) => els.map((e) => e.getAttribute('data-worktree')));
   check(JSON.stringify(await order()) === JSON.stringify([hotfix, agent]), 'stopped first, then working', await order());
   check((await page.locator('.ws-call').count()) === 0, 'no row calls for you at rest');
+  // An agent at work: its dot pulses for as long as it does, so the pulse
+  // may only move and fade (nothing that repaints the row each frame).
+  const pulse = () =>
+    page.locator('.agent-queue .ws-dot.ws-live').first().evaluate((el) => {
+      const anim = el.getAnimations({ subtree: true }).find((a) => a.animationName === 'ws-pulse');
+      const props = anim ? [...new Set(anim.effect.getKeyframes().flatMap((f) => Object.keys(f)))] : [];
+      return { on: anim?.effect.pseudoElement ?? null, props: props.filter((p) => !['offset', 'easing', 'composite', 'computedOffset'].includes(p)).sort() };
+    });
+  const beat = await pulse();
+  check(beat.on === '::after' && JSON.stringify(beat.props) === JSON.stringify(['opacity', 'transform']), 'a working agent’s dot pulses by transform and opacity alone', beat);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  check((await pulse()).on === null, 'and holds still with reduced motion', await pulse());
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   await clear();
   trellis(agent, 'session', 'update', '--status', 'waiting');
   await page.click('button[aria-label="Refresh workspaces"]');
