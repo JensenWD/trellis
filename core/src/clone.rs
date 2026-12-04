@@ -143,9 +143,22 @@ pub fn clone(url: &str, parent: &str, name: Option<&str>) -> Result<Cloned, Stri
     }
     let target_text = target.to_str().ok_or("The folder's path is not valid text")?;
     let existed = target.exists();
+    // The folder is claimed before git starts, so that what is cleared after
+    // a failure is this call's: if something else makes it first, this fails
+    // here and touches nothing.
+    if !existed {
+        std::fs::create_dir(&target).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("{} already exists. Choose another folder.", target.display()),
+            _ => format!("Couldn't create {}: {e}", target.display()),
+        })?;
+    }
     // The `ext::` transport runs commands: never from a typed address.
     let cloned = git::network_within(&parent, &["-c", "protocol.ext.allow=never", "clone", "--", url, target_text], CLONE_TIMEOUT);
     if let Err(e) = cloned {
+        // Something else filled the folder before git got to it: theirs.
+        if e.contains("already exists and is not an empty directory") {
+            return Err(e);
+        }
         // git tidies up after itself, but not when it is stopped (timed out):
         // what it left would block every retry. Only what this call made, or
         // filled, goes: the folder was not there, or was empty.
@@ -153,13 +166,14 @@ pub fn clone(url: &str, parent: &str, name: Option<&str>) -> Result<Cloned, Stri
         // few times, and say so if something stays.
         let left = |t: &Path| if existed { std::fs::read_dir(t).map_or(false, |mut d| d.next().is_some()) } else { t.exists() };
         for _ in 0..5 {
-            if !existed {
-                let _ = std::fs::remove_dir_all(&target);
-            } else if let Ok(entries) = std::fs::read_dir(&target) {
+            if let Ok(entries) = std::fs::read_dir(&target) {
                 for entry in entries.flatten() {
                     let path = entry.path();
                     let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
                 }
+            }
+            if !existed {
+                let _ = std::fs::remove_dir(&target);
             }
             if !left(&target) {
                 return Err(e);

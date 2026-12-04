@@ -189,7 +189,7 @@ export function WorkspacePanel({ path }: { path: string }) {
     <div className="detail ws-panel" data-workspace={path} data-attention={attention}>
       <div className="ws-status">
         <span className="ws-pill" data-attention={attention} data-tip={agent?.reason}>
-          <span className={`ws-dot ws-${wt.prunable ? 'unknown' : agent?.liveness ?? 'none'}`} />
+          <span className={`ws-dot ws-${wt.prunable ? 'unknown' : agent?.liveness ?? ctx.queue.find((q) => q.path === path)?.liveness ?? 'none'}`} />
           {words}
         </span>
         {stale !== null && (
