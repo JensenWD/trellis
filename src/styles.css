@@ -1936,9 +1936,22 @@ button.side-group:hover {
    below them, above the commit form. */
 .wip-panel .file-group {
   flex: 1 1 0;
-  max-height: max-content;
+  /* Counted, not `max-content`: WebKit (the desktop app's engine) takes that
+     from the list after shrinking it, which leaves no list at all. */
+  max-height: calc(1px + 43px + var(--rows, 1) * 30px + 6px);
   /* Dragged very short, a list is cut off rather than drawn over the next. */
   overflow: hidden;
+}
+
+.wip-panel .file-group > header {
+  flex: none;
+  box-sizing: border-box;
+  height: 43px;
+}
+
+.wip-panel .file-list > .side-empty {
+  box-sizing: border-box;
+  height: 30px;
 }
 
 .wip-panel .file-group.wip-unstaged {
@@ -3455,6 +3468,67 @@ button.blame-tag:hover {
   position: relative;
   height: var(--row-h);
   overflow: hidden;
+}
+
+/* The whole width of the lanes; the column shows a part of it, the same in
+   every row (`--graph-x`, set as the bar under the column scrolls). */
+.graph-lanes {
+  position: relative;
+  height: 100%;
+  transform: translateX(calc(-1 * var(--graph-x, 0px)));
+}
+
+/* More lanes than the column shows: they fade out at its right edge, which
+   carries the colour of the row's own lane (its commit may be out of view). */
+.graph-cell-wrap.more > .graph-lanes-view {
+  height: 100%;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent calc(100% - 3px));
+  mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent calc(100% - 3px));
+}
+
+.graph-cell-wrap.more::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  right: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--lane);
+}
+
+/* The scrollbar under the graph column, laid out on the rows' own grid. */
+.graph-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.graph-xbar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: var(--cols);
+  padding-right: 10px;
+  pointer-events: none;
+}
+
+.graph-xbar > div {
+  min-width: 0;
+  overflow-x: scroll;
+  overflow-y: hidden;
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
+  pointer-events: auto;
+}
+
+.graph-xbar > div > div {
+  height: 1px;
 }
 
 .graph-cell .node-ring {

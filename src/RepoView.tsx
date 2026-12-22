@@ -256,7 +256,7 @@ export function RepoView({
     rootRef.current = first.repo.root;
     setSnap(first);
     onLoaded(first.repo);
-    if (activeRef.current) watch(first.repo.commonDir);
+    if (activeRef.current) watch(first.repo);
     opening.current = { started: begun, source, data: performance.now() - begun, name: first.repo.name };
     await refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -270,7 +270,7 @@ export function RepoView({
       started.current = true;
       void load();
     } else if (infoRef.current) {
-      watch(infoRef.current.commonDir);
+      watch(infoRef.current);
       void refresh();
     }
   }, [active, load, refresh]);

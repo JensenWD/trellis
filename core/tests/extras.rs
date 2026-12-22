@@ -462,3 +462,18 @@ fn amending_keeps_each_co_author_once() {
     let body = git::try_read(&f.work, &["log", "-1", "--format=%B"]).unwrap();
     assert_eq!(body, "Pair work\n\nCo-authored-by: Grace <grace@example.com>\nCo-authored-by: Lin <lin@example.com>");
 }
+
+#[cfg(unix)]
+#[test]
+fn an_untracked_link_to_a_folder_shows_where_it_points() {
+    let f = Fixture::new();
+    f.write("skills/review/SKILL.md", b"x\n");
+    std::os::unix::fs::symlink("skills/review", f.work.join("linked")).unwrap();
+    let diff = |kind: &str| read::diff(&f.work, kind, "linked", None, None, None).unwrap();
+    let untracked = diff("untracked");
+    assert!(untracked.contains("new file mode 120000") && untracked.contains("\n+skills/review\n"), "{untracked}");
+    // The same as git's own once staged, but for the blob ids.
+    f.git(&["add", "linked"]);
+    let staged: String = diff("staged").lines().filter(|l| !l.starts_with("index ")).map(|l| format!("{l}\n")).collect();
+    assert_eq!(untracked, staged);
+}

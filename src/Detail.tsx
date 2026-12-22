@@ -378,7 +378,7 @@ function WipPanel() {
         <h2>Uncommitted changes</h2>
         <span className="dim">on {snap.branch ?? 'detached HEAD'}</span>
       </div>
-      <div className="file-group wip-unstaged">
+      <div className="file-group wip-unstaged" style={{ '--rows': Math.max(1, unstaged.length) } as React.CSSProperties}>
         <header>
           {selectedUnstaged ? (
             <SelectionHeader count={selectedUnstaged.length} onClear={clearSelection}>
@@ -436,7 +436,7 @@ function WipPanel() {
           (el.previousElementSibling?.getBoundingClientRect().height ?? 0) + (el.nextElementSibling?.getBoundingClientRect().height ?? 0)
         }
       />
-      <div className="file-group wip-staged">
+      <div className="file-group wip-staged" style={{ '--rows': Math.max(1, staged.length) } as React.CSSProperties}>
         <header>
           {selectedStaged ? (
             <SelectionHeader count={selectedStaged.length} onClear={clearSelection}>

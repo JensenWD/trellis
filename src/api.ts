@@ -3,6 +3,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { TauriEvent, listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
+import type { RepoInfo } from './types.ts';
 
 export const inTauri = '__TAURI_INTERNALS__' in window;
 
@@ -50,8 +51,9 @@ export async function initialRepo(): Promise<string | null> {
   return new URLSearchParams(location.search).get('repo');
 }
 
-export function watch(dir: string): void {
-  if (inTauri) void invoke('watch', { dir }).catch(() => undefined);
+/** Watches a repository's git directory and working tree for `onRepoChanged`. */
+export function watch(repo: RepoInfo): void {
+  if (inTauri) void invoke('watch', { dir: repo.commonDir, root: repo.root }).catch(() => undefined);
 }
 
 export function onRepoChanged(cb: () => void): () => void {
