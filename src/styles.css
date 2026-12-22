@@ -4616,3 +4616,8 @@ button.blame-tag:hover {
     animation: roll-in var(--dur-3) var(--ease) backwards;
   }
 }
+
+/* Locked for the moment a diff is read again, which is no news to show. */
+.diff button:disabled {
+  transition: all 0s 0.15s;
+}

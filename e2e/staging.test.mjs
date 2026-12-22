@@ -97,15 +97,25 @@ export default async function ({ page, port, work, check }) {
   await idle(page);
   check(index('poem.txt') !== before, 'unstaging one line changed the index');
 
-  // Refetch clears the selection.
+  // Lines stay picked for as long as the diff is the same.
   await page.click('.diff button[aria-label="Close diff"]');
   await fileRow('Unstaged', 'poem.txt').click();
   await page.waitForSelector('.diff tr.dl.add');
   await page.locator('.diff tr.dl.add').first().locator('td.ln').nth(1).click();
   check(await selCount() === 1, 'selected before refresh');
+  fs.writeFileSync(`${work}/elsewhere.txt`, 'an agent at work\n');
   await refresh(page);
   await page.waitForTimeout(300);
-  check(await selCount() === 0, 'a refresh clears the selection');
+  check(await selCount() === 1, 'another file changing keeps the selection');
+  check(await page.locator('.diff header button:has-text("1 line")').first().isEnabled(), 'and it can still be staged');
+  const poem = read('poem.txt');
+  fs.writeFileSync(`${work}/poem.txt`, `${poem}eighteen\n`);
+  await refresh(page);
+  await page.waitForTimeout(300);
+  check(await selCount() === 0, 'this file changing clears it');
+  fs.writeFileSync(`${work}/poem.txt`, poem);
+  fs.rmSync(`${work}/elsewhere.txt`);
+  await refresh(page);
 
   // Whole-file only: untracked, renamed.
   await page.click('.diff button[aria-label="Close diff"]');

@@ -11,8 +11,16 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use trellis_core::workspaces::{self, Queued, Seen};
 
+/// The repository being watched: which (its git directory and top folder),
+/// and its watcher once that is set up.
 #[derive(Default)]
-struct WatchState(Mutex<Option<((String, String), RecommendedWatcher)>>);
+struct Watched {
+    target: Option<(String, String)>,
+    watcher: Option<RecommendedWatcher>,
+}
+
+#[derive(Default)]
+struct WatchState(Arc<Mutex<Watched>>);
 
 /// Runs a core command off the UI thread so slow git calls never freeze the window.
 #[tauri::command]
@@ -73,10 +81,13 @@ enum Change {
 /// the top of the working tree, each as given and canonicalised. `None` needs
 /// no reload.
 fn change(git: &[PathBuf], tree: &[PathBuf], path: &Path) -> Option<Change> {
-    if git.iter().any(|b| path.starts_with(b)) {
+    let in_tree = tree.iter().find_map(|b| path.strip_prefix(b).ok());
+    // A worktree kept inside its bare repository's folder: its files are not git's.
+    let nested = in_tree.is_some() && tree.iter().any(|t| git.iter().any(|g| t.starts_with(g)));
+    if !nested && git.iter().any(|b| path.starts_with(b)) {
         return (!is_noise(git, path)).then_some(Change::Git);
     }
-    let Some(rel) = tree.iter().find_map(|b| path.strip_prefix(b).ok()) else {
+    let Some(rel) = in_tree else {
         return Some(Change::Git);
     };
     // The top folder itself says nothing its files don't, and a nested
@@ -92,6 +103,17 @@ const QUIET: Duration = Duration::from_millis(250);
 /// …or after this long when they don't pause: an install or a build writing
 /// ignored files without end must not hold back a real change.
 const AT_MOST: Duration = Duration::from_secs(1);
+/// How old an index lock may be and still mean git is at work: one left by a
+/// crash, or held by a commit whose message is being written, doesn't count.
+const LOCK_HOLDS: Duration = Duration::from_secs(30);
+
+/// Whether git is rewriting the working tree (a checkout, a merge, a stash):
+/// until it is done the files and the index don't belong together.
+fn being_rewritten(index_lock: &Path) -> bool {
+    std::fs::metadata(index_lock)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at.elapsed().map_or(true, |age| age < LOCK_HOLDS))
+}
 
 /// Watches a repository's git directory and working tree, and calls `changed`
 /// (debounced) when either changes in a way the UI shows. Stops when the
@@ -129,20 +151,30 @@ fn watch_repo(git: &Path, root: &Path, changed: impl Fn() + Send + 'static) -> n
 
     // The thread ends when the watcher (and with it the sender) is dropped.
     let root = root.to_path_buf();
+    let index_lock = trellis_core::read::locate(&root).map_or_else(|| git.to_path_buf(), |r| PathBuf::from(r.git_dir)).join("index.lock");
     std::thread::spawn(move || {
         while let Ok(first) = rx.recv() {
-            let begun = Instant::now();
             let mut reload = false;
             let mut files = HashSet::new();
-            let mut next = Some(first);
-            while let Some(change) = next {
-                match change {
-                    Change::Git => reload = true,
-                    Change::File(path) => {
-                        files.insert(path);
+            let mut take = |change| match change {
+                Change::Git => reload = true,
+                Change::File(path) => {
+                    files.insert(path);
+                }
+            };
+            take(first);
+            loop {
+                let begun = Instant::now();
+                while begun.elapsed() < AT_MOST {
+                    match rx.recv_timeout(QUIET) {
+                        Ok(change) => take(change),
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
                 }
-                next = if begun.elapsed() < AT_MOST { rx.recv_timeout(QUIET).ok() } else { None };
+                if !being_rewritten(&index_lock) {
+                    break;
+                }
             }
             if reload || trellis_core::ignore::any_visible(&root, &files) {
                 changed();
@@ -154,20 +186,46 @@ fn watch_repo(git: &Path, root: &Path, changed: impl Fn() + Send + 'static) -> n
 
 /// Watches the repository on screen (its shared git directory `dir` and the
 /// working tree at `root`) and emits `repo-changed` when it changes, including
-/// from outside the app.
+/// from outside the app. Setting it up can take a while in a large tree, so
+/// that happens on a thread of its own.
 #[tauri::command]
 fn watch(app: AppHandle, state: State<WatchState>, dir: String, root: String) -> Result<(), String> {
-    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
-    let target = (dir, root);
-    if guard.as_ref().is_some_and(|(current, _)| *current == target) {
+    let target = Some((dir, root));
+    let mut watched = state.0.lock().map_err(|e| e.to_string())?;
+    if watched.target == target {
         return Ok(());
     }
-    *guard = None;
-    let watcher = watch_repo(Path::new(&target.0), Path::new(&target.1), move || {
-        let _ = app.emit("repo-changed", ());
-    })
-    .map_err(|e| e.to_string())?;
-    *guard = Some((target, watcher));
+    watched.target = target.clone();
+    let previous = watched.watcher.take();
+    drop(watched);
+
+    let shared = state.0.clone();
+    std::thread::spawn(move || {
+        drop(previous);
+        let Some((dir, root)) = &target else { return };
+        let begun = Instant::now();
+        let reporter = app.clone();
+        let made = watch_repo(Path::new(dir), Path::new(root), move || {
+            let _ = reporter.emit("repo-changed", ());
+        });
+        let Ok(mut watched) = shared.lock() else { return };
+        // Another tab was shown meanwhile: this one is no longer wanted.
+        if watched.target != target {
+            return;
+        }
+        match made {
+            Ok(watcher) => watched.watcher = Some(watcher),
+            Err(e) => {
+                eprintln!("Not watching {root}: {e}");
+                watched.target = None; // tried again the next time it is shown
+            }
+        }
+        drop(watched);
+        // What changed while it was being set up went unseen.
+        if begun.elapsed() > QUIET {
+            let _ = app.emit("repo-changed", ());
+        }
+    });
     Ok(())
 }
 
@@ -328,17 +386,24 @@ mod tests {
         assert_eq!(change(&git, &linked, Path::new("/work/app-agent/.git")), None);
         assert_eq!(change(&git, &linked, Path::new("/work/app-agent/a.txt")), Some(Change::File("a.txt".into())));
         assert_eq!(change(&git, &linked, Path::new("/work/app/.git/worktrees/app-agent/index")), Some(Change::Git));
+        // A worktree inside its bare repository's folder.
+        let bare = [PathBuf::from("/work/proj.git")];
+        let inside = [PathBuf::from("/work/proj.git/main")];
+        let of = |p: &str| change(&bare, &inside, Path::new(p));
+        assert_eq!(of("/work/proj.git/main/yarn.lock"), Some(Change::File("yarn.lock".into())));
+        assert_eq!(of("/work/proj.git/refs/heads/main"), Some(Change::Git));
+        assert_eq!(of("/work/proj.git/worktrees/main/index"), Some(Change::Git));
     }
 
     /// A fixture repository ignoring `/build/`, watched with real file events.
-    struct Watched {
+    struct WatchedRepo {
         dir: PathBuf,
         work: PathBuf,
         reloads: mpsc::Receiver<()>,
         _watcher: RecommendedWatcher,
     }
 
-    impl Watched {
+    impl WatchedRepo {
         fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("trellis-watch-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -350,7 +415,7 @@ mod tests {
                 let _ = tx.send(());
             })
             .unwrap();
-            let watched = Watched { dir, work, reloads, _watcher: watcher };
+            let watched = WatchedRepo { dir, work, reloads, _watcher: watcher };
             watched.settle();
             watched
         }
@@ -363,7 +428,7 @@ mod tests {
         }
     }
 
-    impl Drop for Watched {
+    impl Drop for WatchedRepo {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
@@ -371,7 +436,7 @@ mod tests {
 
     #[test]
     fn edits_in_the_working_tree_reload() {
-        let w = Watched::new("edits");
+        let w = WatchedRepo::new("edits");
         std::fs::write(w.work.join("README.md"), "edited by an agent\n").unwrap();
         assert!(w.reloads_within(10), "an edit");
         w.settle();
@@ -384,7 +449,7 @@ mod tests {
 
     #[test]
     fn a_reload_and_ignored_files_never_reload() {
-        let w = Watched::new("quiet");
+        let w = WatchedRepo::new("quiet");
         trellis_core::read::snapshot(&w.work, 100).unwrap();
         std::fs::write(w.work.join("build/out.txt"), "x").unwrap();
         assert!(!w.reloads_within(3));
@@ -393,7 +458,7 @@ mod tests {
     #[test]
     fn endless_ignored_writes_do_not_hold_back_an_edit() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        let w = Watched::new("busy");
+        let w = WatchedRepo::new("busy");
         let stop = Arc::new(AtomicBool::new(false));
         let (busy, stopped) = (w.work.join("build/busy.txt"), stop.clone());
         let writer = std::thread::spawn(move || {
@@ -407,5 +472,16 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         writer.join().unwrap();
         assert!(reloaded);
+    }
+
+    #[test]
+    fn nothing_reloads_while_git_rewrites_the_files() {
+        let w = WatchedRepo::new("rewrite");
+        let lock = w.work.join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+        std::fs::write(w.work.join("README.md"), "half way\n").unwrap();
+        assert!(!w.reloads_within(3), "while the index is locked");
+        std::fs::remove_file(&lock).unwrap();
+        assert!(w.reloads_within(8), "once it is done");
     }
 }
