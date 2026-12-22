@@ -54,6 +54,7 @@ export default async function ({ page, port, work, check }) {
   // Stash and pop.
   fs.writeFileSync(`${work}/scratch.md`, 'temporary\n');
   await refresh(page);
+  await page.waitForSelector('.row.wip'); // a menu opened before then has nothing to stash
   await stashMenu(page, 'Stash changes…');
   await page.click('.dialog button[type=submit]');
   await idle(page);
