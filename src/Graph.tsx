@@ -29,7 +29,7 @@ const AVATAR = 22;
 const SEARCH_KEYS = keys('⌘F', 'Ctrl+F');
 
 /** Lanes are wider when commits are drawn as pictures. */
-const laneWidth = (avatars: boolean) => (avatars ? 26 : 16);
+const laneWidth = (avatars: boolean) => (avatars ? 20 : 14);
 
 // ---- columns -------------------------------------------------------------------
 

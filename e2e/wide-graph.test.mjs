@@ -12,7 +12,7 @@ export default async function ({ page, port, work, check }) {
   const row = (subject) => page.locator(`.row:has(.cell.subject:text-is("${subject}"))`);
   check((await page.locator('.row.commit .avatar').count()) > 14, 'pictures however many lanes there are');
   const column = await page.locator('.graph-head .head-graph').boundingBox();
-  check(Math.round(column.width) === 17 * 2 + 4 * 26 + 13, 'the column shows five lanes and half the next', column.width);
+  check(Math.round(column.width) === 17 * 2 + 4 * 20 + 10, 'the column shows five lanes and half the next', column.width);
 
   // The lanes' own scrollbar, under the column only.
   const bar = page.locator('.graph-xbar > div');
