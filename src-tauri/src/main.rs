@@ -3,15 +3,24 @@
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use trellis_core::workspaces::{self, Queued, Seen};
 
+/// The repository being watched: which (its git directory and top folder),
+/// and its watcher once that is set up.
 #[derive(Default)]
-struct WatchState(Mutex<Option<(String, RecommendedWatcher)>>);
+struct Watched {
+    target: Option<(String, String)>,
+    watcher: Option<RecommendedWatcher>,
+}
+
+#[derive(Default)]
+struct WatchState(Arc<Mutex<Watched>>);
 
 /// Runs a core command off the UI thread so slow git calls never freeze the window.
 #[tauri::command]
@@ -58,39 +67,165 @@ fn is_noise(bases: &[PathBuf], path: &Path) -> bool {
     }
 }
 
-/// Watches a repository's git directory and emits `repo-changed` (debounced)
-/// when refs, HEAD or the index change, including from outside the app.
-#[tauri::command]
-fn watch(app: AppHandle, state: State<WatchState>, dir: String) -> Result<(), String> {
-    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
-    if guard.as_ref().is_some_and(|(current, _)| *current == dir) {
-        return Ok(());
-    }
-    *guard = None;
+/// What a file event means for the repository on screen.
+#[derive(Debug, PartialEq)]
+enum Change {
+    /// Refs, HEAD, the index…: always a reload.
+    Git,
+    /// A path in the working tree, relative to its top: a reload unless git
+    /// ignores it.
+    File(PathBuf),
+}
 
-    let (tx, rx) = mpsc::channel::<()>();
-    // Events may name the directory by its canonical path (/private/var/...).
-    let mut bases = vec![PathBuf::from(&dir)];
-    bases.extend(std::fs::canonicalize(&dir).ok().filter(|c| *c != bases[0]));
+/// Sorts a changed path: `git` and `tree` are the shared git directory and
+/// the top of the working tree, each as given and canonicalised. `None` needs
+/// no reload.
+fn change(git: &[PathBuf], tree: &[PathBuf], path: &Path) -> Option<Change> {
+    let in_tree = tree.iter().find_map(|b| path.strip_prefix(b).ok());
+    // A worktree kept inside its bare repository's folder: its files are not git's.
+    let nested = in_tree.is_some() && tree.iter().any(|t| git.iter().any(|g| t.starts_with(g)));
+    if !nested && git.iter().any(|b| path.starts_with(b)) {
+        return (!is_noise(git, path)).then_some(Change::Git);
+    }
+    let Some(rel) = in_tree else {
+        return Some(Change::Git);
+    };
+    // The top folder itself says nothing its files don't, and a nested
+    // repository's git directory is its own business.
+    if rel.as_os_str().is_empty() || rel.iter().any(|c| c == ".git") {
+        return None;
+    }
+    Some(Change::File(rel.to_path_buf()))
+}
+
+/// Changes are reported once they pause this long…
+const QUIET: Duration = Duration::from_millis(250);
+/// …or after this long when they don't pause: an install or a build writing
+/// ignored files without end must not hold back a real change.
+const AT_MOST: Duration = Duration::from_secs(1);
+/// How old an index lock may be and still mean git is at work: one left by a
+/// crash, or held by a commit whose message is being written, doesn't count.
+const LOCK_HOLDS: Duration = Duration::from_secs(30);
+
+/// Whether git is rewriting the working tree (a checkout, a merge, a stash):
+/// until it is done the files and the index don't belong together.
+fn being_rewritten(index_lock: &Path) -> bool {
+    std::fs::metadata(index_lock)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at.elapsed().map_or(true, |age| age < LOCK_HOLDS))
+}
+
+/// Watches a repository's git directory and working tree, and calls `changed`
+/// (debounced) when either changes in a way the UI shows. Stops when the
+/// returned watcher is dropped.
+fn watch_repo(git: &Path, root: &Path, changed: impl Fn() + Send + 'static) -> notify::Result<RecommendedWatcher> {
+    // Events may name a directory by its canonical path (/private/var/...).
+    let both = |p: &Path| {
+        let mut bases = vec![p.to_path_buf()];
+        bases.extend(std::fs::canonicalize(p).ok().filter(|c| c != p));
+        bases
+    };
+    let (git_bases, tree_bases) = (both(git), both(root));
+    let (tx, rx) = mpsc::channel::<Change>();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(event) = res {
-            if event.paths.iter().any(|p| !is_noise(&bases, p)) {
-                let _ = tx.send(());
-            }
+        let Ok(event) = res else { return };
+        // Reading a file (as every reload does) is no change; events the
+        // system dropped may have been anything.
+        if event.kind.is_access() {
+            return;
         }
-    })
-    .map_err(|e| e.to_string())?;
-    watcher.watch(Path::new(&dir), RecursiveMode::Recursive).map_err(|e| e.to_string())?;
+        if event.need_rescan() {
+            let _ = tx.send(Change::Git);
+            return;
+        }
+        for change in event.paths.iter().filter_map(|p| change(&git_bases, &tree_bases, p)) {
+            let _ = tx.send(change);
+        }
+    })?;
+    watcher.watch(git, RecursiveMode::Recursive)?;
+    // Without the working tree (say, too many folders for the system to
+    // watch) the git directory is still worth watching.
+    if let Err(e) = watcher.watch(root, RecursiveMode::Recursive) {
+        eprintln!("Not watching the files of {}: {e}", root.display());
+    }
 
     // The thread ends when the watcher (and with it the sender) is dropped.
+    let root = root.to_path_buf();
+    let index_lock = trellis_core::read::locate(&root).map_or_else(|| git.to_path_buf(), |r| PathBuf::from(r.git_dir)).join("index.lock");
     std::thread::spawn(move || {
-        while rx.recv().is_ok() {
-            while rx.recv_timeout(Duration::from_millis(250)).is_ok() {}
+        while let Ok(first) = rx.recv() {
+            let mut reload = false;
+            let mut files = HashSet::new();
+            let mut take = |change| match change {
+                Change::Git => reload = true,
+                Change::File(path) => {
+                    files.insert(path);
+                }
+            };
+            take(first);
+            loop {
+                let begun = Instant::now();
+                while begun.elapsed() < AT_MOST {
+                    match rx.recv_timeout(QUIET) {
+                        Ok(change) => take(change),
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                if !being_rewritten(&index_lock) {
+                    break;
+                }
+            }
+            if reload || trellis_core::ignore::any_visible(&root, &files) {
+                changed();
+            }
+        }
+    });
+    Ok(watcher)
+}
+
+/// Watches the repository on screen (its shared git directory `dir` and the
+/// working tree at `root`) and emits `repo-changed` when it changes, including
+/// from outside the app. Setting it up can take a while in a large tree, so
+/// that happens on a thread of its own.
+#[tauri::command]
+fn watch(app: AppHandle, state: State<WatchState>, dir: String, root: String) -> Result<(), String> {
+    let target = Some((dir, root));
+    let mut watched = state.0.lock().map_err(|e| e.to_string())?;
+    if watched.target == target {
+        return Ok(());
+    }
+    watched.target = target.clone();
+    let previous = watched.watcher.take();
+    drop(watched);
+
+    let shared = state.0.clone();
+    std::thread::spawn(move || {
+        drop(previous);
+        let Some((dir, root)) = &target else { return };
+        let begun = Instant::now();
+        let reporter = app.clone();
+        let made = watch_repo(Path::new(dir), Path::new(root), move || {
+            let _ = reporter.emit("repo-changed", ());
+        });
+        let Ok(mut watched) = shared.lock() else { return };
+        // Another tab was shown meanwhile: this one is no longer wanted.
+        if watched.target != target {
+            return;
+        }
+        match made {
+            Ok(watcher) => watched.watcher = Some(watcher),
+            Err(e) => {
+                eprintln!("Not watching {root}: {e}");
+                watched.target = None; // tried again the next time it is shown
+            }
+        }
+        drop(watched);
+        // What changed while it was being set up went unseen.
+        if begun.elapsed() > QUIET {
             let _ = app.emit("repo-changed", ());
         }
     });
-
-    *guard = Some((dir, watcher));
     Ok(())
 }
 
@@ -233,5 +368,120 @@ mod tests {
         }
         // Anything outside the watched directory reloads.
         assert!(!is_noise(&bases, Path::new("/elsewhere/objects/ab")));
+    }
+
+    #[test]
+    fn working_tree_paths_are_told_from_the_git_directory() {
+        let git = [PathBuf::from("/work/app/.git")];
+        let tree = [PathBuf::from("/work/app")];
+        let of = |p: &str| change(&git, &tree, Path::new(p));
+        assert_eq!(of("/work/app/.git/HEAD"), Some(Change::Git));
+        assert_eq!(of("/work/app/.git/trellis-cache.json.tmp"), None, "Trellis's own files never reload it");
+        assert_eq!(of("/work/app/src/a.txt"), Some(Change::File("src/a.txt".into())));
+        assert_eq!(of("/work/app/.gitignore"), Some(Change::File(".gitignore".into())));
+        assert_eq!(of("/work/app"), None);
+        assert_eq!(of("/work/app/vendor/lib/.git/index"), None, "a nested repository's");
+        // A linked worktree: its `.git` is a file, the git directory elsewhere.
+        let linked = [PathBuf::from("/work/app-agent")];
+        assert_eq!(change(&git, &linked, Path::new("/work/app-agent/.git")), None);
+        assert_eq!(change(&git, &linked, Path::new("/work/app-agent/a.txt")), Some(Change::File("a.txt".into())));
+        assert_eq!(change(&git, &linked, Path::new("/work/app/.git/worktrees/app-agent/index")), Some(Change::Git));
+        // A worktree inside its bare repository's folder.
+        let bare = [PathBuf::from("/work/proj.git")];
+        let inside = [PathBuf::from("/work/proj.git/main")];
+        let of = |p: &str| change(&bare, &inside, Path::new(p));
+        assert_eq!(of("/work/proj.git/main/yarn.lock"), Some(Change::File("yarn.lock".into())));
+        assert_eq!(of("/work/proj.git/refs/heads/main"), Some(Change::Git));
+        assert_eq!(of("/work/proj.git/worktrees/main/index"), Some(Change::Git));
+    }
+
+    /// A fixture repository ignoring `/build/`, watched with real file events.
+    struct WatchedRepo {
+        dir: PathBuf,
+        work: PathBuf,
+        reloads: mpsc::Receiver<()>,
+        _watcher: RecommendedWatcher,
+    }
+
+    impl WatchedRepo {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("trellis-watch-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let work = trellis_core::fixture::build(&dir).expect("fixture builds");
+            std::fs::write(work.join(".git/info/exclude"), "/build/\n").unwrap();
+            std::fs::create_dir_all(work.join("build")).unwrap();
+            let (tx, reloads) = mpsc::channel();
+            let watcher = watch_repo(&work.join(".git"), &work, move || {
+                let _ = tx.send(());
+            })
+            .unwrap();
+            let watched = WatchedRepo { dir, work, reloads, _watcher: watcher };
+            watched.settle();
+            watched
+        }
+        /// Lets the reloads of what came before pass.
+        fn settle(&self) {
+            while self.reloads.recv_timeout(Duration::from_millis(1500)).is_ok() {}
+        }
+        fn reloads_within(&self, secs: u64) -> bool {
+            self.reloads.recv_timeout(Duration::from_secs(secs)).is_ok()
+        }
+    }
+
+    impl Drop for WatchedRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn edits_in_the_working_tree_reload() {
+        let w = WatchedRepo::new("edits");
+        std::fs::write(w.work.join("README.md"), "edited by an agent\n").unwrap();
+        assert!(w.reloads_within(10), "an edit");
+        w.settle();
+        std::fs::write(w.work.join("brand-new.txt"), "new\n").unwrap();
+        assert!(w.reloads_within(10), "a new file");
+        w.settle();
+        std::fs::remove_file(w.work.join("brand-new.txt")).unwrap();
+        assert!(w.reloads_within(10), "a deleted file");
+    }
+
+    #[test]
+    fn a_reload_and_ignored_files_never_reload() {
+        let w = WatchedRepo::new("quiet");
+        trellis_core::read::snapshot(&w.work, 100).unwrap();
+        std::fs::write(w.work.join("build/out.txt"), "x").unwrap();
+        assert!(!w.reloads_within(3));
+    }
+
+    #[test]
+    fn endless_ignored_writes_do_not_hold_back_an_edit() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let w = WatchedRepo::new("busy");
+        let stop = Arc::new(AtomicBool::new(false));
+        let (busy, stopped) = (w.work.join("build/busy.txt"), stop.clone());
+        let writer = std::thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                std::fs::write(&busy, "x").unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        std::fs::write(w.work.join("README.md"), "edited\n").unwrap();
+        let reloaded = w.reloads_within(8);
+        stop.store(true, Ordering::Relaxed);
+        writer.join().unwrap();
+        assert!(reloaded);
+    }
+
+    #[test]
+    fn nothing_reloads_while_git_rewrites_the_files() {
+        let w = WatchedRepo::new("rewrite");
+        let lock = w.work.join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+        std::fs::write(w.work.join("README.md"), "half way\n").unwrap();
+        assert!(!w.reloads_within(3), "while the index is locked");
+        std::fs::remove_file(&lock).unwrap();
+        assert!(w.reloads_within(8), "once it is done");
     }
 }

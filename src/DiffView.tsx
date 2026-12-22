@@ -237,18 +237,29 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
   freshRef.current = fresh;
 
   // Working-tree diffs are re-read whenever the repository state refreshes.
-  // Every re-read clears the selection: positions only mean something for
-  // the exact text they were picked from.
+  // Positions only mean something for the exact text they were picked from:
+  // the selection waits (locked) for the re-read, and stays if that says the
+  // same. Another file being saved must not take away the lines picked here.
   const version = spec.kind === 'commit' ? null : snap;
+  const readFor = useRef<{ spec: DiffSpec; root: string } | null>(null);
   useEffect(() => {
     let live = true;
+    const again = readFor.current?.spec === spec && readFor.current.root === snap.repo.root;
+    readFor.current = { spec, root: snap.repo.root };
+    const unpick = () => {
+      setSelected((s) => (s.size ? new Set() : s));
+      anchor.current = null;
+      drag.current = null;
+    };
     setFresh(false);
-    setError(null);
-    setSelected(new Set());
-    anchor.current = null;
+    if (!again) {
+      setError(null);
+      unpick();
+    }
     core<string>('diff', { root: snap.repo.root, ...spec })
       .then((d) => {
         if (!live) return;
+        if (d !== textRef.current) unpick();
         setText(d);
         setShown(spec);
         setError(null);
@@ -256,6 +267,7 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
       })
       .catch((e) => {
         if (!live) return;
+        unpick();
         setError(e.message);
         // Another file's diff must not stay under this one's name.
         setShown((was) => {
@@ -426,6 +438,8 @@ export function DiffView({ spec, embedded = false, siblings }: { spec: DiffSpec;
         danger: true,
       });
       if (!ok) return;
+      // A re-read may be on its way (another file was saved): let it land.
+      for (let i = 0; i < 40 && !freshRef.current; i++) await new Promise((done) => setTimeout(done, 50));
       // The positions were picked from the diff as it was when the dialog
       // opened; if it was re-read with different content since, they could
       // name other lines.

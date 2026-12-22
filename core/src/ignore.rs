@@ -3,6 +3,7 @@
 
 use crate::git;
 use crate::read;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A path written so that gitignore matching treats it literally: glob
@@ -103,6 +104,52 @@ pub fn append(file: &Path, rules: &[String]) -> Result<usize, String> {
     Ok(fresh.len())
 }
 
+/// Whether git shows any of `paths` (relative to `root`): one that no ignore
+/// rule covers, or that is tracked all the same. When git can't tell, yes.
+pub fn any_visible(root: &Path, paths: &HashSet<PathBuf>) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        input.push(0);
+    }
+    // Prints the ignored ones, leaving out tracked files.
+    match git::run_raw(root, &["check-ignore", "-z", "--stdin"], false, 15, Some(&input)) {
+        Ok(out) if out.code == 0 => out.stdout.iter().filter(|b| **b == 0).count() < paths.len(),
+        // It refuses paths inside a submodule: those are for the submodule to judge.
+        Ok(out) if out.code == 128 => {
+            let subs = submodules(root);
+            let mut inside: HashMap<&PathBuf, HashSet<PathBuf>> = HashMap::new();
+            let mut own = HashSet::new();
+            for path in paths {
+                match subs.iter().find_map(|s| path.strip_prefix(s).ok().filter(|r| !r.as_os_str().is_empty()).map(|r| (s, r))) {
+                    Some((sub, rest)) => {
+                        inside.entry(sub).or_default().insert(rest.to_path_buf());
+                    }
+                    None => {
+                        own.insert(path.clone());
+                    }
+                }
+            }
+            // Nothing set apart: it failed for another reason.
+            inside.is_empty() || any_visible(root, &own) || inside.iter().any(|(sub, rest)| any_visible(&root.join(sub), rest))
+        }
+        _ => true,
+    }
+}
+
+/// The submodules' folders, as the index lists them.
+fn submodules(root: &Path) -> Vec<PathBuf> {
+    git::read(root, &["ls-files", "-s", "-z"])
+        .unwrap_or_default()
+        .split('\0')
+        .filter(|entry| entry.starts_with("160000 "))
+        .filter_map(|entry| entry.split_once('\t').map(|(_, path)| PathBuf::from(path)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +179,36 @@ mod tests {
         std::os::unix::fs::symlink(&outside, dir.join(".gitignore")).unwrap();
         assert!(append(&dir.join(".gitignore"), &["/x".into()]).is_err());
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tracked_files_are_visible_whatever_the_rules_say() {
+        let dir = std::env::temp_dir().join(format!("trellis-visible-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("agent")).unwrap();
+        std::fs::write(dir.join("agent/kept.md"), "x").unwrap();
+        std::fs::write(dir.join("agent/local.md"), "x").unwrap();
+        git::write(&dir, &["init", "-q", "-b", "main"]).unwrap();
+        git::write(&dir, &["add", "agent/kept.md"]).unwrap();
+        std::fs::write(dir.join(".gitignore"), "agent/\n").unwrap();
+        let visible = |paths: &[&str]| any_visible(&dir, &paths.iter().map(PathBuf::from).collect());
+        assert!(!visible(&[]));
+        assert!(!visible(&["agent/local.md", "agent/gone.md"]));
+        assert!(visible(&["agent/kept.md"]), "tracked in an ignored folder");
+        assert!(visible(&["agent/local.md", "other é.txt"]));
+
+        // A submodule's files are judged by its own rules.
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(sub.join("build")).unwrap();
+        std::fs::write(sub.join(".gitignore"), "build/\n").unwrap();
+        git::write(&sub, &["init", "-q", "-b", "main"]).unwrap();
+        git::write(&sub, &["add", "."]).unwrap();
+        git::write(&sub, &["-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "x"]).unwrap();
+        git::write(&dir, &["-c", "advice.addEmbeddedRepo=false", "add", "sub"]).unwrap();
+        assert!(!visible(&["sub/build/x", "agent/local.md"]));
+        assert!(visible(&["sub/build/x", "sub/new.txt"]));
+        assert!(visible(&["sub/build/x", "new.txt"]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

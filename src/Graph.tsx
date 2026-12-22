@@ -17,19 +17,19 @@ import type { RefInfo, Row, Snapshot } from './types.ts';
 import { formatDate, formatShortDate, keys, laneColor, shortSha, useApp, useMinute } from './ui.tsx';
 
 export const ROW_H = 34;
-const PAD = 14;
-const MAX_GRAPH_W = 200;
+/** Room beside the outer lanes: the ring around HEAD's picture fits. */
+const PAD = 17;
 const OVERSCAN = 12;
-/** Commits are drawn as author pictures while the history is this narrow. */
-const MAX_AVATAR_LANES = 10;
+/** Lanes the graph column shows unless it is made wider: the rest are
+ *  reached by scrolling it sideways. */
+const VISIBLE_LANES = 5;
 /** How long an author GitHub gave no answer for waits before being asked again. */
 const AVATAR_RETRY_MS = 60_000;
 const AVATAR = 22;
 const SEARCH_KEYS = keys('⌘F', 'Ctrl+F');
 
-/** Lanes get narrower when a history has many parallel branches, and wider
- *  when commits are drawn as pictures. */
-const laneWidth = (lanes: number, avatars: boolean) => (lanes > 18 ? 10 : avatars ? 26 : 16);
+/** Lanes are wider when commits are drawn as pictures. */
+const laneWidth = (avatars: boolean) => (avatars ? 26 : 16);
 
 // ---- columns -------------------------------------------------------------------
 
@@ -136,13 +136,16 @@ export function pills(refs: RefInfo[]): Pill[] {
 function GraphCell({
   row,
   width,
+  lanesWidth,
   laneW,
   isHead,
   connect,
   avatar,
 }: {
   row: Row;
+  /** The column's width, and that of all the lanes: more, when it scrolls. */
   width: number;
+  lanesWidth: number;
   laneW: number;
   isHead: boolean;
   /** Draw the line from the ref badges (directly to the left) to the node. */
@@ -158,7 +161,7 @@ function GraphCell({
   const dashed = row.kind !== 'commit';
   const picture = avatar && row.kind === 'commit' && row.parents.length <= 1;
   const svg = (
-    <svg className="graph-cell" width={width} height={ROW_H} aria-hidden="true">
+    <svg className="graph-cell" width={lanesWidth} height={ROW_H} aria-hidden="true">
       {connect && <path d={`M0 ${mid}H${xc}`} stroke={color} strokeWidth={1} opacity={0.45} />}
       {row.through.map(([lane, c]) => (
         <path key={`t${lane}`} d={`M${laneX(lane)} 0V${ROW_H}`} stroke={laneColor(c)} />
@@ -210,16 +213,21 @@ function GraphCell({
       </g>
     </svg>
   );
-  if (!picture) return svg;
   return (
-    <div className="graph-cell-wrap" style={{ width }}>
-      {svg}
-      <Avatar
-        email={row.email}
-        name={row.author}
-        size={AVATAR}
-        style={{ position: 'absolute', left: xc - AVATAR / 2, top: mid - AVATAR / 2 }}
-      />
+    <div className={`graph-cell-wrap ${lanesWidth > width ? 'more' : ''}`} style={{ width, '--lane': color } as React.CSSProperties}>
+      <div className="graph-lanes-view">
+        <div className="graph-lanes" style={{ width: lanesWidth }}>
+          {svg}
+          {picture && (
+            <Avatar
+              email={row.email}
+              name={row.author}
+              size={AVATAR}
+              style={{ position: 'absolute', left: xc - AVATAR / 2, top: mid - AVATAR / 2 }}
+            />
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -259,6 +267,7 @@ interface RowProps {
   refs: Pill[] | undefined;
   columns: ColumnId[];
   graphWidth: number;
+  lanesWidth: number;
   laneW: number;
   connect: boolean;
   avatar: boolean;
@@ -277,6 +286,7 @@ const GraphRow = memo(function GraphRow({
   refs,
   columns,
   graphWidth,
+  lanesWidth,
   laneW,
   connect,
   avatar,
@@ -328,6 +338,7 @@ const GraphRow = memo(function GraphRow({
             key={c}
             row={row}
             width={graphWidth}
+            lanesWidth={lanesWidth}
             laneW={laneW}
             isHead={isHead}
             connect={connect && shown.length > 0}
@@ -429,9 +440,18 @@ function boxIn(content: Element, selector: string): { el: HTMLElement; box: Box 
 const CURRENT_BADGE = '.row > .cell.refs > .ref-badge.current, .inline-refs > .ref-badge.current';
 const HEAD_RING = '.node-head';
 
+/** The ring around HEAD's node, unless it is scrolled out of the column. */
+function ringIn(content: Element) {
+  const ring = boxIn(content, HEAD_RING);
+  const cell = ring?.el.closest('.graph-cell-wrap')?.getBoundingClientRect();
+  if (!ring || !cell) return null;
+  const middle = ring.box.x + ring.box.w / 2 + content.getBoundingClientRect().left;
+  return middle >= cell.left && middle <= cell.right ? ring : null;
+}
+
 function graphBefore(content: HTMLElement | null, snap: Snapshot): GraphBefore | null {
   if (!content || motionOff() || !onScreen(content)) return null;
-  return { snap, badge: boxIn(content, CURRENT_BADGE)?.box ?? null, ring: boxIn(content, HEAD_RING)?.box ?? null };
+  return { snap, badge: boxIn(content, CURRENT_BADGE)?.box ?? null, ring: ringIn(content)?.box ?? null };
 }
 
 function graphAfter(content: HTMLElement | null, before: GraphBefore, snap: Snapshot) {
@@ -490,7 +510,7 @@ function slideHead(content: HTMLElement, before: GraphBefore, snap: Snapshot) {
   if (before.snap.head === snap.head && before.snap.branch === snap.branch) return;
   const pairs = [
     [before.badge, boxIn(content, CURRENT_BADGE), 'background-color'],
-    [before.ring, boxIn(content, HEAD_RING), 'stroke'],
+    [before.ring, ringIn(content), 'stroke'],
   ] as const;
   for (const [from, to, paint] of pairs) {
     if (!from || !to) continue;
@@ -622,6 +642,8 @@ export function Graph({
     return () => observer.disconnect();
   }, [ctx.active]);
 
+  /** Set below, once the column's width is known. */
+  const showLaneRef = useRef<(row: Row | undefined) => void>(() => undefined);
   const scrollToIndex = (index: number) => {
     const el = scroller.current;
     if (!el || index < 0) return;
@@ -632,7 +654,10 @@ export function Graph({
   };
 
   useEffect(() => {
-    if (revealRequest) scrollToIndex(rows.findIndex((r) => r.id === revealRequest.id));
+    if (!revealRequest) return;
+    const at = rows.findIndex((r) => r.id === revealRequest.id);
+    scrollToIndex(at);
+    showLaneRef.current(rows[at]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revealRequest]);
 
@@ -641,10 +666,9 @@ export function Graph({
     const next = matchAt < 0 && delta < 0 ? matches.length - 1 : (matchAt + delta + matches.length) % matches.length;
     setMatchAt(next);
     scrollToIndex(matches[next]);
+    showLaneRef.current(rows[matches[next]]);
     ctx.select(rows[matches[next]].id);
   };
-
-  const pictures = avatars && snap.maxLanes <= MAX_AVATAR_LANES;
 
   // Ask (through the core) which GitHub accounts made the commits on screen,
   // after each complete load. The core answers for each author it could look
@@ -691,11 +715,13 @@ export function Graph({
     };
     if (authors.length) ask(authors).catch(() => undefined);
   }, [avatars, snap]);
-  const laneW = laneWidth(snap.maxLanes, pictures);
-  const maxGraph = pictures ? PAD * 2 + (MAX_AVATAR_LANES - 1) * laneW : MAX_GRAPH_W;
-  const autoGraph = Math.min(maxGraph, Math.max(56, PAD * 2 + (snap.maxLanes - 1) * laneW));
+  const laneW = laneWidth(avatars);
+  const lanes = (n: number) => PAD * 2 + (n - 1) * laneW;
+  // With more to scroll to, the next lane shows by half, fading out.
+  const autoGraph = Math.max(56, snap.maxLanes > VISIBLE_LANES ? lanes(VISIBLE_LANES) + laneW / 2 : lanes(snap.maxLanes));
   const width = (c: ColumnId) => prefs.widths[c] ?? (c === 'graph' ? autoGraph : COLUMNS[c].width);
   const graphWidth = width('graph');
+  const lanesWidth = Math.max(graphWidth, lanes(snap.maxLanes));
 
   // Columns the user shows, then the automatic folding and hiding for
   // narrow panels: the refs fold into the message, then date, then author
@@ -723,6 +749,35 @@ export function Graph({
   const first = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN);
   const last = Math.min(rows.length, Math.ceil((scrollTop + height) / ROW_H) + OVERSCAN);
   const style = { '--cols': template, '--row-h': `${ROW_H}px` } as React.CSSProperties;
+
+  // Sideways, only the lanes move: the bar under the column holds how far, and
+  // every row follows through one CSS variable, without rendering again.
+  const xbar = useRef<HTMLDivElement | null>(null);
+  const graphEl = useRef<HTMLDivElement | null>(null);
+  const graphScrolls = columns.includes('graph') && lanesWidth > graphWidth;
+  const followBar = () => graphEl.current?.style.setProperty('--graph-x', `${xbar.current?.scrollLeft ?? 0}px`);
+  useLayoutEffect(followBar, [graphScrolls, lanesWidth, graphWidth]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !graphScrolls) return;
+    const onWheel = (e: WheelEvent) => {
+      const by = e.deltaX || (e.shiftKey ? e.deltaY : 0);
+      if (!xbar.current || Math.abs(by) <= (e.shiftKey ? 0 : Math.abs(e.deltaY))) return;
+      if (!(e.target as Element).closest('.graph-cell-wrap')) return;
+      e.preventDefault();
+      xbar.current.scrollLeft += by;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [graphScrolls]);
+  /** Scrolls the lanes, if need be, until the commit's own is in view. */
+  const showLane = (row: Row | undefined) => {
+    const bar = xbar.current;
+    if (!bar || !row) return;
+    const x = PAD + row.col * laneW;
+    if (x - PAD < bar.scrollLeft || x + PAD + laneW / 2 > bar.scrollLeft + graphWidth) bar.scrollLeft = x - graphWidth / 2;
+  };
+  showLaneRef.current = showLane;
 
   const startResize = (e: ReactPointerEvent, c: ColumnId) => {
     e.preventDefault();
@@ -828,7 +883,7 @@ export function Graph({
   const soloNames = filter.solo.map((n) => snap.refs.find((r) => r.name === n)?.short ?? n);
 
   return (
-    <div className="graph" style={style}>
+    <div className="graph" style={style} ref={graphEl}>
       {!isEmpty(filter) && (
         <div className="graph-filter" role="status">
           {filter.solo.length ? (
@@ -935,48 +990,58 @@ export function Graph({
           </div>,
           searchSlot,
         )}
-      <div
-        className="graph-scroll"
-        ref={scroller}
-        role="grid"
-        aria-label="Commit history"
-        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-      >
-        <Before<GraphBefore>
-          take={() => (shownSnap.current === snap ? null : graphBefore(content.current, shownSnap.current))}
-          apply={(before) => {
-            shownSnap.current = snap;
-            if (before) graphAfter(content.current, before, snap);
-          }}
-        />
-        <div ref={content} style={{ height: rows.length * ROW_H + (snap.hasMore ? 44 : 0), position: 'relative' }}>
-          <div style={{ transform: `translateY(${first * ROW_H}px)` }}>
-            {rows.slice(first, last).map((row, i) => (
-              <GraphRow
-                key={row.id}
-                row={row}
-                refs={refsBySha.get(row.id)}
-                columns={columns}
-                graphWidth={graphWidth}
-                laneW={laneW}
-                connect={connect}
-                avatar={pictures}
-                selected={ctx.selected === row.id}
-                isHead={row.id === snap.head}
-                dim={matchSet !== null && !matchSet.has(first + i)}
-                fileCount={snap.files.length}
-                inlineRefs={inlineRefs}
-                when={whenOf(row.date)}
-              />
-            ))}
+      <div className="graph-body">
+        <div
+          className="graph-scroll"
+          ref={scroller}
+          role="grid"
+          aria-label="Commit history"
+          onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        >
+          <Before<GraphBefore>
+            take={() => (shownSnap.current === snap ? null : graphBefore(content.current, shownSnap.current))}
+            apply={(before) => {
+              shownSnap.current = snap;
+              if (before) graphAfter(content.current, before, snap);
+            }}
+          />
+          <div ref={content} style={{ height: rows.length * ROW_H + (snap.hasMore ? 44 : 0), position: 'relative' }}>
+            <div style={{ transform: `translateY(${first * ROW_H}px)` }}>
+              {rows.slice(first, last).map((row, i) => (
+                <GraphRow
+                  key={row.id}
+                  row={row}
+                  refs={refsBySha.get(row.id)}
+                  columns={columns}
+                  graphWidth={graphWidth}
+                  lanesWidth={lanesWidth}
+                  laneW={laneW}
+                  connect={connect}
+                  avatar={avatars}
+                  selected={ctx.selected === row.id}
+                  isHead={row.id === snap.head}
+                  dim={matchSet !== null && !matchSet.has(first + i)}
+                  fileCount={snap.files.length}
+                  inlineRefs={inlineRefs}
+                  when={whenOf(row.date)}
+                />
+              ))}
+            </div>
+            {snap.hasMore && (
+              <button className="btn load-more" style={{ top: rows.length * ROW_H + 8 }} onClick={onLoadMore}>
+                Load older commits
+              </button>
+            )}
           </div>
-          {snap.hasMore && (
-            <button className="btn load-more" style={{ top: rows.length * ROW_H + 8 }} onClick={onLoadMore}>
-              Load older commits
-            </button>
-          )}
+          {rows.length === 0 && <div className="empty">No commits yet. Stage some files and make the first one.</div>}
         </div>
-        {rows.length === 0 && <div className="empty">No commits yet. Stage some files and make the first one.</div>}
+        {graphScrolls && (
+          <div className="graph-xbar" aria-hidden="true">
+            <div ref={xbar} style={{ gridColumn: columns.indexOf('graph') + 1 }} onScroll={followBar}>
+              <div style={{ width: lanesWidth }} />
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

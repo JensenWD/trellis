@@ -1020,11 +1020,23 @@ pub fn diff(
             args.extend(base);
         }
         "untracked" => {
+            // `--no-index` follows a link to a folder and fails: show what
+            // git would store for a link, the path it points to.
+            let full = root.join(path);
+            if let Ok(target) = std::fs::read_link(&full) {
+                return Ok(truncate(new_link_diff(path, &target.to_string_lossy())));
+            }
+            if full.is_dir() {
+                return Err(format!("{path} is a folder with a Git repository of its own, so there is no diff to show"));
+            }
             args.push("diff");
             args.extend(base);
             args.extend(["--no-index", "--", "/dev/null", path]);
             // --no-index exits with 1 when the files differ, which is always.
             let out = git::run(root, &args, false, git::READ_TIMEOUT)?;
+            if out.stdout.is_empty() && !out.stderr.trim().is_empty() {
+                return Err(out.stderr.trim().to_string());
+            }
             return Ok(truncate(out.stdout));
         }
         other => return Err(format!("Unknown diff kind {other}")),
@@ -1035,6 +1047,16 @@ pub fn diff(
         args.push(orig);
     }
     git::read(root, &args).map(truncate)
+}
+
+/// The diff that adds a symbolic link, as git prints it once it is staged.
+fn new_link_diff(path: &str, target: &str) -> String {
+    let lines: Vec<&str> = target.split('\n').collect();
+    let count = if lines.len() == 1 { String::new() } else { format!(",{}", lines.len()) };
+    format!(
+        "diff --git a/{path} b/{path}\nnew file mode 120000\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1{count} @@\n+{}\n\\ No newline at end of file\n",
+        lines.join("\n+")
+    )
 }
 
 fn truncate(mut text: String) -> String {
